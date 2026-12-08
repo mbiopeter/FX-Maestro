@@ -1,0 +1,89 @@
+"""CLI and service entrypoint for the Automated FX & Gold Trading Platform."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from fx_trading_platform.application.orchestrator import TradingOrchestrator
+from fx_trading_platform.backtesting import BacktestConfig, BacktestEngine
+from fx_trading_platform.config import TradingMode, load_settings
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="AI-Assisted Automated FX & Gold Trading Platform")
+    parser.add_argument("--mode", choices=["DEMO", "LIVE"], default=None, help="Override trading mode (DEMO default)")
+    parser.add_argument("--once", action="store_true", help="Run a single scan/analysis/execution cycle and exit")
+    parser.add_argument("--run", action="store_true", help="Run continuously using APScheduler")
+    parser.add_argument("--interval", type=int, default=60, help="Scheduler cycle interval in seconds")
+    parser.add_argument("--dashboard", action="store_true", help="Launch the Streamlit trading workstation")
+    parser.add_argument("--backtest", type=str, default=None, help="Run historical backtest on canonical symbol (e.g. XAUUSD)")
+    parser.add_argument("--healthcheck", action="store_true", help="Print system & MT5 health JSON and exit")
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    settings = load_settings()
+    if args.mode:
+        settings.trading_mode = TradingMode(args.mode)
+
+    if args.dashboard:
+        app_path = Path(__file__).resolve().parent / "dashboard" / "app.py"
+        cmd = [sys.executable, "-m", "streamlit", "run", str(app_path)]
+        return subprocess.call(cmd)
+
+    orch = TradingOrchestrator(settings=settings)
+    connected = orch.initialize()
+
+    if args.healthcheck:
+        print(json.dumps(orch.get_health_status(), indent=2, default=str))
+        return 0 if connected else 1
+
+    if args.backtest:
+        sym = args.backtest.upper()
+        mapped = orch.symbol_mapper.get(sym)
+        if not mapped:
+            print(f"Symbol {sym} not available on connected broker.")
+            return 1
+        df = orch.market_data.sync_ohlcv(mapped, "H1", bars=800, closed_only=True)
+        report = BacktestEngine().walk_forward(df, mapped.definition, mapped.spec, BacktestConfig())
+        print(json.dumps(
+            {
+                "symbol": sym,
+                "train": report.train_metrics.__dict__,
+                "validation": report.validation_metrics.__dict__,
+                "test": report.test_metrics.__dict__,
+            },
+            indent=2,
+            default=str,
+        ))
+        return 0
+
+    if args.once:
+        summary = orch.run_cycle()
+        print(json.dumps(summary.__dict__, indent=2, default=str))
+        return 0
+
+    if args.run:
+        if not orch.start(interval_seconds=args.interval):
+            print("Failed to start orchestrator (check MT5 connection).")
+            return 1
+        try:
+            while True:
+                time.sleep(1)
+        except KeyboardInterrupt:
+            orch.stop()
+            return 0
+
+    # Default: print health status
+    print(json.dumps(orch.get_health_status(), indent=2, default=str))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

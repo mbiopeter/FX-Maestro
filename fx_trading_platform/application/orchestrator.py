@@ -1,0 +1,514 @@
+"""Central trading desk orchestrator coordinating data, analysis, signals, risk, execution, and monitoring."""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Any
+
+from apscheduler.schedulers.background import BackgroundScheduler
+
+from fx_trading_platform.charting import ChartScreenshotGenerator
+from fx_trading_platform.config import AppSettings, load_settings
+from fx_trading_platform.config.logging_config import configure_logging
+from fx_trading_platform.currency_strength import CurrencyStrengthEngine
+from fx_trading_platform.database import TradingRepository
+from fx_trading_platform.economic_calendar import EconomicCalendarService
+from fx_trading_platform.execution import OrderExecutor
+from fx_trading_platform.fundamental_analysis import FundamentalAnalysisEngine
+from fx_trading_platform.gold_analysis import GoldAnalysisEngine
+from fx_trading_platform.market_data import MarketDataService, MarketSnapshot
+from fx_trading_platform.mt5 import MT5BackendProtocol, MT5Client, SymbolMapper
+from fx_trading_platform.news_intelligence import NewsIntelligenceService
+from fx_trading_platform.notifications import NotificationService
+from fx_trading_platform.risk_management import PortfolioRiskManager
+from fx_trading_platform.signals import SignalDecision, SignalEngine, UnifiedSignal
+from fx_trading_platform.technical_analysis import MultiTimeframeAnalyzer, MTFAnalysisResult
+from fx_trading_platform.trade_monitoring import PositionMonitor
+
+logger = logging.getLogger("fx_trading_platform.orchestrator")
+
+
+class BotStatus(str, Enum):
+    STOPPED = "STOPPED"
+    RUNNING = "RUNNING"
+    PAUSED = "PAUSED"
+    EMERGENCY_STOPPED = "EMERGENCY_STOPPED"
+
+
+@dataclass(frozen=True)
+class CycleSummary:
+    timestamp: str
+    mt5_connected: bool
+    instruments_scanned: int
+    signals_generated: int
+    actionable_signals: int
+    trades_executed: int
+    closed_trades_detected: int
+    errors: list[str] = field(default_factory=list)
+
+
+class TradingOrchestrator:
+    """Wires and manages all layered services with dependency injection."""
+
+    def __init__(
+        self,
+        settings: AppSettings | None = None,
+        mt5_backend: MT5BackendProtocol | None = None,
+        news_http_getter: Any = None,
+        calendar_http_getter: Any = None,
+    ) -> None:
+        self.settings = settings or load_settings()
+        self.settings.ensure_directories()
+
+        self.repository = TradingRepository(self.settings.resolved_db_path)
+        configure_logging(self.settings.resolved_logs_dir, self.settings.log_level, self.repository)
+
+        self.notifier = NotificationService(self.settings.notifications)
+        self.mt5_client = MT5Client(self.settings.mt5, backend=mt5_backend)
+        self.symbol_mapper = SymbolMapper(self.mt5_client)
+        self.market_data = MarketDataService(
+            self.mt5_client,
+            self.repository,
+            max_tick_age_seconds=self.settings.mt5.max_tick_age_seconds,
+        )
+
+        self.mtf_analyzer = MultiTimeframeAnalyzer()
+        self.gold_engine = GoldAnalysisEngine()
+        self.news_service = NewsIntelligenceService(
+            self.settings.news,
+            self.repository,
+            http_getter=news_http_getter,
+        )
+        self.calendar_service = EconomicCalendarService(
+            self.settings.news,
+            self.repository,
+            http_getter=calendar_http_getter,
+        )
+        self.fundamental_engine = FundamentalAnalysisEngine(self.repository)
+        self.strength_engine = CurrencyStrengthEngine(self.repository)
+        self.signal_engine = SignalEngine(self.settings.signals)
+        self.risk_manager = PortfolioRiskManager(
+            self.settings.risk,
+            self.settings.sessions,
+            self.repository,
+            magic_number=self.settings.mt5.magic_number,
+        )
+        self.chart_generator = ChartScreenshotGenerator(
+            self.settings.resolved_screenshots_dir,
+            self.repository,
+        )
+        self.executor = OrderExecutor(
+            settings=self.settings,
+            mt5_client=self.mt5_client,
+            market_data=self.market_data,
+            risk_manager=self.risk_manager,
+            repository=self.repository,
+            on_execution_screenshot=self._capture_lifecycle_chart,
+        )
+        self.position_monitor = PositionMonitor(
+            mt5_client=self.mt5_client,
+            symbol_mapper=self.symbol_mapper,
+            repository=self.repository,
+            risk_settings=self.settings.risk,
+            magic_number=self.settings.mt5.magic_number,
+            mode=self.settings.trading_mode.value,
+            on_position_closed=self._handle_position_closed,
+        )
+
+        self.status: BotStatus = BotStatus.STOPPED
+        self._scheduler: BackgroundScheduler | None = None
+        self._last_cycle: CycleSummary | None = None
+        self._last_news_refresh: datetime | None = None
+        self._latest_snapshots: dict[str, MarketSnapshot] = {}
+        self._latest_mtf: dict[str, MTFAnalysisResult] = {}
+        self._latest_dfs: dict[str, dict[str, Any]] = {}
+        self._latest_signals: dict[str, UnifiedSignal] = {}
+        self._latest_fund_summaries: dict[str, str] = {}
+        self._latest_news_headlines: list[str] = []
+
+    def initialize(self) -> bool:
+        """Connect to MT5, discover broker symbols, and run startup position reconciliation."""
+        ok = self.mt5_client.connect()
+        if not ok:
+            self.notifier.notify("MT5 Disconnected", self.mt5_client.last_error_msg or "Failed to connect", "ERROR")
+            return False
+
+        self.symbol_mapper.discover(include_exotics=self.settings.enable_exotic_pairs)
+        self.position_monitor.reconcile()
+        self.refresh_intelligence()
+        self._persist_control_state()
+        return True
+
+    def start(self, interval_seconds: int = 60) -> bool:
+        """Start background trading scheduler."""
+        if not self.mt5_client.is_connected and not self.initialize():
+            return False
+        if self._scheduler is None:
+            self._scheduler = BackgroundScheduler(timezone="UTC")
+            self._scheduler.add_job(self.run_cycle, "interval", seconds=interval_seconds, id="trading_cycle", max_instances=1)
+            self._scheduler.start()
+        self.status = BotStatus.RUNNING
+        self._persist_control_state()
+        self.notifier.notify("Bot Started", f"Trading desk started in {self.settings.trading_mode.value} mode", "INFO")
+        return True
+
+    def pause(self) -> None:
+        self.status = BotStatus.PAUSED
+        self._persist_control_state()
+        self.notifier.notify("Bot Paused", "New entries paused; monitoring continues", "WARNING")
+
+    def resume(self) -> None:
+        if self.status == BotStatus.EMERGENCY_STOPPED:
+            logger.warning("Clearing emergency stop on explicit user resume.")
+        self.status = BotStatus.RUNNING
+        self._persist_control_state()
+        self.notifier.notify("Bot Resumed", "Automated scanning resumed", "INFO")
+
+    def stop(self) -> None:
+        if self._scheduler is not None:
+            self._scheduler.shutdown(wait=False)
+            self._scheduler = None
+        self.status = BotStatus.STOPPED
+        self._persist_control_state()
+        self.notifier.notify("Bot Stopped", "Trading desk stopped cleanly", "INFO")
+
+    def emergency_stop(self) -> None:
+        """Immediately halt all new entries while keeping existing positions untouched."""
+        self.status = BotStatus.EMERGENCY_STOPPED
+        self._persist_control_state()
+        self.repository.insert_risk_event(
+            "EMERGENCY_STOP",
+            "CRITICAL",
+            "Emergency stop activated by operator; new entries blocked.",
+            "HALT_NEW_ENTRIES",
+        )
+        self.notifier.notify("EMERGENCY STOP", "New entries halted immediately. Existing positions preserved.", "CRITICAL")
+
+    def close_all_bot_positions(self, confirm_token: str) -> list[dict[str, Any]]:
+        """Explicitly confirmed separate action to close all bot-magic positions."""
+        if confirm_token != "CONFIRM_CLOSE_ALL_BOT_POSITIONS":
+            raise ValueError("Invalid confirmation token for closing all positions.")
+        results = []
+        for pos in self.mt5_client.get_positions(magic=self.settings.mt5.magic_number):
+            tick = self.mt5_client.get_tick(pos.symbol)
+            if not tick:
+                continue
+            close_type = 1 if pos.direction == "BUY" else 0
+            close_px = tick.bid if pos.direction == "BUY" else tick.ask
+            res = self.mt5_client.order_send(
+                {
+                    "action": 1,
+                    "position": pos.ticket,
+                    "symbol": pos.symbol,
+                    "volume": pos.volume,
+                    "type": close_type,
+                    "price": close_px,
+                    "deviation": 30,
+                    "magic": self.settings.mt5.magic_number,
+                    "comment": "FXAI:EmergencyClose",
+                    "type_time": 0,
+                    "type_filling": 1,
+                }
+            )
+            results.append({"ticket": pos.ticket, "symbol": pos.symbol, "retcode": res.retcode, "comment": res.comment})
+        self.position_monitor.reconcile()
+        return results
+
+    def refresh_intelligence(self, now_utc: datetime | None = None) -> None:
+        ref_now = now_utc or datetime.now(timezone.utc)
+        self.news_service.refresh(now_utc=ref_now)
+        self.calendar_service.refresh()
+        self._last_news_refresh = ref_now
+
+    def run_cycle(
+        self,
+        now_utc: datetime | None = None,
+        instruments_limit: list[str] | None = None,
+    ) -> CycleSummary:
+        """Execute one complete scan -> analyze -> score -> risk -> execute -> monitor cycle."""
+        ref_now = now_utc or datetime.now(timezone.utc)
+        errors: list[str] = []
+
+        if not self.mt5_client.ensure_connected():
+            self.notifier.notify("MT5 Disconnected", "Halting new entries; preserving open positions", "CRITICAL")
+            summary = CycleSummary(ref_now.strftime("%Y-%m-%dT%H:%M:%SZ"), False, 0, 0, 0, 0, 0, ["MT5 unavailable"])
+            self._last_cycle = summary
+            return summary
+
+        if not self.symbol_mapper.mapped_symbols:
+            self.symbol_mapper.discover(include_exotics=self.settings.enable_exotic_pairs)
+
+        # Refresh news & economic calendar periodically
+        if (
+            self._last_news_refresh is None
+            or (ref_now - self._last_news_refresh).total_seconds() >= self.settings.news.refresh_interval_minutes * 60
+        ):
+            try:
+                self.refresh_intelligence(now_utc=ref_now)
+            except Exception as exc:
+                errors.append(f"Intelligence refresh error: {exc}")
+
+        # Reconcile open positions first
+        rec = self.position_monitor.reconcile(now_utc=ref_now)
+
+        # Record account snapshot
+        acct = self.mt5_client.get_account_info()
+        if acct is not None:
+            daily_dd, max_dd = self.risk_manager.update_equity_baselines(acct, ref_now)
+            bot_pos = self.mt5_client.get_positions(magic=self.settings.mt5.magic_number)
+            self.repository.insert_account_snapshot(
+                {
+                    "balance": acct.balance,
+                    "equity": acct.equity,
+                    "margin": acct.margin,
+                    "free_margin": acct.margin_free,
+                    "margin_level": acct.margin_level,
+                    "floating_pl": acct.profit,
+                    "daily_drawdown_pct": daily_dd,
+                    "max_drawdown_pct": max_dd,
+                    "open_positions_count": len(bot_pos),
+                    "mode": self.settings.trading_mode.value,
+                    "captured_at": ref_now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                }
+            )
+
+        # Sync market data & MTF analysis across mapped instruments
+        mapped_items = self.symbol_mapper.mapped_symbols
+        target_symbols = instruments_limit or list(mapped_items.keys())
+        for sym in target_symbols:
+            mapped = mapped_items.get(sym)
+            if mapped is None:
+                continue
+            try:
+                snap = self.market_data.get_live_snapshot(mapped, now_utc=ref_now)
+                if snap is None:
+                    continue
+                self._latest_snapshots[sym] = snap
+
+                dfs_by_tf = {}
+                for tf in self.settings.signals.timeframes:
+                    bars = 260 if tf in ("D1", "H4", "H1") else 180
+                    df = self.market_data.sync_ohlcv(mapped, tf, bars=bars, closed_only=True, now_utc=ref_now)
+                    if not df.empty and len(df) >= 25:
+                        dfs_by_tf[tf] = df
+                if "H1" not in dfs_by_tf:
+                    continue
+                self._latest_dfs[sym] = dfs_by_tf
+                mtf = self.mtf_analyzer.analyze_all(sym, dfs_by_tf)
+                self._latest_mtf[sym] = mtf
+
+                h1_res = mtf.timeframes["H1"]
+                self.repository.insert_technical_analysis(
+                    {
+                        "symbol": sym,
+                        "timeframe": "H1",
+                        "timestamp": h1_res.last_bar_time,
+                        "market_condition": mtf.overall_condition.value,
+                        "trend_direction": h1_res.indicators.trend_direction,
+                        "trend_strength": h1_res.indicators.trend_strength,
+                        "ema_20": h1_res.indicators.ema_20,
+                        "ema_50": h1_res.indicators.ema_50,
+                        "ema_100": h1_res.indicators.ema_100,
+                        "ema_200": h1_res.indicators.ema_200,
+                        "atr": h1_res.indicators.atr_14,
+                        "rsi": h1_res.indicators.rsi_14,
+                        "adx": h1_res.indicators.adx_14,
+                        "macd": h1_res.indicators.macd,
+                        "macd_signal": h1_res.indicators.macd_signal,
+                        "structure": {"trend": h1_res.structure.trend, "event": h1_res.structure.structure_event},
+                    }
+                )
+            except Exception as exc:
+                errors.append(f"{sym} analysis failed: {exc}")
+                logger.exception("Error analyzing %s", sym)
+
+        # News, Fundamental, and Currency Strength
+        has_news, active_news = self.news_service.get_active_news(now_utc=ref_now)
+        self._latest_news_headlines = [f"[{a['source']}] {a['title']}" for a in active_news[:5]]
+        econ_events = self.repository.get_economic_events(limit=200)
+        fund_outlooks = self.fundamental_engine.analyze_currencies(active_news, econ_events, has_news_coverage=has_news, persist=True)
+        strength_map = self.strength_engine.compute(self._latest_mtf, fund_outlooks, persist=True)
+
+        # Unified Signal Generation & Execution
+        signals_gen = 0
+        actionable = 0
+        executed = 0
+
+        for sym in target_symbols:
+            mapped = mapped_items.get(sym)
+            snap = self._latest_snapshots.get(sym)
+            mtf = self._latest_mtf.get(sym)
+            if not (mapped and snap and mtf):
+                continue
+
+            defn = mapped.definition
+            gold_report = None
+            if defn.is_gold:
+                usd_item = strength_map.get("USD")
+                xau_fund = fund_outlooks.get("XAU")
+                gold_report = self.gold_engine.analyze(
+                    mtf=mtf,
+                    spread_dollars=snap.spread_pips_or_points,
+                    usd_strength_score=usd_item.combined_score if usd_item else None,
+                    news_items=active_news,
+                    fundamental_gold_bias=xau_fund.bias_score if (xau_fund and xau_fund.has_data) else None,
+                    has_news_coverage=has_news,
+                    now_utc=ref_now,
+                )
+
+            fund_ctx = self.fundamental_engine.evaluate_instrument(
+                defn=defn,
+                currency_outlooks=fund_outlooks,
+                gold_macro_score=gold_report.macro_score if gold_report else None,
+                gold_macro_bias=gold_report.macro_bias if gold_report else None,
+            )
+            self._latest_fund_summaries[sym] = fund_ctx.summary
+            cs_diff = self.strength_engine.pair_differential(defn.base_currency, defn.quote_currency, strength_map)
+            blackout = self.calendar_service.is_in_blackout([defn.base_currency, defn.quote_currency], now_utc=ref_now)
+
+            sig = self.signal_engine.evaluate(
+                defn=defn,
+                snapshot=snap,
+                mtf=mtf,
+                fundamental_ctx=fund_ctx,
+                currency_strength_diff=cs_diff,
+                gold_report=gold_report,
+                news_blackout=blackout,
+                min_risk_reward=self.settings.risk.min_risk_reward,
+                mode=self.settings.trading_mode,
+            )
+            self._latest_signals[sym] = sig
+            signals_gen += 1
+
+            # Persist signals that produced directional setups or rejections
+            if sig.direction in ("BUY", "SELL"):
+                self.repository.insert_signal(
+                    {
+                        "signal_id": sig.signal_id,
+                        "symbol": sig.canonical_symbol,
+                        "broker_symbol": sig.broker_symbol,
+                        "direction": sig.direction,
+                        "decision": sig.decision.value,
+                        "score": sig.score,
+                        "confidence": sig.confidence,
+                        "strategy_name": sig.strategy_name,
+                        "entry_price": sig.entry_price,
+                        "sl_price": sig.sl_price,
+                        "tp1_price": sig.tp1_price,
+                        "tp2_price": sig.tp2_price,
+                        "risk_reward": sig.risk_reward,
+                        "timeframe": sig.timeframe,
+                        "evidence": sig.evidence,
+                        "reason": sig.reason,
+                        "mode": sig.mode,
+                        "created_at": sig.created_at,
+                    }
+                )
+
+            if sig.decision in (SignalDecision.BUY, SignalDecision.SELL):
+                actionable += 1
+                self.notifier.notify(
+                    f"Signal: {sig.canonical_symbol} {sig.decision.value}",
+                    f"Score {sig.score:.1f}/100 | {sig.strategy_name} | Entry {sig.entry_price} | R:R 1:{sig.risk_reward}",
+                    "INFO",
+                )
+                self._capture_lifecycle_chart(sig, None, "SIGNAL_DETECTION")
+
+                if self.status in (BotStatus.PAUSED, BotStatus.EMERGENCY_STOPPED):
+                    continue
+
+                outcome = self.executor.execute_signal(
+                    signal=sig,
+                    mapped=mapped,
+                    emergency_stop=(self.status == BotStatus.EMERGENCY_STOPPED),
+                    now_utc=ref_now,
+                )
+                if outcome.executed:
+                    executed += 1
+                    self.notifier.notify(
+                        f"Trade Executed: {sig.canonical_symbol} {sig.direction}",
+                        f"Ticket {outcome.ticket} | Vol {outcome.filled_volume} @ {outcome.executed_price}",
+                        "INFO",
+                    )
+                else:
+                    logger.info("Signal %s not executed: %s", sig.signal_id, outcome.message)
+
+        summary = CycleSummary(
+            timestamp=ref_now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            mt5_connected=True,
+            instruments_scanned=len(self._latest_mtf),
+            signals_generated=signals_gen,
+            actionable_signals=actionable,
+            trades_executed=executed,
+            closed_trades_detected=rec.closed_detected,
+            errors=errors,
+        )
+        self._last_cycle = summary
+        return summary
+
+    def _capture_lifecycle_chart(self, signal: UnifiedSignal, trade_id: str | None, stage: str) -> None:
+        sym = signal.canonical_symbol
+        dfs = self._latest_dfs.get(sym, {})
+        mtf = self._latest_mtf.get(sym)
+        if not dfs or not mtf:
+            return
+        tf = signal.timeframe if signal.timeframe in dfs else "H1"
+        if tf not in dfs or tf not in mtf.timeframes:
+            return
+        snap = self._latest_snapshots.get(sym)
+        self.chart_generator.generate(
+            df=dfs[tf],
+            tf_analysis=mtf.timeframes[tf],
+            signal=signal,
+            stage=stage,
+            trade_id=trade_id,
+            fundamental_summary=self._latest_fund_summaries.get(sym, ""),
+            news_headlines=self._latest_news_headlines,
+            current_price=snap.tick.mid if snap else None,
+        )
+
+    def _handle_position_closed(self, trade: dict) -> None:
+        self.notifier.notify(
+            f"Position Closed: {trade['symbol']}",
+            f"Ticket {trade.get('ticket')} | Profit {trade.get('profit'):+.2f} | R={trade.get('r_multiple')} ({trade.get('close_reason')})",
+            "INFO",
+        )
+        sym = trade["symbol"]
+        sig = self._latest_signals.get(sym)
+        if sig is not None:
+            self._capture_lifecycle_chart(sig, trade["trade_id"], "POSITION_CLOSURE")
+
+    def _persist_control_state(self) -> None:
+        self.repository.set_config(
+            "bot_runtime_state",
+            {
+                "status": self.status.value,
+                "mode": self.settings.trading_mode.value,
+                "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            },
+            updated_by="orchestrator",
+        )
+
+    def get_health_status(self) -> dict[str, Any]:
+        db_health = self.repository.health_check()
+        term = self.mt5_client.get_terminal_info() if self.mt5_client.is_connected else None
+        acct = self.mt5_client.get_account_info() if self.mt5_client.is_connected else None
+        return {
+            "bot_status": self.status.value,
+            "trading_mode": self.settings.trading_mode.value,
+            "live_confirmed": self.settings.is_live_explicitly_confirmed(),
+            "mt5_connected": self.mt5_client.is_connected,
+            "mt5_server": acct.server if acct else None,
+            "mt5_account_mode": ("DEMO" if acct.is_demo else "REAL") if acct else None,
+            "terminal_trade_allowed": term.trade_allowed if term else False,
+            "mapped_instruments": len(self.symbol_mapper.mapped_symbols),
+            "news_coverage": bool(self.news_service.last_fetch_summary and self.news_service.last_fetch_summary.has_coverage),
+            "calendar_ok": self.calendar_service.last_refresh_ok,
+            "db_ok": db_health["ok"],
+            "scheduler_running": bool(self._scheduler and self._scheduler.running),
+            "last_cycle": self._last_cycle.__dict__ if self._last_cycle else None,
+            "recent_errors": self.repository.get_system_logs(limit=15, level="ERROR"),
+        }
