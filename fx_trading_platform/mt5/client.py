@@ -1,0 +1,428 @@
+"""MetaTrader 5 connection manager and typed API wrapper."""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+from fx_trading_platform.config.settings import MT5Settings
+from fx_trading_platform.mt5.models import (
+    AccountInfoData,
+    DealInfoData,
+    MT5BackendProtocol,
+    OrderInfoData,
+    OrderSendResultData,
+    PositionInfoData,
+    SymbolSpec,
+    TerminalInfoData,
+    TickData,
+)
+
+logger = logging.getLogger("fx_trading_platform.mt5")
+
+# Standard MT5 constants (kept independent of import failure on non-MT5 hosts)
+TIMEFRAME_MAP: dict[str, int] = {
+    "M1": 1,
+    "M5": 5,
+    "M15": 15,
+    "M30": 30,
+    "H1": 16385,
+    "H4": 16388,
+    "D1": 16408,
+}
+
+TIMEFRAME_SECONDS: dict[str, int] = {
+    "M1": 60,
+    "M5": 300,
+    "M15": 900,
+    "M30": 1800,
+    "H1": 3600,
+    "H4": 14400,
+    "D1": 86400,
+}
+
+COMMON_TERMINAL_PATHS: tuple[str, ...] = (
+    r"C:\Program Files\MetaTrader 5\terminal64.exe",
+    r"C:\Program Files (x86)\MetaTrader 5\terminal64.exe",
+)
+
+
+class RealMT5Backend:
+    """Thin adapter delegating directly to the official MetaTrader5 package."""
+
+    def __init__(self) -> None:
+        import MetaTrader5 as mt5  # local import so pure-mock unit tests work everywhere
+
+        self._mt5 = mt5
+
+    def initialize(self, path: str | None = None, **kwargs: Any) -> bool:
+        if path:
+            return bool(self._mt5.initialize(path, **kwargs))
+        return bool(self._mt5.initialize(**kwargs))
+
+    def shutdown(self) -> None:
+        self._mt5.shutdown()
+
+    def last_error(self) -> tuple[int, str]:
+        err = self._mt5.last_error()
+        return (int(err[0]), str(err[1])) if err else (0, "Unknown")
+
+    def terminal_info(self) -> Any:
+        return self._mt5.terminal_info()
+
+    def account_info(self) -> Any:
+        return self._mt5.account_info()
+
+    def symbols_get(self, group: str | None = None) -> tuple[Any, ...] | None:
+        return self._mt5.symbols_get(group) if group else self._mt5.symbols_get()
+
+    def symbol_select(self, symbol: str, enable: bool = True) -> bool:
+        return bool(self._mt5.symbol_select(symbol, enable))
+
+    def symbol_info(self, symbol: str) -> Any:
+        return self._mt5.symbol_info(symbol)
+
+    def symbol_info_tick(self, symbol: str) -> Any:
+        return self._mt5.symbol_info_tick(symbol)
+
+    def copy_rates_from_pos(self, symbol: str, timeframe: int, start_pos: int, count: int) -> Any:
+        return self._mt5.copy_rates_from_pos(symbol, timeframe, start_pos, count)
+
+    def copy_ticks_from(self, symbol: str, date_from: datetime, count: int, flags: int) -> Any:
+        return self._mt5.copy_ticks_from(symbol, date_from, count, flags)
+
+    def positions_get(self, **kwargs: Any) -> tuple[Any, ...] | None:
+        return self._mt5.positions_get(**kwargs)
+
+    def orders_get(self, **kwargs: Any) -> tuple[Any, ...] | None:
+        return self._mt5.orders_get(**kwargs)
+
+    def history_deals_get(self, date_from: datetime, date_to: datetime, **kwargs: Any) -> tuple[Any, ...] | None:
+        return self._mt5.history_deals_get(date_from, date_to, **kwargs)
+
+    def order_check(self, request: dict[str, Any]) -> Any:
+        return self._mt5.order_check(request)
+
+    def order_send(self, request: dict[str, Any]) -> Any:
+        return self._mt5.order_send(request)
+
+
+class MT5Client:
+    """High-level MetaTrader 5 connectivity, data retrieval, and execution adapter."""
+
+    def __init__(self, settings: MT5Settings, backend: MT5BackendProtocol | None = None) -> None:
+        self.settings = settings
+        self._backend: MT5BackendProtocol = backend or RealMT5Backend()
+        self._connected = False
+        self.last_error_msg: str | None = None
+
+    @property
+    def is_connected(self) -> bool:
+        if not self._connected:
+            return False
+        info = self.get_terminal_info()
+        if info is None or not info.connected:
+            self._connected = False
+            return False
+        return True
+
+    def detect_terminal_path(self) -> str | None:
+        if self.settings.terminal_path and Path(self.settings.terminal_path).exists():
+            return self.settings.terminal_path
+        for candidate in COMMON_TERMINAL_PATHS:
+            if Path(candidate).exists():
+                return candidate
+        return None
+
+    def connect(self) -> bool:
+        """Initialize connection to the running or configured MT5 terminal."""
+        kwargs: dict[str, Any] = {"timeout": self.settings.timeout_ms}
+        if self.settings.login and self.settings.password and self.settings.server:
+            kwargs["login"] = self.settings.login
+            kwargs["password"] = self.settings.password.get_secret_value()
+            kwargs["server"] = self.settings.server
+
+        # First attempt default initialize (attaches cleanly to already running terminal)
+        ok = self._backend.initialize(**kwargs)
+        if not ok:
+            detected = self.detect_terminal_path()
+            if detected:
+                ok = self._backend.initialize(path=detected, **kwargs)
+
+        if not ok:
+            code, msg = self._backend.last_error()
+            self._connected = False
+            self.last_error_msg = f"MT5 initialize failed ({code}): {msg}"
+            logger.error(self.last_error_msg)
+            return False
+
+        term = self.get_terminal_info()
+        acct = self.get_account_info()
+        if term is None or not term.connected or acct is None:
+            self._connected = False
+            self.last_error_msg = "MT5 terminal initialized but not connected to broker server"
+            logger.warning(self.last_error_msg)
+            return False
+
+        self._connected = True
+        self.last_error_msg = None
+        logger.info(
+            "Connected to MT5 | server=%s | login=%s | mode=%s | balance=%.2f %s",
+            acct.server,
+            acct.login,
+            "DEMO" if acct.is_demo else "REAL" if acct.is_real else "CONTEST",
+            acct.balance,
+            acct.currency,
+        )
+        return True
+
+    def ensure_connected(self) -> bool:
+        """Verify live connection or attempt automatic reconnection."""
+        if self.is_connected:
+            return True
+        logger.warning("MT5 connection lost or uninitialized; attempting reconnect...")
+        return self.connect()
+
+    def disconnect(self) -> None:
+        self._backend.shutdown()
+        self._connected = False
+        logger.info("MT5 connection closed.")
+
+    def get_terminal_info(self) -> TerminalInfoData | None:
+        raw = self._backend.terminal_info()
+        if raw is None:
+            return None
+        return TerminalInfoData(
+            connected=bool(getattr(raw, "connected", False)),
+            trade_allowed=bool(getattr(raw, "trade_allowed", False)),
+            name=str(getattr(raw, "name", "MetaTrader 5")),
+            company=str(getattr(raw, "company", "")),
+            path=str(getattr(raw, "path", "")),
+            build=int(getattr(raw, "build", 0)),
+        )
+
+    def get_account_info(self) -> AccountInfoData | None:
+        raw = self._backend.account_info()
+        if raw is None:
+            return None
+        return AccountInfoData(
+            login=int(getattr(raw, "login", 0)),
+            server=str(getattr(raw, "server", "")),
+            currency=str(getattr(raw, "currency", "USD")),
+            balance=float(getattr(raw, "balance", 0.0)),
+            equity=float(getattr(raw, "equity", 0.0)),
+            margin=float(getattr(raw, "margin", 0.0)),
+            margin_free=float(getattr(raw, "margin_free", 0.0)),
+            margin_level=float(getattr(raw, "margin_level", 0.0)),
+            profit=float(getattr(raw, "profit", 0.0)),
+            leverage=int(getattr(raw, "leverage", 100)),
+            trade_mode=int(getattr(raw, "trade_mode", 0)),
+            trade_allowed=bool(getattr(raw, "trade_allowed", False)),
+        )
+
+    def list_broker_symbols(self) -> list[str]:
+        raw_syms = self._backend.symbols_get()
+        if not raw_syms:
+            return []
+        return [str(getattr(s, "name", "")) for s in raw_syms if getattr(s, "name", None)]
+
+    def select_symbol(self, broker_symbol: str) -> bool:
+        return self._backend.symbol_select(broker_symbol, True)
+
+    def get_symbol_spec(self, broker_symbol: str, canonical_symbol: str | None = None) -> SymbolSpec | None:
+        self._backend.symbol_select(broker_symbol, True)
+        raw = self._backend.symbol_info(broker_symbol)
+        if raw is None:
+            return None
+        return SymbolSpec(
+            broker_symbol=broker_symbol,
+            canonical_symbol=canonical_symbol or broker_symbol,
+            digits=int(getattr(raw, "digits", 5)),
+            point=float(getattr(raw, "point", 0.00001)),
+            trade_tick_size=float(getattr(raw, "trade_tick_size", getattr(raw, "point", 0.00001))),
+            trade_tick_value=float(getattr(raw, "trade_tick_value", 1.0)),
+            trade_contract_size=float(getattr(raw, "trade_contract_size", 100000.0)),
+            volume_min=float(getattr(raw, "volume_min", 0.01)),
+            volume_max=float(getattr(raw, "volume_max", 100.0)),
+            volume_step=float(getattr(raw, "volume_step", 0.01)),
+            trade_stops_level=int(getattr(raw, "trade_stops_level", 0)),
+            spread=int(getattr(raw, "spread", 0)),
+            trade_mode=int(getattr(raw, "trade_mode", 4)),
+            margin_initial=float(getattr(raw, "margin_initial", 0.0)),
+            currency_base=str(getattr(raw, "currency_base", "")),
+            currency_profit=str(getattr(raw, "currency_profit", "")),
+            currency_margin=str(getattr(raw, "currency_margin", "")),
+            description=str(getattr(raw, "description", "")),
+        )
+
+    def get_tick(self, broker_symbol: str) -> TickData | None:
+        raw = self._backend.symbol_info_tick(broker_symbol)
+        if raw is None:
+            return None
+        ts = int(getattr(raw, "time", 0))
+        if ts <= 0:
+            return None
+        bid = float(getattr(raw, "bid", 0.0))
+        ask = float(getattr(raw, "ask", 0.0))
+        if bid <= 0 or ask <= 0:
+            return None
+        return TickData(
+            symbol=broker_symbol,
+            bid=bid,
+            ask=ask,
+            last=float(getattr(raw, "last", bid)),
+            time=datetime.fromtimestamp(ts, tz=timezone.utc),
+            volume=int(getattr(raw, "volume", 0)),
+        )
+
+    def get_rates(self, broker_symbol: str, timeframe: str, count: int = 300, start_pos: int = 0) -> pd.DataFrame:
+        tf_code = TIMEFRAME_MAP.get(timeframe.upper())
+        if tf_code is None:
+            raise ValueError(f"Unsupported timeframe: {timeframe}")
+        self._backend.symbol_select(broker_symbol, True)
+        rates = self._backend.copy_rates_from_pos(broker_symbol, tf_code, start_pos, count)
+        if rates is None or len(rates) == 0:
+            return pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "tick_volume", "spread", "real_volume"])
+        df = pd.DataFrame(rates)
+        df["timestamp"] = pd.to_datetime(df["time"], unit="s", utc=True)
+        cols = ["timestamp", "open", "high", "low", "close", "tick_volume", "spread", "real_volume"]
+        for col in ("tick_volume", "spread", "real_volume"):
+            if col not in df.columns:
+                df[col] = 0
+        return df[cols].sort_values("timestamp").reset_index(drop=True)
+
+    def get_recent_ticks(self, broker_symbol: str, since: datetime, count: int = 200) -> pd.DataFrame:
+        ticks = self._backend.copy_ticks_from(broker_symbol, since, count, 1)
+        if ticks is None or len(ticks) == 0:
+            return pd.DataFrame(columns=["timestamp", "bid", "ask", "last", "volume"])
+        df = pd.DataFrame(ticks)
+        df["timestamp"] = pd.to_datetime(df["time"], unit="s", utc=True)
+        for col in ("last", "volume"):
+            if col not in df.columns:
+                df[col] = 0
+        return df[["timestamp", "bid", "ask", "last", "volume"]]
+
+    def get_positions(self, symbol: str | None = None, magic: int | None = None) -> list[PositionInfoData]:
+        kwargs: dict[str, Any] = {}
+        if symbol:
+            kwargs["symbol"] = symbol
+        raw = self._backend.positions_get(**kwargs)
+        if not raw:
+            return []
+        result: list[PositionInfoData] = []
+        for p in raw:
+            p_magic = int(getattr(p, "magic", 0))
+            if magic is not None and p_magic != magic:
+                continue
+            result.append(
+                PositionInfoData(
+                    ticket=int(p.ticket),
+                    symbol=str(p.symbol),
+                    type=int(p.type),
+                    volume=float(p.volume),
+                    price_open=float(p.price_open),
+                    price_current=float(p.price_current),
+                    sl=float(p.sl),
+                    tp=float(p.tp),
+                    profit=float(p.profit),
+                    swap=float(getattr(p, "swap", 0.0)),
+                    magic=p_magic,
+                    time=datetime.fromtimestamp(int(p.time), tz=timezone.utc),
+                    comment=str(getattr(p, "comment", "")),
+                )
+            )
+        return result
+
+    def get_pending_orders(self, symbol: str | None = None, magic: int | None = None) -> list[OrderInfoData]:
+        kwargs: dict[str, Any] = {}
+        if symbol:
+            kwargs["symbol"] = symbol
+        raw = self._backend.orders_get(**kwargs)
+        if not raw:
+            return []
+        result: list[OrderInfoData] = []
+        for o in raw:
+            o_magic = int(getattr(o, "magic", 0))
+            if magic is not None and o_magic != magic:
+                continue
+            result.append(
+                OrderInfoData(
+                    ticket=int(o.ticket),
+                    symbol=str(o.symbol),
+                    type=int(o.type),
+                    volume_current=float(getattr(o, "volume_current", 0.0)),
+                    price_open=float(o.price_open),
+                    sl=float(o.sl),
+                    tp=float(o.tp),
+                    magic=o_magic,
+                    comment=str(getattr(o, "comment", "")),
+                )
+            )
+        return result
+
+    def get_history_deals(
+        self, date_from: datetime, date_to: datetime, position_id: int | None = None
+    ) -> list[DealInfoData]:
+        kwargs: dict[str, Any] = {}
+        if position_id is not None:
+            kwargs["position"] = position_id
+        raw = self._backend.history_deals_get(date_from, date_to, **kwargs)
+        if not raw:
+            return []
+        deals: list[DealInfoData] = []
+        for d in raw:
+            deals.append(
+                DealInfoData(
+                    ticket=int(d.ticket),
+                    order=int(getattr(d, "order", 0)),
+                    position_id=int(getattr(d, "position_id", 0)),
+                    symbol=str(getattr(d, "symbol", "")),
+                    type=int(getattr(d, "type", 0)),
+                    entry=int(getattr(d, "entry", 0)),
+                    volume=float(getattr(d, "volume", 0.0)),
+                    price=float(getattr(d, "price", 0.0)),
+                    profit=float(getattr(d, "profit", 0.0)),
+                    commission=float(getattr(d, "commission", 0.0)),
+                    swap=float(getattr(d, "swap", 0.0)),
+                    magic=int(getattr(d, "magic", 0)),
+                    time=datetime.fromtimestamp(int(d.time), tz=timezone.utc),
+                    comment=str(getattr(d, "comment", "")),
+                )
+            )
+        return deals
+
+    def order_check(self, request: dict[str, Any]) -> tuple[bool, int, str]:
+        res = self._backend.order_check(request)
+        if res is None:
+            code, msg = self._backend.last_error()
+            return False, code, msg
+        retcode = int(getattr(res, "retcode", -1))
+        comment = str(getattr(res, "comment", ""))
+        return retcode == 0, retcode, comment
+
+    def order_send(self, request: dict[str, Any]) -> OrderSendResultData:
+        res = self._backend.order_send(request)
+        if res is None:
+            code, msg = self._backend.last_error()
+            return OrderSendResultData(retcode=code, deal=0, order=0, volume=0.0, price=0.0, comment=msg)
+        return OrderSendResultData(
+            retcode=int(getattr(res, "retcode", -1)),
+            deal=int(getattr(res, "deal", 0)),
+            order=int(getattr(res, "order", 0)),
+            volume=float(getattr(res, "volume", 0.0)),
+            price=float(getattr(res, "price", 0.0)),
+            comment=str(getattr(res, "comment", "")),
+            request_id=int(getattr(res, "request_id", 0)),
+            raw={
+                "retcode": int(getattr(res, "retcode", -1)),
+                "deal": int(getattr(res, "deal", 0)),
+                "order": int(getattr(res, "order", 0)),
+                "volume": float(getattr(res, "volume", 0.0)),
+                "price": float(getattr(res, "price", 0.0)),
+                "comment": str(getattr(res, "comment", "")),
+            },
+        )

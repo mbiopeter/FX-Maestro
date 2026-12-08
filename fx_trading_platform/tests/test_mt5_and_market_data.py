@@ -1,0 +1,69 @@
+"""Unit tests for MT5 client, broker symbol discovery, specifications, and market data."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from fx_trading_platform.config.settings import MT5Settings
+from fx_trading_platform.database import TradingRepository
+from fx_trading_platform.market_data import MarketDataService
+from fx_trading_platform.mt5 import MT5Client, SymbolMapper
+from fx_trading_platform.tests.mock_mt5 import MockMT5Backend, MockMT5Config
+
+
+def test_mt5_connect_and_account_info():
+    backend = MockMT5Backend(MockMT5Config(trade_mode=0, balance=15000.0))
+    client = MT5Client(MT5Settings(), backend=backend)
+    assert client.connect() is True
+    assert client.is_connected is True
+    acct = client.get_account_info()
+    assert acct is not None
+    assert acct.is_demo is True
+    assert acct.balance == 15000.0
+
+
+def test_symbol_discovery_handles_suffixes_and_gold_priority():
+    backend = MockMT5Backend()
+    client = MT5Client(MT5Settings(), backend=backend)
+    client.connect()
+
+    mapper = SymbolMapper(client)
+    mapped = mapper.discover(include_exotics=False)
+    assert "EURUSD" in mapped
+    assert mapped["EURUSD"].broker_symbol == "EURUSDm"
+    assert "XAUUSD" in mapped
+    # Must choose XAUUSDm over XAUUSD247m
+    assert mapped["XAUUSD"].broker_symbol == "XAUUSDm"
+    assert mapped["XAUUSD"].spec.trade_tick_size == 0.001
+    assert mapped["XAUUSD"].spec.trade_tick_value == 0.1
+    assert mapped["XAUUSD"].spec.trade_contract_size == 100.0
+    assert mapped["EURUSD"].spec.trade_contract_size == 100_000.0
+
+
+def test_market_data_sync_closed_candles_and_stale_detection(tmp_path: Path):
+    backend = MockMT5Backend()
+    client = MT5Client(MT5Settings(), backend=backend)
+    client.connect()
+    mapper = SymbolMapper(client)
+    mapped = mapper.discover()
+
+    repo = TradingRepository(tmp_path / "md.db")
+    md = MarketDataService(client, repo, max_tick_age_seconds=60)
+
+    # Mock backend _now is 2026-12-08 10:05 UTC; H1 bar opened at 10:00 UTC is still forming!
+    df_closed = md.sync_ohlcv(mapped["XAUUSD"], "H1", bars=100, closed_only=True, now_utc=backend._now)
+    df_all = md.sync_ohlcv(mapped["XAUUSD"], "H1", bars=100, closed_only=False, now_utc=backend._now)
+    assert len(df_closed) < len(df_all) or df_closed.iloc[-1]["timestamp"] < df_all.iloc[-1]["timestamp"]
+
+    # Live snapshot freshness
+    snap_fresh = md.get_live_snapshot(mapped["XAUUSD"], now_utc=backend._now)
+    assert snap_fresh is not None
+    assert snap_fresh.is_stale is False
+    assert snap_fresh.market_open is True
+    assert abs(snap_fresh.spread_pips_or_points - 0.2) < 1e-6
+
+    snap_stale = md.get_live_snapshot(mapped["XAUUSD"], now_utc=backend._now + timedelta(minutes=5))
+    assert snap_stale is not None
+    assert snap_stale.is_stale is True
+    assert snap_stale.market_open is False

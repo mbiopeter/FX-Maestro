@@ -1,0 +1,147 @@
+"""Market data retrieval, incremental SQLite caching, closed-candle slicing, and integrity checks."""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+
+import pandas as pd
+
+from fx_trading_platform.database.repository import TradingRepository
+from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS, MT5Client
+from fx_trading_platform.mt5.models import SymbolSpec, TickData
+from fx_trading_platform.mt5.symbol_mapper import MappedSymbol
+
+logger = logging.getLogger("fx_trading_platform.market_data")
+
+
+@dataclass(frozen=True)
+class MarketSnapshot:
+    canonical_symbol: str
+    broker_symbol: str
+    spec: SymbolSpec
+    tick: TickData
+    spread_price: float
+    spread_pips_or_points: float
+    is_stale: bool
+    market_open: bool
+    tick_age_seconds: float
+
+
+class MarketDataService:
+    """Provides verified broker ticks and closed-candle OHLCV series with SQLite caching."""
+
+    def __init__(
+        self,
+        mt5_client: MT5Client,
+        repository: TradingRepository,
+        max_tick_age_seconds: int = 60,
+    ) -> None:
+        self._mt5 = mt5_client
+        self._repo = repository
+        self._max_tick_age_seconds = max_tick_age_seconds
+
+    def get_live_snapshot(self, mapped: MappedSymbol, now_utc: datetime | None = None) -> MarketSnapshot | None:
+        """Fetch live tick and validate freshness & market state. Never invents prices."""
+        if not self._mt5.ensure_connected():
+            return None
+        tick = self._mt5.get_tick(mapped.broker_symbol)
+        if tick is None:
+            return None
+
+        # Refresh spec spread/stops cleanly if available
+        spec = self._mt5.get_symbol_spec(mapped.broker_symbol, canonical_symbol=mapped.definition.canonical) or mapped.spec
+        ref_now = now_utc or datetime.now(timezone.utc)
+        age = max(0.0, (ref_now - tick.time).total_seconds())
+        is_stale = age > self._max_tick_age_seconds
+        market_open = spec.trade_mode != 0 and not is_stale
+
+        spread_price = tick.spread_price
+        if mapped.definition.is_metal:
+            spread_metric = spread_price  # dollar spread for XAUUSD / XAGUSD
+        else:
+            pip_size = 0.01 if spec.digits in (2, 3) else 0.0001
+            spread_metric = spread_price / pip_size
+
+        return MarketSnapshot(
+            canonical_symbol=mapped.definition.canonical,
+            broker_symbol=mapped.broker_symbol,
+            spec=spec,
+            tick=tick,
+            spread_price=spread_price,
+            spread_pips_or_points=spread_metric,
+            is_stale=is_stale,
+            market_open=market_open,
+            tick_age_seconds=age,
+        )
+
+    def sync_ohlcv(
+        self,
+        mapped: MappedSymbol,
+        timeframe: str,
+        bars: int = 300,
+        closed_only: bool = True,
+        now_utc: datetime | None = None,
+    ) -> pd.DataFrame:
+        """Fetch incremental OHLCV bars from MT5, cache in SQLite, and return clean DataFrame."""
+        tf = timeframe.upper()
+        tf_sec = TIMEFRAME_SECONDS[tf]
+        latest_cached_iso = self._repo.get_latest_bar_timestamp(mapped.definition.canonical, tf)
+
+        # Determine incremental pull count (at least 5 bars to update latest forming/closed bar, or full `bars`)
+        fetch_count = bars
+        if latest_cached_iso:
+            latest_dt = datetime.fromisoformat(latest_cached_iso.replace("Z", "+00:00"))
+            ref_now = now_utc or datetime.now(timezone.utc)
+            elapsed_bars = int(max(0, (ref_now - latest_dt).total_seconds()) // tf_sec) + 5
+            if elapsed_bars < bars:
+                # Ensure we have enough cached rows first
+                cached_df = self._repo.get_market_data(mapped.definition.canonical, tf, limit=bars + 5)
+                if len(cached_df) >= min(bars, 200):
+                    fetch_count = max(5, elapsed_bars)
+
+        if self._mt5.ensure_connected():
+            fresh_df = self._mt5.get_rates(mapped.broker_symbol, tf, count=fetch_count)
+            if not fresh_df.empty:
+                self._repo.upsert_market_data(mapped.definition.canonical, tf, fresh_df)
+
+        df = self._repo.get_market_data(mapped.definition.canonical, tf, limit=bars + 2)
+        if df.empty:
+            return df
+
+        if closed_only:
+            df = self.drop_unclosed_bar(df, tf, now_utc=now_utc)
+
+        if len(df) > bars:
+            df = df.iloc[-bars:].reset_index(drop=True)
+        return df
+
+    @staticmethod
+    def drop_unclosed_bar(df: pd.DataFrame, timeframe: str, now_utc: datetime | None = None) -> pd.DataFrame:
+        """Exclude the currently forming candle to prevent repainting."""
+        if df.empty:
+            return df
+        tf_sec = TIMEFRAME_SECONDS[timeframe.upper()]
+        ref_now = now_utc or datetime.now(timezone.utc)
+        last_open = pd.to_datetime(df.iloc[-1]["timestamp"], utc=True).to_pydatetime()
+        if last_open + timedelta(seconds=tf_sec) > ref_now:
+            return df.iloc[:-1].reset_index(drop=True)
+        return df
+
+    @staticmethod
+    def detect_missing_candles(df: pd.DataFrame, timeframe: str) -> list[datetime]:
+        """Identify unexpected weekday gaps exceeding 2x timeframe interval."""
+        if len(df) < 2:
+            return []
+        tf_sec = TIMEFRAME_SECONDS[timeframe.upper()]
+        ts = pd.to_datetime(df["timestamp"], utc=True).tolist()
+        gaps: list[datetime] = []
+        for prev, curr in zip(ts, ts[1:]):
+            delta = (curr - prev).total_seconds()
+            if delta > tf_sec * 1.5:
+                # Ignore normal weekend market closure (Fri ~22:00 UTC -> Sun ~22:00 UTC)
+                if prev.weekday() == 4 and curr.weekday() in (6, 0) and delta <= 60 * 3600:
+                    continue
+                gaps.append(prev)
+        return gaps
