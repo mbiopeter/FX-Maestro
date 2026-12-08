@@ -69,7 +69,7 @@ def test_manual_and_scheduled_scans_do_not_overlap(tmp_path, monkeypatch):
         return CycleSummary(now.isoformat(), True, 1, 0, 0, 0, 0)
 
     monkeypatch.setattr(orch, "_run_cycle", blocked_cycle)
-    worker = Thread(target=orch._scheduled_cycle)
+    worker = Thread(target=orch.run_cycle, kwargs={"scheduled": True})
     worker.start()
     try:
         assert entered.wait(timeout=5)
@@ -80,6 +80,31 @@ def test_manual_and_scheduled_scans_do_not_overlap(tmp_path, monkeypatch):
         worker.join(timeout=5)
     assert not worker.is_alive()
     assert orch.run_cycle().instruments_scanned == 1
+
+
+def test_scheduler_retries_only_a_pre_scan_failure(tmp_path, monkeypatch):
+    orch = make_orchestrator(AppSettings(base_dir=tmp_path))
+    assert orch.start(interval_seconds=240)
+    scheduler = orch._scheduler
+    regular_at = orch.next_scan_at
+
+    def disconnected(*, scheduled):
+        return CycleSummary("", False, 0, 0, 0, 0, 0, ["MT5 unavailable"])
+
+    try:
+        monkeypatch.setattr(orch, "run_cycle", disconnected)
+        orch._scheduled_cycle()
+        job = scheduler.get_job("trading_retry")
+        assert job and orch.next_scan_at < regular_at
+        assert scheduler.get_job("trading_cycle").next_run_time == regular_at
+        job.remove()
+        job.func(*job.args)
+        assert scheduler.get_job("trading_retry") is None
+        monkeypatch.setattr(orch, "run_cycle", lambda **kwargs: CycleSummary("", True, 2, 1, 1, 1, 0, ["partial error"]))
+        orch._scheduled_cycle()
+        assert orch.next_scan_at == regular_at
+    finally:
+        orch.stop(wait=True)
 
 
 def test_real_account_order_guard_covers_management_actions(tmp_path, monkeypatch):
@@ -120,7 +145,8 @@ def test_dashboard_routes_and_live_data(tmp_path, monkeypatch):
 
     app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "dashboard" / "app.py")).run()
     assert not app.exception
-    assert app.title[0].value == "Market Overview"
+    assert not app.title
+    assert any(heading.value == "Price Chart" for heading in app.subheader)
     assert any("Employment data" in item.value for item in app.markdown)
     assert any("Rates outlook &lt;updated&gt;" in item.value for item in app.markdown)
     assert any("ticker-strength" in item.value and "+2.50" in item.value for item in app.markdown)
@@ -190,10 +216,21 @@ def test_paginated_signals_and_historical_trade_chart(tmp_path, monkeypatch):
     bars["timestamp"] = pd.to_datetime(bars["time"], utc=True, unit="s")
     orch.repository.upsert_market_data("EURUSD", "H1", bars)
     assert orch.repository.get_market_data("EURUSD", "H1", through=now)["timestamp"].max() <= now
+    archived = bars.loc[bars["timestamp"] < now].tail(90).to_dict("records")
+    orch.repository.insert_screenshot({
+        "signal_id": "sig-0", "trade_id": "journal-short", "symbol": "EURUSD",
+        "stage": "PRE_EXECUTION", "timeframe": "H1", "file_path": str(tmp_path / "entry.png"),
+        "metadata": {"entry_analysis": {
+            "timeframe": "H1", "candles": archived,
+            "levels": [{"title": "Resistance", "price": 1.109, "color": "#888888"}],
+            "zones": [{"bottom": 1.105, "top": 1.109, "fill": "rgba(255,0,0,.1)"}],
+        }},
+    })
 
     app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "dashboard" / "app.py")).run()
     assert not app.exception
-    assert app.get("plotly_chart")
+    live = json.loads(app.get("bidi_component")[0].proto.json)
+    assert live["candles"] and not live["emas"] and not live["zones"]
     app.segmented_control(key="terminal_navigation").set_value("Signals").run()
     assert len(app.dataframe[0].value) == 14
     app.button(key="signals_ALL_next").click().run()
@@ -202,12 +239,28 @@ def test_paginated_signals_and_historical_trade_chart(tmp_path, monkeypatch):
     assert len(app.dataframe[0].value) == 14
     app.segmented_control(key="terminal_navigation").set_value("Journal").run()
     assert not app.exception
-    chart = app.get("plotly_chart")[0]
-    figure = json.loads(chart.proto.spec)
-    assert any(trace.get("name") == "SHORT / SELL" for trace in figure["data"])
-    assert any(item["text"] == "Planned stop" for item in figure["layout"]["annotations"])
+    charts = app.get("bidi_component")
+    assert len(charts) == 1
+    figure = json.loads(charts[0].proto.json)
+    assert figure["markers"][0]["text"] == "SHORT / SELL"
+    assert any(item["title"] == "Planned stop" for item in figure["levels"])
+    assert any(item["title"] == "Resistance" for item in figure["levels"])
+    assert len(figure["candles"]) == 90 and len(figure["emas"]) == 3 and figure["zones"]
+    assert any("Recorded short setup" in item.value for item in app.markdown)
 
+    orch.repository.insert_trade({
+        "trade_id": "live-short", "signal_id": "sig-1", "ticket": 45, "magic_number": 20261208,
+        "symbol": "EURUSD", "broker_symbol": "EURUSDm", "direction": "SELL", "volume": .01,
+        "entry_price": 1.105, "sl_price": 1.106, "tp_price": 1.095, "strategy_name": "trend_following",
+        "opened_at": now.isoformat(), "status": "OPEN",
+    })
     orch.mt5_client._backend.set_rates("EURUSDm", TIMEFRAME_MAP["H1"], bars.to_dict("records"))
+    app.segmented_control(key="terminal_navigation").set_value("Positions").run()
+    assert not app.exception
+    position_chart = json.loads(app.get("bidi_component")[0].proto.json)
+    assert position_chart["markers"][0]["text"] == "SHORT / SELL"
+    assert not position_chart["emas"] and not position_chart["zones"]
+
     app.segmented_control(key="terminal_navigation").set_value("Performance").run()
     next(button for button in app.button if button.label == "Run Causal Historical Backtest").click().run()
     assert not app.exception

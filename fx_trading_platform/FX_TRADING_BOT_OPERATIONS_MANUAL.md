@@ -34,6 +34,7 @@ The launcher creates or reuses `.venv`, checks the dependency manifest and packa
 
 - The default mode is **DEMO**. A connection to a real account can supply market data in DEMO mode. Sending orders to a real account, including order requests from position management, requires explicit LIVE configuration and confirmation.
 - The scheduler starts its first scan after **240 seconds** and repeats every four minutes. Restarting the engine from **Controls** retains the cadence.
+- A scan blocked before work begins by an unavailable MT5 connection or an occupied scan lock gets one retry after 15 seconds when it fits before the next regular scan. A scan that already processed instruments is not replayed. The footer clock and countdown update every second while the dashboard is open.
 - A second launcher or scheduler targeting the same database fails with an ownership message. If a scan is already running, a competing manual scan reports that it was skipped.
 - Close the terminal with **Ctrl+C** in its PowerShell window. Closing the dashboard browser tab leaves the engine running. **Stop** in the dashboard stops scheduled scans and leaves the dashboard available.
 - On startup failure, read the console error. For MT5 failures, check that the installed terminal can connect to the broker and that the account is signed in. The terminal's **Controls** page shows MT5, database, intelligence and scheduler status.
@@ -57,7 +58,7 @@ Use `run.bat` when the dashboard needs to control the continuously running engin
 
 The sticky navigation contains nine workstation views. A combined marquee below it shows currency strength, news, and the economic calendar.
 
-On **Overview**, use **Workspace layout** to choose the Market Watch dock or place the chart above the side panels. The same menu adjusts the chart height. Choose a symbol and timeframe in the chart toolbar. The bottom status bar shows the connection, execution mode, engine state, feed availability, and time until the next scheduled scan.
+On **Overview**, use **Workspace layout** to choose the Market Watch dock or place the chart above the side panels. The same menu adjusts the chart height. Choose a symbol and timeframe in the chart toolbar. Overview and Positions use TradingView Lightweight Charts with MT5 forming candles, refreshed at the dashboard interval. The Positions view marks the selected position's recorded fill. If the live feed is unavailable, the chart labels any cached candles it displays. The bottom status bar shows the connection, execution mode, engine state, feed availability, and time until the next scheduled scan.
 
 | View | What you can see or do |
 | --- | --- |
@@ -75,7 +76,7 @@ Open dashboard sessions refresh quotes, the overview, positions, and the ticker 
 
 Settings forms apply changes to the running engine. **Apply Risk Settings** also saves a SQLite snapshot for audit. After a full restart, the engine loads startup configuration again.
 
-Use **Prev** and **Next** under tables with multiple pages. The Journal uses cached candles available at the recorded entry time and reads the original planned stop and target when the signal is available. Older trades without cached candles still show any saved lifecycle screenshots.
+Use **Prev** and **Next** under tables with multiple pages. The Journal displays one chart for the selected trade with its recorded rationale below. New captures save the exact candles and analysis overlays for interactive review. Older trades use the saved analysis image when available, or historical candles with the recorded levels. The interface labels this fallback so it is clear which analysis was recorded.
 
 ---
 

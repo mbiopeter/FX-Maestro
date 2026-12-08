@@ -131,8 +131,8 @@ class ChartScreenshotGenerator:
             ax.text(max(0, n_bars - 12), signal.tp2_price, f" TP2 {signal.tp2_price}", color="#67e8f9", fontsize=8, va="bottom")
 
         # Mark Liquidity sweep / Structure event
-        if tf_analysis.liquidity.recent_sweep:
-            sw = tf_analysis.liquidity.recent_sweep
+        sw = tf_analysis.liquidity.recent_sweep
+        if sw:
             ax.annotate(
                 f"Sweep ({sw.direction})",
                 xy=(max(0, n_bars - 2), sw.extreme_price),
@@ -192,7 +192,41 @@ class ChartScreenshotGenerator:
                 "timeframe": signal.timeframe,
                 "file_path": str(out_path),
                 "created_at": dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "metadata": {"score": signal.score, "decision": signal.decision.value},
+                "metadata": {
+                    "score": signal.score,
+                    "decision": signal.decision.value,
+                    "entry_analysis": {
+                        "timeframe": tf_analysis.timeframe,
+                        "candles": plot_df.rename(columns=str.lower).reset_index(names="timestamp").to_dict("records"),
+                        "observations": {
+                            "Market condition": tf_analysis.condition.value,
+                            "Structure event": tf_analysis.structure.structure_event,
+                            "RSI (14)": round(tf_analysis.indicators.rsi_14, 2),
+                            "ADX (14)": round(tf_analysis.indicators.adx_14, 2),
+                            "Liquidity sweep": sw.direction if sw else None,
+                        },
+                        "zones": [
+                            {"bottom": zone.bottom, "top": zone.top, "fill": color}
+                            for zones, color in (
+                                (tf_analysis.supply_demand.demand_zones[:2], "rgba(16,185,129,.14)"),
+                                (tf_analysis.supply_demand.supply_zones[:2], "rgba(239,68,68,.14)"),
+                                (tf_analysis.smc.bullish_fvgs[-2:], "rgba(56,189,248,.12)"),
+                                (tf_analysis.smc.bearish_fvgs[-2:], "rgba(244,63,94,.12)"),
+                            )
+                            for zone in zones
+                        ],
+                        "levels": [
+                            {"title": title, "price": price, "color": color}
+                            for title, price, color in (
+                                ("Resistance", tf_analysis.structure.last_swing_high, "#7d8795"),
+                                ("Support", tf_analysis.structure.last_swing_low, "#7d8795"),
+                                ("Liquidity sweep", sw.extreme_price if sw else None, "#facc15"),
+                                ("Signal entry", signal.entry_price, "#73a9e2"),
+                            )
+                            if price
+                        ],
+                    },
+                },
             }
         )
         logger.debug("Saved chart screenshot: %s", out_path)

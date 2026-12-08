@@ -84,7 +84,14 @@ SHELL_CSS = """
     .workstation-footer strong { margin-inline-start: auto; color: var(--accent, #8c550b); }
     .terminal-brand { white-space: nowrap; }
     .terminal-brand small { font-size: .61rem; color: var(--muted, CanvasText); }
-    [data-testid="stHeading"] :is(h1, h2, h3, h4) { padding-block: .1rem; }
+    [data-testid="stMainBlockContainer"] :is(h1, h2, h3, h4, h5, h6) {
+        margin-block: .38rem .32rem;
+        padding-block: 0;
+        line-height: 1.25;
+    }
+    .st-key-price_workspace [data-testid="stHeading"] h3 { margin-bottom: .7rem; }
+    .session-strip[aria-label="Indicative market sessions"] { margin-block: .65rem; }
+    .st-key-terminal_nav [data-testid="stSegmentedControl"] { justify-self: end; }
     [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] { gap: .45rem; }
     [data-testid="stButton"] button, [data-testid="stPopover"] button {
         min-height: 1.75rem; padding: .11rem .52rem; border-radius: 2px;
@@ -147,9 +154,7 @@ TERMINAL_CSS = """
     [data-testid="stSegmentedControl"] button[aria-pressed="true"] {
         background: #302718; border-color: var(--accent); color: var(--ink);
     }
-    .terminal-status, .session-strip { display: flex; flex-wrap: wrap; gap: .45rem 1rem; align-items: center; }
-    .terminal-status { font: 600 .72rem var(--mono); color: var(--muted); }
-    .terminal-status span { background: var(--raise); border: 1px solid var(--line); border-radius: 4px; padding: .15rem .38rem; }
+    .session-strip { display: flex; flex-wrap: wrap; gap: .45rem 1rem; align-items: center; }
     .status-up { color: var(--mint); }
     .status-down { color: var(--rose); }
     .status-demo { color: var(--cyan); }

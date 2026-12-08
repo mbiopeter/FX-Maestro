@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from threading import Lock
 from typing import Any
@@ -171,7 +171,7 @@ class TradingOrchestrator:
                     scheduler = BackgroundScheduler(timezone="UTC")
                     scheduler.add_job(
                         self._scheduled_cycle, "interval", seconds=self.scan_interval_seconds,
-                        id="trading_cycle", max_instances=1, coalesce=True,
+                        id="trading_cycle", max_instances=1, coalesce=True, misfire_grace_time=None,
                     )
                     scheduler.start()
                     self._scheduler = scheduler
@@ -184,8 +184,23 @@ class TradingOrchestrator:
             self.notifier.notify("Bot Started", f"Trading desk started in {self.settings.trading_mode.value} mode", "INFO")
             return True
 
-    def _scheduled_cycle(self) -> None:
+    def _scheduled_cycle(self, retry: bool = False) -> None:
+        if self.status == BotStatus.STOPPED:
+            return
         summary = self.run_cycle(scheduled=True)
+        if summary.errors in (["MT5 unavailable"], ["A scan is already in progress."]):
+            scheduler = self._scheduler
+            next_attempt = datetime.now(timezone.utc) + timedelta(seconds=15)
+            regular_job = scheduler.get_job("trading_cycle") if scheduler and scheduler.running else None
+            if not retry and regular_job and next_attempt < regular_job.next_run_time:
+                scheduler.add_job(
+                    self._scheduled_cycle, "date", run_date=next_attempt, args=(True,),
+                    id="trading_retry", replace_existing=True, misfire_grace_time=10,
+                )
+                logger.info("Scan deferred: %s. Retrying once in 15 seconds.", summary.errors[0])
+            else:
+                logger.info("Scan deferred: %s", summary.errors[0])
+            return
         logger.info(
             "Scan complete: %d instruments, %d actionable signals, %d orders",
             summary.instruments_scanned, summary.actionable_signals, summary.trades_executed,
@@ -555,8 +570,16 @@ class TradingOrchestrator:
     @property
     def next_scan_at(self) -> datetime | None:
         scheduler = self._scheduler
-        job = scheduler.get_job("trading_cycle") if scheduler and scheduler.running else None
-        return job.next_run_time if job else None
+        if scheduler is None or not scheduler.running:
+            return None
+        return min(
+            (job.next_run_time for job in scheduler.get_jobs() if job.next_run_time is not None),
+            default=None,
+        )
+
+    @property
+    def scan_in_progress(self) -> bool:
+        return self._cycle_lock.locked()
 
     def get_health_status(self) -> dict[str, Any]:
         db_health = self.repository.health_check()

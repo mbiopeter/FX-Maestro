@@ -7,6 +7,7 @@ import logging
 from datetime import datetime, timezone
 from html import escape
 from itertools import zip_longest
+from math import ceil
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -17,7 +18,7 @@ import plotly.graph_objects as go
 from fx_trading_platform.application.orchestrator import TradingOrchestrator
 from fx_trading_platform.backtesting import BacktestConfig, BacktestEngine
 from fx_trading_platform.config.instruments import get_instrument_definition
-from fx_trading_platform.dashboard.charts import BUY, SELL, price_chart
+from fx_trading_platform.dashboard.charts import BUY, SELL, live_candles, render_price_chart
 from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
 from fx_trading_platform.reporting import PerformanceAnalytics
 
@@ -155,29 +156,16 @@ def render_dashboard(orch: TradingOrchestrator) -> None:
     refresh_seconds = max(1, orch.settings.dashboard.refresh_interval_seconds)
 
     @st.fragment(run_every=refresh_seconds)
-    def connection_status() -> None:
-        connected = orch.mt5_client.is_connected
-        mode = orch.settings.trading_mode.value
-        st.markdown(
-            '<div class="terminal-status">'
-            f'<span class="status-{"up" if connected else "down"}">MT5 {"CONNECTED" if connected else "OFFLINE"}</span>'
-            f'<span class="status-{"down" if mode == "LIVE" else "demo"}">{mode}</span>'
-            f'<span>{orch.status.value.replace("_", " ")}</span></div>',
-            unsafe_allow_html=True,
-        )
-
-    @st.fragment(run_every=refresh_seconds)
     def ticker() -> None:
         _render_ticker(st, orch)
 
     with st.container(key="terminal_chrome", gap=None):
-        with st.container(key="terminal_nav", horizontal=True, horizontal_alignment="distribute", vertical_alignment="center", gap="xsmall"):
+        with st.container(key="terminal_nav", horizontal=True, horizontal_alignment="right", vertical_alignment="center", gap="xsmall"):
             st.markdown('<div class="terminal-brand"><i></i> FX &amp; GOLD <small>WORKSTATION</small></div>', unsafe_allow_html=True)
             page = st.segmented_control(
                 "Terminal navigation", list(pages), default="Overview", key="terminal_navigation",
                 wrap=True, selection_mode="single", required=True, label_visibility="collapsed",
             )
-            connection_status()
         ticker()
     render = pages[page or "Overview"]
 
@@ -193,16 +181,20 @@ def render_dashboard(orch: TradingOrchestrator) -> None:
     else:
         render(st, orch)
 
-    @st.fragment(run_every=min(3, refresh_seconds))
+    @st.fragment(run_every=1)
     def status_bar() -> None:
-        connected = orch.mt5_client.is_connected
+        now = datetime.now(timezone.utc)
+        sample_at, connected = st.session_state.get("_footer_connection", (None, False))
+        if sample_at is None or (now - sample_at).total_seconds() >= refresh_seconds:
+            connected = orch.mt5_client.is_connected
+            st.session_state["_footer_connection"] = (now, connected)
         news = orch.news_service.last_fetch_summary
         news_ok = news is not None and news.has_coverage
         calendar_ok = orch.calendar_service.last_refresh_ok
         next_scan = orch.next_scan_at
         countdown = "Idle"
         if next_scan:
-            remaining = max(0, int((next_scan - datetime.now(timezone.utc)).total_seconds()))
+            remaining = max(0, ceil((next_scan - now).total_seconds()))
             minutes, seconds = divmod(remaining, 60)
             countdown = f"{minutes:02}:{seconds:02}"
         st.markdown(
@@ -211,8 +203,8 @@ def render_dashboard(orch: TradingOrchestrator) -> None:
             f'<span>{orch.settings.trading_mode.value} | {orch.status.value.replace("_", " ")}</span>'
             f'<span class="status-{"up" if news_ok else "muted"}">NEWS {"OK" if news_ok else "LIMITED"}</span>'
             f'<span class="status-{"up" if calendar_ok else "muted"}">CALENDAR {"OK" if calendar_ok else "LIMITED"}</span>'
-            f'<span>UTC {datetime.now(timezone.utc):%H:%M:%S}</span>'
-            f'<strong>NEXT SCAN {countdown}</strong></div>',
+            f'<span>UTC {now:%H:%M:%S}</span>'
+            f'<strong>{"SCANNING | " if orch.scan_in_progress else ""}NEXT SCAN {countdown}</strong></div>',
             unsafe_allow_html=True,
         )
 
@@ -404,25 +396,20 @@ def _market_chart(st: Any, orch: TradingOrchestrator, height: int) -> None:
             label_visibility="collapsed", key="workspace_tf",
         )
     mapped = orch.symbol_mapper.get(symbol)
-    bars = orch._latest_dfs.get(symbol, {}).get(timeframe)
-    if bars is None or bars.empty:
-        bars = orch.repository.get_market_data(symbol, timeframe, limit=260)
-        if bars.empty and mapped and orch.mt5_client.is_connected:
-            bars = orch.mt5_client.get_rates(mapped.broker_symbol, timeframe, count=260)
-        bars = orch.market_data.drop_unclosed_bar(bars, timeframe)
-    if bars.empty:
-        st.caption("No closed candles available for this chart.")
+    if mapped is None:
+        st.caption("The selected instrument is unavailable.")
         return
-    mtf = orch._latest_mtf.get(symbol)
-    analysis = mtf.timeframes.get(timeframe) if mtf else None
-    fig = price_chart(
-        bars, symbol, timeframe, height=height, analysis=analysis, dark=orch.settings.dashboard.dark_theme,
+    bars, source = live_candles(orch, mapped, timeframe)
+    st.caption(source)
+    if bars.empty:
+        st.caption("No broker candles available for this chart.")
+        return
+    render_price_chart(
+        bars, key=f"workspace:{symbol}:{timeframe}", height=height, dark=orch.settings.dashboard.dark_theme,
     )
-    st.plotly_chart(fig, width="stretch", key="workspace_price_chart", config={"scrollZoom": True, "displaylogo": False})
 
 
 def _page_overview(st: Any, orch: TradingOrchestrator, ov: dict[str, Any]) -> None:
-    st.title("Market Overview")
     _render_sessions(st, datetime.now(timezone.utc))
 
     currency = (ov["account_currency"] + " ") if ov["account_currency"] else ""
@@ -474,7 +461,7 @@ def _page_overview(st: Any, orch: TradingOrchestrator, ov: dict[str, Any]) -> No
 
         positions, exposure_panel = st.columns([2, 1], gap="xsmall", border=True)
         with positions:
-            _page_open_positions(st, orch)
+            _page_open_positions(st, orch, show_chart=False)
         with exposure_panel:
             st.subheader("Portfolio Exposure")
             exposure = sorted(ov["exposure"].items(), key=lambda item: (-item[1], item[0]))
@@ -659,7 +646,7 @@ def _page_news_fundamental(st: Any, orch: TradingOrchestrator) -> None:
             st.caption("No headlines available.")
 
 
-def _page_open_positions(st: Any, orch: TradingOrchestrator) -> None:
+def _page_open_positions(st: Any, orch: TradingOrchestrator, *, show_chart: bool = True) -> None:
     st.subheader("Open Positions (Bot Managed)")
     open_trades = orch.repository.get_open_trades(mode=orch.settings.trading_mode.value)
     account = orch.mt5_client.get_account_info() if orch.mt5_client.is_connected else None
@@ -689,6 +676,30 @@ def _page_open_positions(st: Any, orch: TradingOrchestrator) -> None:
         st, pd.DataFrame(open_trades)[["ticket", "symbol", "direction", "volume", "entry_price", "current_price", "sl_price", "tp_price", "profit", "open_risk_pct", "opened_at"]],
         "open_positions", page_size=8,
     )
+
+    if show_chart:
+        positions = {str(position["ticket"] or position.get("trade_id", position["symbol"])): position for position in open_trades}
+        with st.container(horizontal=True, gap="small", vertical_alignment="bottom"):
+            selected = st.selectbox(
+                "Position chart", list(positions), key="position_chart_selection",
+                format_func=lambda key: f'{positions[key]["symbol"]} | {positions[key]["direction"]} | #{key}',
+                width=240,
+            )
+            timeframe = st.selectbox("Chart timeframe", ["H1", "M15", "M5", "M1", "H4", "D1"], width=125)
+        trade = positions[selected]
+        mapped = orch.symbol_mapper.get(trade["symbol"])
+        if mapped is None:
+            st.caption("Live broker mapping is unavailable for this position.")
+            return
+        bars, source = live_candles(orch, mapped, timeframe)
+        st.caption(source)
+        if bars.empty:
+            st.caption("No position candles are available.")
+            return
+        render_price_chart(
+            bars, key=f"position:{selected}:{timeframe}", height=420,
+            dark=orch.settings.dashboard.dark_theme, trade=trade,
+        )
 
 
 def _page_performance(st: Any, orch: TradingOrchestrator) -> None:
@@ -725,8 +736,10 @@ def _page_performance(st: Any, orch: TradingOrchestrator) -> None:
 
     st.markdown("---")
     st.markdown("#### Empirical Backtest Runner (Strictly Separated BACKTEST Results)")
-    bt_sym = st.selectbox("Backtest Instrument", list(orch.symbol_mapper.mapped_symbols.keys()) or ["EURUSD", "XAUUSD"])
-    if st.button("Run Causal Historical Backtest"):
+    with st.container(horizontal=True, gap="small", vertical_alignment="bottom"):
+        bt_sym = st.selectbox("Backtest Instrument", list(orch.symbol_mapper.mapped_symbols) or ["EURUSD", "XAUUSD"], width=220)
+        run_backtest = st.button("Run Causal Historical Backtest")
+    if run_backtest:
         mapped = orch.symbol_mapper.get(bt_sym)
         if mapped:
             df_hist = orch.market_data.sync_ohlcv(mapped, "H1", bars=500, closed_only=True)
@@ -861,46 +874,99 @@ def _page_trade_journal(st: Any, orch: TradingOrchestrator) -> None:
         st, pd.DataFrame(trades)[["trade_id", "ticket", "symbol", "direction", "volume", "entry_price", "close_price", "profit", "r_multiple", "status", "mode", "strategy_name", "opened_at"]],
         "journal",
     )
-    sel_tid = st.selectbox("View Trade Screenshots", [t["trade_id"] for t in trades])
-    shots = orch.repository.get_screenshots(trade_id=sel_tid)
-    trade = next(t for t in trades if t["trade_id"] == sel_tid)
-    _journal_chart(st, orch, trade, shots)
-    for sh in shots:
-        if Path(sh["file_path"]).exists():
-            st.image(sh["file_path"], caption=f"{sh['stage']} | {sh['created_at']}", width="stretch")
-
-
-def _journal_chart(st: Any, orch: TradingOrchestrator, trade: dict, shots: list[dict]) -> None:
-    signal = orch.repository.get_signal(trade["signal_id"]) if trade.get("signal_id") else None
-    anchor_time = pd.to_datetime(trade.get("opened_at"), utc=True, errors="coerce")
-    entry_shot = next((shot for shot in shots if shot["stage"] in ("POST_EXECUTION", "PRE_EXECUTION")), None)
-    timeframe = (entry_shot or signal or {}).get("timeframe", "H1")
-    if timeframe not in TIMEFRAME_SECONDS or pd.isna(anchor_time):
-        return
-
-    st.subheader(f'{trade["symbol"]} | Trade Entry')
-    st.markdown(_detail_fields({
-        "Direction": "LONG / BUY" if trade["direction"] == "BUY" else "SHORT / SELL",
-        "Fill": trade.get("entry_price"), "Profit": trade.get("profit"),
-        "Volume": trade.get("volume"), "Recorded Entry (UTC)": trade.get("opened_at"),
-    }), unsafe_allow_html=True)
-    bars = orch.repository.get_market_data(
-        trade["symbol"], timeframe, limit=260, through=anchor_time.to_pydatetime(),
+    trade_labels = {
+        trade["trade_id"]: f'{trade["symbol"]} | {trade["direction"]} | {trade["trade_id"]}'
+        for trade in trades
+    }
+    selected = st.selectbox(
+        "Trade to review", [trade["trade_id"] for trade in trades],
+        format_func=lambda trade_id: trade_labels[trade_id],
     )
-    bars = orch.market_data.drop_unclosed_bar(bars, timeframe, now_utc=anchor_time.to_pydatetime())
-    if bars.empty:
-        st.caption("Cached entry candles are unavailable. Recorded lifecycle screenshots are shown below when available.")
-    else:
-        fig = price_chart(
-            bars, trade["symbol"], timeframe, height=470, trade=trade, plan=signal,
-            dark=orch.settings.dashboard.dark_theme,
-        )
-        st.plotly_chart(fig, width="stretch", config={"scrollZoom": True, "displaylogo": False})
+    trade = next(trade for trade in trades if trade["trade_id"] == selected)
+    _journal_chart(st, orch, trade)
 
-    if signal and signal.get("evidence_json"):
-        with st.expander("Recorded Entry Analysis"):
-            st.caption(signal["reason"])
-            st.markdown(_detail_fields(_stored_details(signal["evidence_json"])), unsafe_allow_html=True)
+
+def _journal_chart(st: Any, orch: TradingOrchestrator, trade: dict) -> None:
+    signal_id = trade.get("signal_id")
+    signal = orch.repository.get_signal(signal_id) if signal_id else None
+    shots = orch.repository.get_screenshots(trade_id=trade["trade_id"])
+    if signal_id:
+        known = {shot["file_path"] for shot in shots}
+        shots.extend(shot for shot in orch.repository.get_screenshots(signal_id=signal_id) if shot["file_path"] not in known)
+
+    review_order = {"SIGNAL_DETECTION": 0, "PRE_EXECUTION": 1, "POST_EXECUTION": 2, "POSITION_CLOSURE": 3}
+    shots.sort(key=lambda shot: review_order.get(shot["stage"], 4))
+    entry_shots = [shot for shot in shots if review_order.get(shot["stage"], 4) <= 2]
+    entry_shot = entry_shots[0] if entry_shots else None
+    recorded = None
+    for shot in entry_shots:
+        archive = _stored_details(shot.get("metadata_json"))
+        if isinstance(archive, dict) and archive.get("entry_analysis", {}).get("candles"):
+            recorded = archive["entry_analysis"]
+            break
+    shot_file = next((shot for shot in shots if Path(shot["file_path"]).is_file()), None)
+    anchor_time = pd.to_datetime(trade.get("opened_at"), utc=True, errors="coerce")
+    timeframe = (recorded or entry_shot or signal or {}).get("timeframe", "H1")
+
+    st.subheader(f'{trade["symbol"]} | Entry Analysis')
+    if recorded and recorded.get("candles"):
+        bars = pd.DataFrame(recorded["candles"])
+        bars["timestamp"] = pd.to_datetime(bars["timestamp"], utc=True)
+        st.caption(f"Recorded {timeframe} analysis at signal or execution")
+        render_price_chart(
+            bars, key=f'journal:{trade["trade_id"]}', height=475, dark=orch.settings.dashboard.dark_theme,
+            trade=trade, plan=signal or {}, analysis=recorded,
+        )
+    elif shot_file:
+        # Older trades may have only the original image. Prefer it to recreating missing analysis.
+        st.image(shot_file["file_path"], caption=f'{shot_file["stage"]} | {shot_file["created_at"]}', width="stretch")
+    elif timeframe in TIMEFRAME_SECONDS and pd.notna(anchor_time):
+        bars = orch.repository.get_market_data(
+            trade["symbol"], timeframe, limit=260, through=anchor_time.to_pydatetime(),
+        )
+        bars = orch.market_data.drop_unclosed_bar(bars, timeframe, now_utc=anchor_time.to_pydatetime())
+        if bars.empty:
+            st.caption("No archived chart or historical candles are available for this trade.")
+        else:
+            st.caption("Historical candles and recorded levels | Original analysis overlays unavailable")
+            render_price_chart(
+                bars, key=f'journal:{trade["trade_id"]}', height=475, dark=orch.settings.dashboard.dark_theme,
+                trade=trade, plan=signal or {},
+            )
+    else:
+        st.caption("No recorded chart is available for this trade.")
+
+    _journal_rationale(st, trade, signal, recorded.get("observations") if recorded else None)
+
+
+def _journal_rationale(st: Any, trade: dict, signal: dict | None, observations: dict | None) -> None:
+    with st.container(border=True, gap="xsmall"):
+        st.subheader("Why This Position Was Opened")
+        evidence = _stored_details(signal.get("evidence_json")) if signal else None
+        points = []
+        if signal and signal.get("reason"):
+            points.append(signal["reason"])
+        if isinstance(evidence, dict):
+            if evidence.get("agreeing_strategies"):
+                points.append("Agreeing strategies: " + ", ".join(evidence["agreeing_strategies"]))
+            points.extend(evidence.get("entry_reasons") or [])
+            if evidence.get("fundamental_summary"):
+                points.append(evidence["fundamental_summary"])
+        if points:
+            st.markdown("<ul>" + "".join(f"<li>{escape(str(point))}</li>" for point in dict.fromkeys(points)) + "</ul>",
+                        unsafe_allow_html=True)
+        else:
+            st.caption("No signal rationale was recorded for this position.")
+        st.markdown(_detail_fields({
+            "Strategy": trade["strategy_name"], "Direction": trade["direction"], "Fill": trade["entry_price"],
+            "Risk Reward": signal.get("risk_reward") if signal else None,
+            "Signal Score": signal.get("score") if signal else None,
+        }), unsafe_allow_html=True)
+        if observations:
+            st.markdown(_detail_fields(observations), unsafe_allow_html=True)
+        if isinstance(evidence, dict) and evidence:
+            with st.expander("Recorded Analysis Details"):
+                st.markdown(_detail_fields(evidence), unsafe_allow_html=True)
 
 
 def _page_system_health(st: Any, orch: TradingOrchestrator) -> None:
