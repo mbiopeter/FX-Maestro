@@ -33,7 +33,7 @@ Open PowerShell in the project root and run:
 The launcher creates or reuses `.venv`, checks the dependency manifest and package compatibility, and installs missing dependencies. Python then loads settings, initializes and checks SQLite, connects to MT5, discovers broker instruments, refreshes intelligence, and starts the dashboard and scheduler in the same process. Open the localhost URL printed in the console if the dashboard does not open automatically.
 
 - The default mode is **DEMO**. A connection to a real account can supply market data in DEMO mode. Sending orders to a real account, including order requests from position management, requires explicit LIVE configuration and confirmation.
-- The scheduler starts its first scan after **240 seconds** and repeats every four minutes. **Scan now** runs immediately without changing that cadence. Restarting the engine from **Controls** retains the cadence.
+- The scheduler starts its first scan after **240 seconds** and repeats every four minutes. Restarting the engine from **Controls** retains the cadence.
 - A second launcher or scheduler targeting the same database fails with an ownership message. If a scan is already running, a competing manual scan reports that it was skipped.
 - Close the terminal with **Ctrl+C** in its PowerShell window. Closing the dashboard browser tab leaves the engine running. **Stop** in the dashboard stops scheduled scans and leaves the dashboard available.
 - On startup failure, read the console error. For MT5 failures, check that the installed terminal can connect to the broker and that the account is signed in. The terminal's **Controls** page shows MT5, database, intelligence and scheduler status.
@@ -55,7 +55,9 @@ Use `run.bat` when the dashboard needs to control the continuously running engin
 
 ## 4. Dashboard Workstation Guide
 
-The horizontal navigation contains all ten workstation views.
+The sticky navigation contains nine workstation views. A combined marquee below it shows currency strength, news, and the economic calendar.
+
+On **Overview**, use **Workspace layout** to choose the Market Watch dock or place the chart above the side panels. The same menu adjusts the chart height. Choose a symbol and timeframe in the chart toolbar. The bottom status bar shows the connection, execution mode, engine state, feed availability, and time until the next scheduled scan.
 
 | View | What you can see or do |
 | --- | --- |
@@ -65,12 +67,15 @@ The horizontal navigation contains all ten workstation views.
 | Intelligence | Refresh public news and the economic calendar. Inspect rankings, scheduled and released events, and financial headlines. |
 | Positions | Track broker updates for bot-managed trades and view recorded open risk. |
 | Performance | Inspect DEMO and LIVE ledgers and run historical backtests. |
-| Journal | Search trades by symbol or strategy and view lifecycle screenshots. |
-| Strategies | Toggle the six strategies and change the minimum signal score. |
-| Settings | Adjust risk and the news blackout window and persist a risk configuration snapshot. |
+| Journal | Search and page through trades. Inspect full-width candles around the recorded fill, long or short markers, stop and target levels, and archived analysis screenshots. |
+| Settings | Set the maximum simultaneous trades and other portfolio limits, manage strategies, configure news blackouts and session checks, and inspect startup settings. |
 | Controls | Inspect system health, start, pause, resume or stop the engine, invoke emergency stop, or explicitly confirm closing bot-managed positions. |
 
 Open dashboard sessions refresh quotes, the overview, positions, and the ticker at the configured dashboard interval, which defaults to 10 seconds. The news refresh interval still controls fetching from external providers. Signals, ATR and currency-strength rankings update when scans provide new analysis. The displayed daily move compares the bid with the last closed daily candle available to the engine. Session labels show indicative regional trading hours. Broker tick freshness is shown separately.
+
+Settings forms apply changes to the running engine. **Apply Risk Settings** also saves a SQLite snapshot for audit. After a full restart, the engine loads startup configuration again.
+
+Use **Prev** and **Next** under tables with multiple pages. The Journal uses cached candles available at the recorded entry time and reads the original planned stop and target when the signal is available. Older trades without cached candles still show any saved lifecycle screenshots.
 
 ---
 

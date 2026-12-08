@@ -1,10 +1,12 @@
-"""Data-loading and rendering logic for all 10 Streamlit dashboard pages."""
+"""Data-loading and rendering logic for the Streamlit trading terminal."""
 
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timezone
 from html import escape
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -15,7 +17,11 @@ import plotly.graph_objects as go
 from fx_trading_platform.application.orchestrator import TradingOrchestrator
 from fx_trading_platform.backtesting import BacktestConfig, BacktestEngine
 from fx_trading_platform.config.instruments import get_instrument_definition
+from fx_trading_platform.dashboard.charts import BUY, SELL, price_chart
+from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
 from fx_trading_platform.reporting import PerformanceAnalytics
+
+logger = logging.getLogger(__name__)
 
 
 def build_overview_metrics(orch: TradingOrchestrator) -> dict[str, Any]:
@@ -128,13 +134,13 @@ def render_dashboard(orch: TradingOrchestrator) -> None:
     """Render the terminal and keep read-only market panels current."""
     import streamlit as st
 
-    from fx_trading_platform.dashboard.theme import TERMINAL_CSS
+    from fx_trading_platform.dashboard.theme import SHELL_CSS, TERMINAL_CSS
 
-    st.set_page_config(page_title="FX & Gold Terminal", page_icon="??", layout="wide")
+    st.set_page_config(page_title="FX & Gold Terminal", layout="wide")
+    st.markdown(SHELL_CSS, unsafe_allow_html=True)
     if orch.settings.dashboard.dark_theme:
         st.markdown(TERMINAL_CSS, unsafe_allow_html=True)
 
-    st.markdown('<div class="terminal-brand"><i></i><span>FX &amp; GOLD</span> TERMINAL</div>', unsafe_allow_html=True)
     pages = {
         "Overview": _page_overview,
         "Markets": _page_market_monitor,
@@ -143,42 +149,36 @@ def render_dashboard(orch: TradingOrchestrator) -> None:
         "Positions": _page_open_positions,
         "Performance": _page_performance,
         "Journal": _page_trade_journal,
-        "Strategies": _page_strategies,
         "Settings": _page_configuration,
         "Controls": _page_system_health,
     }
-    page = st.segmented_control(
-        "Terminal navigation", list(pages), default="Overview", key="terminal_navigation", wrap=True,
-        selection_mode="single", required=True, label_visibility="collapsed",
-    )
     refresh_seconds = max(1, orch.settings.dashboard.refresh_interval_seconds)
 
     @st.fragment(run_every=refresh_seconds)
-    def market_header() -> None:
-        status_col, action_col = st.columns([5, 1], vertical_alignment="center")
-        with status_col:
-            connected = orch.mt5_client.is_connected
-            mode = orch.settings.trading_mode.value
-            st.markdown(
-                '<div class="terminal-status">'
-                f'<span class="status-{"up" if connected else "down"}">? MT5 {"CONNECTED" if connected else "OFFLINE"}</span>'
-                f'<span class="status-{"down" if mode == "LIVE" else "demo"}">{mode}</span>'
-                f'<span>ENGINE {orch.status.value.replace("_", " ")}</span>'
-                f'<span>{datetime.now(timezone.utc):%H:%M:%S} UTC</span>'
-                '</div>',
-                unsafe_allow_html=True,
-            )
-        with action_col:
-            if st.button("Scan now", width="stretch", help="Run a full trading cycle, including eligible orders."):
-                with st.spinner("Scanning markets?"):
-                    cycle = orch.run_cycle()
-                if cycle.errors:
-                    st.warning(" ? ".join(cycle.errors))
-                else:
-                    st.success(f"{cycle.instruments_scanned} scanned ? {cycle.actionable_signals} signals ? {cycle.trades_executed} orders")
+    def connection_status() -> None:
+        connected = orch.mt5_client.is_connected
+        mode = orch.settings.trading_mode.value
+        st.markdown(
+            '<div class="terminal-status">'
+            f'<span class="status-{"up" if connected else "down"}">MT5 {"CONNECTED" if connected else "OFFLINE"}</span>'
+            f'<span class="status-{"down" if mode == "LIVE" else "demo"}">{mode}</span>'
+            f'<span>{orch.status.value.replace("_", " ")}</span></div>',
+            unsafe_allow_html=True,
+        )
+
+    @st.fragment(run_every=refresh_seconds)
+    def ticker() -> None:
         _render_ticker(st, orch)
 
-    market_header()
+    with st.container(key="terminal_chrome", gap=None):
+        with st.container(key="terminal_nav", horizontal=True, horizontal_alignment="distribute", vertical_alignment="center", gap="xsmall"):
+            st.markdown('<div class="terminal-brand"><i></i> FX &amp; GOLD <small>WORKSTATION</small></div>', unsafe_allow_html=True)
+            page = st.segmented_control(
+                "Terminal navigation", list(pages), default="Overview", key="terminal_navigation",
+                wrap=True, selection_mode="single", required=True, label_visibility="collapsed",
+            )
+            connection_status()
+        ticker()
     render = pages[page or "Overview"]
 
     if page in (None, "Overview", "Markets", "Positions"):
@@ -193,6 +193,31 @@ def render_dashboard(orch: TradingOrchestrator) -> None:
     else:
         render(st, orch)
 
+    @st.fragment(run_every=min(3, refresh_seconds))
+    def status_bar() -> None:
+        connected = orch.mt5_client.is_connected
+        news = orch.news_service.last_fetch_summary
+        news_ok = news is not None and news.has_coverage
+        calendar_ok = orch.calendar_service.last_refresh_ok
+        next_scan = orch.next_scan_at
+        countdown = "Idle"
+        if next_scan:
+            remaining = max(0, int((next_scan - datetime.now(timezone.utc)).total_seconds()))
+            minutes, seconds = divmod(remaining, 60)
+            countdown = f"{minutes:02}:{seconds:02}"
+        st.markdown(
+            '<div class="workstation-footer" role="region" aria-label="Workstation status">'
+            f'<span class="status-{"up" if connected else "down"}">MT5 {"ONLINE" if connected else "OFFLINE"}</span>'
+            f'<span>{orch.settings.trading_mode.value} | {orch.status.value.replace("_", " ")}</span>'
+            f'<span class="status-{"up" if news_ok else "muted"}">NEWS {"OK" if news_ok else "LIMITED"}</span>'
+            f'<span class="status-{"up" if calendar_ok else "muted"}">CALENDAR {"OK" if calendar_ok else "LIMITED"}</span>'
+            f'<span>UTC {datetime.now(timezone.utc):%H:%M:%S}</span>'
+            f'<strong>NEXT SCAN {countdown}</strong></div>',
+            unsafe_allow_html=True,
+        )
+
+    status_bar()
+
 
 def _render_ticker(st: Any, orch: TradingOrchestrator) -> None:
     news = orch.repository.get_recent_news(limit=5)
@@ -206,13 +231,23 @@ def _render_ticker(st: Any, orch: TradingOrchestrator) -> None:
         f'<span><b>NEWS</b> {escape(str(item["title"]))}</span>' for item in news
     ] or ['<span><b>NEWS</b> No stored headlines</span>']
     agenda = [
-        f'<span><b>{escape(str(event["currency"]))} ? {pd.to_datetime(event["scheduled_at"], utc=True):%d %b %H:%M} UTC</b> '
+        f'<span><b>{escape(str(event["currency"]))} | {pd.to_datetime(event["scheduled_at"], utc=True):%d %b %H:%M} UTC</b> '
         f'{escape(str(event["title"]))}</span>'
         for event in upcoming
     ] or ['<span><b>CALENDAR</b> No upcoming events in the feed</span>']
-    items = "".join(headlines + agenda)
+    strength = []
+    for row in orch.repository.get_latest_currency_strength():
+        score = float(row["combined_score"])
+        tone = "up" if score > 0 else "down" if score < 0 else "flat"
+        strength.append(
+            f'<span class="ticker-strength"><b>FX {int(row["rank"])} &middot; {escape(str(row["currency"]))}</b>'
+            f'<strong class="status-{tone}">{score:+.2f}</strong></span>'
+        )
+    if not strength:
+        strength = ['<span class="ticker-strength"><b>FX STRENGTH</b> Awaiting ranking</span>']
+    items = "".join("".join(group) for group in zip_longest(strength, headlines, agenda, fillvalue=""))
     st.markdown(
-        f'<div class="terminal-ticker" tabindex="0" role="region" aria-label="News and economic calendar">'
+        f'<div class="terminal-ticker" tabindex="0" role="region" aria-label="Currency strength, news and economic calendar">'
         f'<div class="ticker-track"><div>{items}</div><div aria-hidden="true">{items}</div></div></div>',
         unsafe_allow_html=True,
     )
@@ -241,7 +276,7 @@ def _render_strength(st: Any, orch: TradingOrchestrator) -> None:
     st.subheader("Currency Strength")
     rows = orch.repository.get_latest_currency_strength()
     if not rows:
-        st.info("Currency-strength rankings appear after a scan.")
+        st.caption("Currency-strength rankings appear after a scan.")
         return
     scores = [float(row["combined_score"]) for row in rows]
     scale = max(max(abs(score) for score in scores), 1)
@@ -255,21 +290,54 @@ def _render_strength(st: Any, orch: TradingOrchestrator) -> None:
             f'<b class="status-{state}">{score:+.2f}</b></div>'
         )
     st.markdown('<div class="strength-panel">' + "".join(items) + "</div>", unsafe_allow_html=True)
-    st.caption(f'Combined technical and fundamental score ? {rows[0]["calculated_at"]}')
+    st.caption(f'Combined technical and fundamental score | {rows[0]["calculated_at"]}')
 
 
-def _quote_table(st: Any, quotes: pd.DataFrame) -> None:
-    if quotes.empty:
-        st.info("No mapped broker quotes available.")
-        return
-    def tint_signal(value: str) -> str:
-        return {"BUY": "color: #35b88b; font-weight: 700", "SELL": "color: #e86475; font-weight: 700"}.get(value, "")
+def _paged_table(
+    st: Any, frame: pd.DataFrame, key: str, *, page_size: int = 14,
+    column_config: dict | None = None,
+) -> None:
+    pages = max(1, (len(frame) + page_size - 1) // page_size)
+    state = f"{key}_page"
+    page = max(0, min(st.session_state.get(state, 0), pages - 1))
+    st.session_state[state] = page
+    start = page * page_size
+    table = frame.iloc[start:start + page_size].style
 
-    table = quotes.style.map(tint_signal, subset=["Latest Signal"])
+    def decision_style(value: str) -> str:
+        color = {"BUY": BUY, "SELL": SELL, "REJECT": SELL, "WAIT": "#c38d45"}.get(value)
+        return f"color: {color}; font-weight: 700" if color else ""
+
+    def signed_style(value: float) -> str:
+        if pd.isna(value) or value == 0:
+            return ""
+        return f"color: {BUY if value > 0 else SELL}; font-weight: 650"
+
+    for column in ("Latest Signal", "decision", "direction"):
+        if column in frame:
+            table = table.map(decision_style, subset=[column])
+    for column in ("Move (%)", "profit", "r_multiple"):
+        if column in frame:
+            table = table.map(signed_style, subset=[column])
+
     st.dataframe(
-        table,
-        hide_index=True,
-        width="stretch",
+        table, width="stretch", height=min(len(table.data), page_size) * 24 + 30,
+        row_height=24, hide_index=True, column_config=column_config,
+    )
+    if pages > 1:
+        with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center", gap="xsmall"):
+            st.caption(f"{start + 1}?{min(start + page_size, len(frame))} of {len(frame)} | Page {page + 1}/{pages}")
+            with st.container(horizontal=True, gap="xsmall", width="content"):
+                st.button("Prev", key=f"{key}_prev", disabled=page == 0, on_click=st.session_state.__setitem__, args=(state, page - 1))
+                st.button("Next", key=f"{key}_next", disabled=page == pages - 1, on_click=st.session_state.__setitem__, args=(state, page + 1))
+
+
+def _quote_table(st: Any, quotes: pd.DataFrame, key: str, *, page_size: int = 14) -> None:
+    if quotes.empty:
+        st.caption("No mapped broker quotes available.")
+        return
+    _paged_table(
+        st, quotes, key, page_size=page_size,
         column_config={
             "Bid": st.column_config.NumberColumn(format="%.5f"),
             "Ask": st.column_config.NumberColumn(format="%.5f"),
@@ -283,19 +351,19 @@ def _quote_table(st: Any, quotes: pd.DataFrame) -> None:
 def _render_gold(st: Any, orch: TradingOrchestrator, metals: pd.DataFrame) -> None:
     st.markdown('<div class="gold-label">XAUUSD <span>SPOT GOLD</span></div>', unsafe_allow_html=True)
     if metals.empty or "XAUUSD" not in metals["Instrument"].values:
-        st.info("XAUUSD is unavailable on the connected broker.")
+        st.caption("XAUUSD is unavailable on the connected broker.")
         return
     quote = metals.loc[metals["Instrument"] == "XAUUSD"].iloc[0]
     bid, move = quote["Bid"], quote["Move (%)"]
-    price = f"${bid:,.2f}" if pd.notna(bid) else "?"
-    move_text = f"{move:+.2f}%" if pd.notna(move) else "?"
+    price = f"${bid:,.2f}" if pd.notna(bid) else "—"
+    move_text = f"{move:+.2f}%" if pd.notna(move) else "—"
     mood = "up" if pd.notna(move) and move > 0 else "down" if pd.notna(move) and move < 0 else "flat"
     st.markdown(
         f'<div class="gold-price">{price}<span class="status-{mood}">{move_text}</span></div>',
         unsafe_allow_html=True,
     )
     session, _ = orch.gold_engine.classify_session()
-    st.caption(f'{quote["Quote"]} ? {session.replace("_", " ").title()} ? {quote["Latest Signal"]}')
+    st.caption(f'{quote["Quote"]} | {session.replace("_", " ").title()} | {quote["Latest Signal"]}')
     bars = orch._latest_dfs.get("XAUUSD", {}).get("H1")
     if bars is None:
         bars = orch.repository.get_market_data("XAUUSD", "H1", limit=50)
@@ -308,11 +376,11 @@ def _render_gold(st: Any, orch: TradingOrchestrator, metals: pd.DataFrame) -> No
             fillcolor="rgba(228, 184, 105, .10)", hovertemplate="%{x|%d %b %H:%M}<br>$%{y:,.2f}<extra></extra>",
         ))
         fig.update_layout(
-            height=164, margin=dict(l=0, r=0, t=6, b=20),
+            height=110, margin=dict(l=0, r=0, t=6, b=20),
             paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-            font={"color": "#91a5b8"},
+            font={"color": "#a5adb7"},
             xaxis={"showgrid": False, "nticks": 4},
-            yaxis={"range": [bars["close"].min() * .999, bars["close"].max() * 1.001], "side": "right", "gridcolor": "#203445", "nticks": 4},
+            yaxis={"range": [bars["close"].min() * .999, bars["close"].max() * 1.001], "side": "right", "gridcolor": "#252a31", "nticks": 4},
         )
         st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
     else:
@@ -320,7 +388,37 @@ def _render_gold(st: Any, orch: TradingOrchestrator, metals: pd.DataFrame) -> No
     c1, c2 = st.columns(2)
     for column, label, key in ((c1, "Spread", "Spread"), (c2, "H1 ATR", "H1 ATR")):
         value = quote[key]
-        column.metric(label, f"${value:.2f}" if pd.notna(value) else "?")
+        column.metric(label, f"${value:.2f}" if pd.notna(value) else "—")
+
+
+def _market_chart(st: Any, orch: TradingOrchestrator, height: int) -> None:
+    st.subheader("Price Chart")
+    symbols = list(orch.symbol_mapper.mapped_symbols)
+    if not symbols:
+        st.caption("Broker instruments are unavailable.")
+        return
+    with st.container(horizontal=True, gap="xsmall", vertical_alignment="center"):
+        symbol = st.selectbox("Chart instrument", symbols, key="workspace_symbol", label_visibility="collapsed", width=140)
+        timeframe = st.segmented_control(
+            "Chart timeframe", list(TIMEFRAME_SECONDS), default="H1", required=True,
+            label_visibility="collapsed", key="workspace_tf",
+        )
+    mapped = orch.symbol_mapper.get(symbol)
+    bars = orch._latest_dfs.get(symbol, {}).get(timeframe)
+    if bars is None or bars.empty:
+        bars = orch.repository.get_market_data(symbol, timeframe, limit=260)
+        if bars.empty and mapped and orch.mt5_client.is_connected:
+            bars = orch.mt5_client.get_rates(mapped.broker_symbol, timeframe, count=260)
+        bars = orch.market_data.drop_unclosed_bar(bars, timeframe)
+    if bars.empty:
+        st.caption("No closed candles available for this chart.")
+        return
+    mtf = orch._latest_mtf.get(symbol)
+    analysis = mtf.timeframes.get(timeframe) if mtf else None
+    fig = price_chart(
+        bars, symbol, timeframe, height=height, analysis=analysis, dark=orch.settings.dashboard.dark_theme,
+    )
+    st.plotly_chart(fig, width="stretch", key="workspace_price_chart", config={"scrollZoom": True, "displaylogo": False})
 
 
 def _page_overview(st: Any, orch: TradingOrchestrator, ov: dict[str, Any]) -> None:
@@ -334,7 +432,7 @@ def _page_overview(st: Any, orch: TradingOrchestrator, ov: dict[str, Any]) -> No
         ("Floating P/L", currency + f"{ov['floating_pl']:+,.2f}", "Unrealized", "up" if ov["floating_pl"] >= 0 else "down"),
         ("Realized Today", currency + f"{ov['today_realized_pl']:+,.2f}", "Closed trades", "up" if ov["today_realized_pl"] >= 0 else "down"),
         ("Open Risk", f"{ov['open_risk_pct']:.2f}%", f"{ov['active_positions']} bot positions", "flat"),
-        ("Win Rate", f"{ov['win_rate']:.1f}%" if ov["closed_trades"] else "?", f"{ov['closed_trades']} closed trades", "flat"),
+        ("Win Rate", f"{ov['win_rate']:.1f}%" if ov["closed_trades"] else "—", f"{ov['closed_trades']} closed trades", "flat"),
     )
     cards_html = "".join(
         f'<div><small>{label}</small><strong class="status-{tone}">'
@@ -345,63 +443,130 @@ def _page_overview(st: Any, orch: TradingOrchestrator, ov: dict[str, Any]) -> No
     if not ov["account_available"]:
         st.caption("MT5 account data unavailable.")
     st.caption(
-        f'Free margin {currency}{ov["free_margin"]:,.2f} ? Margin level {ov["margin_level"]:.1f}% ? '
-        f'Daily drawdown {ov["daily_drawdown_pct"]:.2f}% ? Profit factor {ov["profit_factor"]:.2f}'
+        f'Free margin {currency}{ov["free_margin"]:,.2f} | Margin level {ov["margin_level"]:.1f}% | '
+        f'Daily drawdown {ov["daily_drawdown_pct"]:.2f}% | Profit factor {ov["profit_factor"]:.2f}'
     )
     forex, metals = build_market_monitor_rows(orch)
-    market, macro = st.columns([2, 1], gap="medium")
-    with market:
-        with st.container(border=True):
-            st.subheader("Forex Watchlist")
-            st.caption(f"{ov['monitored_instruments']} mapped instruments ? Move versus last closed D1 candle")
-            columns = ["Instrument", "Bid", "Ask", "Move (%)", "Spread", "H1 ATR", "Latest Signal", "Quote"]
-            _quote_table(st, forex[columns] if not forex.empty else forex)
-        with st.container(border=True):
-            _page_open_positions(st, orch)
-    with macro:
-        with st.container(border=True, key="gold_panel"):
+    with st.container(key="overview_grid", gap="small"):
+        with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center", gap="xsmall"):
+            st.caption("MARKET WORKSPACE")
+            with st.popover("Workspace layout", icon=":material/view_column:"):
+                layout = st.radio("Panel layout", ["Market Watch left", "Market Watch right", "Chart first"])
+                chart_height = st.slider("Chart height (px)", 230, 590, 330, step=20)
+        if layout == "Chart first":
+            workspace = st.container(border=True)
+            market, gold = st.columns([2, 1], gap="xsmall", border=True)
+        elif layout == "Market Watch right":
+            gold, workspace, market = st.columns([1, 2.4, 1.15], gap="xsmall", border=True)
+        else:
+            market, workspace, gold = st.columns([1.15, 2.4, 1], gap="xsmall", border=True)
+
+        with market:
+            st.subheader("Market Watch")
+            columns = ["Instrument", "Bid", "Move (%)", "Spread", "Latest Signal"]
+            _quote_table(st, forex[columns] if not forex.empty else forex, "overview_watch", page_size=10)
+            st.caption("Bid vs last closed D1 | Full quotes under Markets")
+        with workspace, st.container(key="price_workspace", gap="xsmall"):
+            _market_chart(st, orch, chart_height)
+        with gold:
             _render_gold(st, orch, metals)
-        with st.container(border=True):
             _render_strength(st, orch)
-        with st.container(border=True):
+
+        positions, exposure_panel = st.columns([2, 1], gap="xsmall", border=True)
+        with positions:
+            _page_open_positions(st, orch)
+        with exposure_panel:
             st.subheader("Portfolio Exposure")
             exposure = sorted(ov["exposure"].items(), key=lambda item: (-item[1], item[0]))
             if exposure:
-                st.dataframe(
-                    pd.DataFrame(exposure, columns=["Currency / asset", "Open risk (%)"]),
-                    column_config={"Open risk (%)": st.column_config.NumberColumn(format="%.2f%%")},
-                    hide_index=True, width="stretch",
+                st.markdown(
+                    '<div class="session-strip">' + "".join(
+                        f'<span>{escape(currency)} <strong>{risk:.2f}%</strong></span>'
+                        for currency, risk in exposure
+                    ) + '</div>',
+                    unsafe_allow_html=True,
                 )
-                st.caption("Recorded bot risk by currency leg, with Gold shown separately.")
+                st.caption("Recorded bot risk by currency leg. Gold is shown separately.")
             else:
                 st.caption("No recorded exposure in this execution ledger.")
+        signals_col, risk_col = st.columns(2, gap="small", border=True)
+        with signals_col:
+            st.subheader("Recent Signals")
+            signals = orch.repository.get_signals(limit=5)
+            for signal in signals:
+                decision = str(signal["decision"])
+                tone = {"BUY": "up", "SELL": "down"}.get(decision, "flat")
+                _compact_row(
+                    st, f'{signal["symbol"]} {decision}', str(signal["strategy_name"]),
+                    f'{signal["score"]:.1f}/100 | {signal["created_at"]}', tone=tone,
+                )
+            if not signals:
+                st.caption("No signals recorded yet.")
+        with risk_col:
+            st.subheader("Risk Events")
+            events = orch.repository.get_risk_events(limit=5)
+            for event in events:
+                _compact_row(
+                    st, f'{event["severity"]} {event["event_type"]}', str(event["message"]),
+                    f'{event["symbol"] or ""} {event["created_at"]}'.strip(),
+                )
+            if not events:
+                st.caption("No risk events recorded.")
 
-    signals_col, risk_col = st.columns(2, gap="medium")
-    with signals_col, st.container(border=True):
-        st.subheader("Recent Signals")
-        sigs = orch.repository.get_signals(limit=10)
-        if sigs:
-            df = pd.DataFrame(sigs)[["symbol", "decision", "score", "strategy_name", "created_at"]]
-            st.dataframe(df, hide_index=True, width="stretch")
-        else:
-            st.caption("No signals recorded yet.")
-    with risk_col, st.container(border=True):
-        st.subheader("Risk Events")
-        events = orch.repository.get_risk_events(limit=10)
-        if events:
-            df = pd.DataFrame(events)[["event_type", "severity", "symbol", "message", "created_at"]]
-            st.dataframe(df, hide_index=True, width="stretch")
-        else:
-            st.caption("No risk events recorded.")
+
+def _compact_row(st: Any, title: str, detail: str, metadata: str, *, tone: str = "flat") -> None:
+    st.markdown(
+        f'<div class="compact-row"><strong class="status-{tone}">{escape(title)}</strong>'
+        f'<span>{escape(detail)}</span><small>{escape(metadata)}</small></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def _detail_fields(value: Any) -> str:
+    if isinstance(value, dict) and value:
+        fields = "".join(
+            f'<div><dt>{escape(str(key).replace("_", " ").capitalize())}</dt>'
+            f'<dd class="status-{_detail_tone(item)}">{_detail_fields(item)}</dd></div>'
+            for key, item in value.items()
+        )
+        return f'<dl class="detail-fields">{fields}</dl>'
+    if isinstance(value, (list, tuple)) and value:
+        items = "".join(f"<li>{_detail_fields(item)}</li>" for item in value)
+        return f"<ul>{items}</ul>"
+    if isinstance(value, bool):
+        return "Yes" if value else "No"
+    if value is None or value == {} or value == [] or value == ():
+        return "—"
+    return escape(str(value))
+
+
+def _detail_tone(value: Any) -> str:
+    if isinstance(value, str):
+        if value in ("BUY", "LONG / BUY"):
+            return "up"
+        if value in ("SELL", "SHORT / SELL", "REJECT"):
+            return "down"
+        if value == "WAIT":
+            return "demo"
+    return "flat"
+
+
+def _stored_details(raw: str | None) -> Any:
+    if raw:
+        try:
+            return json.loads(raw)
+        except (TypeError, ValueError):
+            return "Stored details unavailable."
+    return None
 
 
 def _page_market_monitor(st: Any, orch: TradingOrchestrator) -> None:
     st.subheader("Live Market Monitor")
     fx_df, metal_df = build_market_monitor_rows(orch)
     st.markdown("#### Precious Metals (XAUUSD / XAGUSD)")
-    _quote_table(st, metal_df)
+    _quote_table(st, metal_df, "metals")
     st.markdown("#### Forex Pairs")
-    _quote_table(st, fx_df)
+    _quote_table(st, fx_df, "forex")
 
 
 def _page_signals(st: Any, orch: TradingOrchestrator) -> None:
@@ -409,49 +574,89 @@ def _page_signals(st: Any, orch: TradingOrchestrator) -> None:
     filter_dec = st.selectbox("Filter Decision", ["ALL", "BUY", "SELL", "WAIT", "REJECT"])
     sigs = orch.repository.get_signals(limit=100, decision=None if filter_dec == "ALL" else filter_dec)
     if not sigs:
-        st.info("No signals recorded yet.")
+        st.caption("No signals recorded yet.")
         return
     df = pd.DataFrame(sigs)
-    st.dataframe(
-        df[["signal_id", "symbol", "direction", "decision", "score", "strategy_name", "entry_price", "sl_price", "tp1_price", "risk_reward", "created_at"]],
-        use_container_width=True,
+    _paged_table(
+        st, df[["signal_id", "symbol", "direction", "decision", "score", "strategy_name", "entry_price", "sl_price", "tp1_price", "risk_reward", "created_at"]],
+        f"signals_{filter_dec}",
     )
     selected_id = st.selectbox("Inspect Signal Details & Screenshot", [s["signal_id"] for s in sigs])
     sel = next(s for s in sigs if s["signal_id"] == selected_id)
-    st.write("**Reason:**", sel["reason"])
-    st.json(json.loads(sel["evidence_json"]) if sel.get("evidence_json") else {})
+    with st.container(border=True, gap="xsmall"):
+        st.subheader("Signal Evidence & Scoring")
+        st.markdown(_detail_fields({
+            "Decision": sel["decision"], "Score": f'{sel["score"]:.1f}/100',
+            "Strategy": sel["strategy_name"], "Timeframe": sel["timeframe"],
+            "Entry": sel["entry_price"], "Stop Loss": sel["sl_price"], "Target": sel["tp1_price"],
+        }), unsafe_allow_html=True)
+        st.caption(sel["reason"])
+        evidence = _stored_details(sel.get("evidence_json"))
+        if isinstance(evidence, dict):
+            weights = evidence.pop("score_breakdown", None)
+            if weights:
+                with st.expander("Score Components", expanded=True):
+                    st.markdown(_detail_fields(weights), unsafe_allow_html=True)
+        with st.expander("Analysis Evidence"):
+            st.markdown(_detail_fields(evidence), unsafe_allow_html=True)
     shots = orch.repository.get_screenshots(signal_id=selected_id)
     for sh in shots:
         if Path(sh["file_path"]).exists():
-            st.image(sh["file_path"], caption=f"{sh['stage']} | {sh['created_at']}", use_container_width=True)
+            st.image(sh["file_path"], caption=f"{sh['stage']} | {sh['created_at']}", width="stretch")
 
 
 def _page_news_fundamental(st: Any, orch: TradingOrchestrator) -> None:
     st.subheader("News and Fundamental Intelligence")
     if st.button("Refresh News & Economic Calendar"):
-        orch.refresh_intelligence()
-        st.success("Refreshed public news & economic calendar feeds.")
-
-    col1, col2 = st.columns(2)
-    with col1:
-        st.markdown("#### Currency Strength Rankings (FX)")
-        cs = orch.repository.get_latest_currency_strength()
-        if cs:
-            cs_df = pd.DataFrame(cs)[["rank", "currency", "technical_score", "fundamental_score", "combined_score", "momentum_delta"]]
-            st.dataframe(cs_df, use_container_width=True)
+        try:
+            orch.refresh_intelligence()
+        except Exception:
+            logger.exception("Dashboard intelligence refresh failed")
+            st.toast("Intelligence refresh failed. Check Controls for service status.", icon=":material/error:")
         else:
-            st.info("No currency strength snapshot yet.")
-    with col2:
-        st.markdown("#### Upcoming & Released Economic Events")
-        ev = orch.repository.get_economic_events(limit=30)
-        st.dataframe(pd.DataFrame(ev)[["scheduled_at", "currency", "importance", "title", "actual", "forecast", "previous", "impact_direction"]] if ev else pd.DataFrame(), use_container_width=True)
+            summary = orch.news_service.last_fetch_summary
+            if summary and summary.has_coverage and orch.calendar_service.last_refresh_ok:
+                st.toast("News and economic calendar refreshed.", icon=":material/check_circle:")
+            else:
+                st.toast("Refresh completed with limited news or calendar coverage.", icon=":material/warning:")
 
-    st.markdown("#### Financial News Feed")
-    news = orch.repository.get_recent_news(limit=30)
-    st.dataframe(
-        pd.DataFrame(news)[["published_at", "source", "importance", "sentiment", "expected_impact", "title", "currencies_json"]] if news else pd.DataFrame(),
-        use_container_width=True,
-    )
+    with st.expander("Currency Strength Breakdown"):
+        _render_strength(st, orch)
+        for row in orch.repository.get_latest_currency_strength():
+            _compact_row(
+                st, str(row["currency"]),
+                f'Technical {row["technical_score"]:+.2f} | Fundamental {row["fundamental_score"]:+.2f}',
+                f'Momentum {row["momentum_delta"]:+.2f}',
+            )
+
+    events, headlines = st.columns(2, gap="small", border=True)
+    with events:
+        st.markdown("#### Economic Calendar")
+        rows = orch.repository.get_economic_events(limit=30)
+        for event in rows:
+            values = " | ".join(
+                f"{label} {event[key]}" for label, key in
+                (("Actual", "actual"), ("Forecast", "forecast"), ("Previous", "previous"))
+                if event[key] is not None
+            )
+            _compact_row(
+                st, f'{event["currency"]} | {event["title"]}',
+                " | ".join(part for part in (event["importance"], values, event["impact_direction"]) if part),
+                str(event["scheduled_at"]),
+            )
+        if not rows:
+            st.caption("No economic events available.")
+    with headlines:
+        st.markdown("#### Financial News")
+        news = orch.repository.get_recent_news(limit=30)
+        for item in news:
+            currencies = ", ".join(json.loads(item["currencies_json"] or "[]"))
+            detail = " | ".join(filter(None, (
+                item["source"], item["importance"], item["sentiment"], item["expected_impact"], currencies,
+            )))
+            _compact_row(st, str(item["title"]), detail, str(item["published_at"]))
+        if not news:
+            st.caption("No headlines available.")
 
 
 def _page_open_positions(st: Any, orch: TradingOrchestrator) -> None:
@@ -478,11 +683,11 @@ def _page_open_positions(st: Any, orch: TradingOrchestrator) -> None:
                 "open_risk_pct": None, "opened_at": position.time.isoformat(),
             })
     if not open_trades:
-        st.info("No open bot positions.")
+        st.caption("No open bot positions.")
         return
-    st.dataframe(
-        pd.DataFrame(open_trades)[["ticket", "symbol", "direction", "volume", "entry_price", "current_price", "sl_price", "tp_price", "profit", "open_risk_pct", "opened_at"]],
-        hide_index=True, width="stretch",
+    _paged_table(
+        st, pd.DataFrame(open_trades)[["ticket", "symbol", "direction", "volume", "entry_price", "current_price", "sl_price", "tp_price", "profit", "open_risk_pct", "opened_at"]],
+        "open_positions", page_size=8,
     )
 
 
@@ -502,13 +707,21 @@ def _page_performance(st: Any, orch: TradingOrchestrator) -> None:
     c7.metric("Max Drawdown", f"{metrics.max_drawdown_pct:.2f}%")
     c8.metric("Sharpe Ratio", f"{metrics.sharpe_ratio:.2f}")
 
-    col_a, col_b = st.columns(2)
-    with col_a:
-        st.markdown("#### Performance by Strategy")
-        st.dataframe(pd.DataFrame.from_dict(metrics.by_strategy, orient="index") if metrics.by_strategy else pd.DataFrame(), use_container_width=True)
-    with col_b:
-        st.markdown("#### Forex vs Gold Performance")
-        st.dataframe(pd.DataFrame.from_dict(metrics.forex_vs_gold, orient="index") if metrics.forex_vs_gold else pd.DataFrame(), use_container_width=True)
+    col_a, col_b = st.columns(2, gap="small", border=True)
+    for column, title, groups in (
+        (col_a, "Performance by Strategy", metrics.by_strategy),
+        (col_b, "Forex vs Gold Performance", metrics.forex_vs_gold),
+    ):
+        with column:
+            st.markdown(f"#### {title}")
+            for name, totals in groups.items():
+                pnl = totals["net_profit"]
+                _compact_row(
+                    st, name.replace("_", " "), f'{totals["wins"]}/{totals["trades"]} wins | {totals["win_rate"]:.1f}%',
+                    f"${pnl:+,.2f}", tone="up" if pnl > 0 else "down" if pnl < 0 else "flat",
+                )
+            if not groups:
+                st.caption("No closed trades in this ledger.")
 
     st.markdown("---")
     st.markdown("#### Empirical Backtest Runner (Strictly Separated BACKTEST Results)")
@@ -518,32 +731,120 @@ def _page_performance(st: Any, orch: TradingOrchestrator) -> None:
         if mapped:
             df_hist = orch.market_data.sync_ohlcv(mapped, "H1", bars=500, closed_only=True)
             res = BacktestEngine().run(df_hist, mapped.definition, mapped.spec, BacktestConfig())
-            st.write("**BACKTEST Results (Historical Simulation Only):**", res.metrics.__dict__)
+            with st.container(border=True, gap="xsmall"):
+                st.subheader("Backtest Results")
+                st.caption("Historical simulation only")
+                metrics_data = vars(res.metrics).copy()
+                breakdown = metrics_data.pop("by_strategy")
+                st.markdown(_detail_fields(metrics_data), unsafe_allow_html=True)
+                if breakdown:
+                    with st.expander("Backtest Strategy Breakdown"):
+                        st.markdown(_detail_fields(breakdown), unsafe_allow_html=True)
             fig = go.Figure(go.Scatter(y=res.equity_curve, mode="lines", name="Backtest Equity"))
             fig.update_layout(template="plotly_dark", height=280, margin=dict(l=20, r=20, t=30, b=20))
-            st.plotly_chart(fig, use_container_width=True)
-
-
-def _page_strategies(st: Any, orch: TradingOrchestrator) -> None:
-    st.subheader("Strategy Management")
-    for strat_name, enabled in list(orch.settings.signals.enabled_strategies.items()):
-        new_val = st.checkbox(f"Enable {strat_name}", value=enabled, key=f"strat_{strat_name}")
-        orch.settings.signals.enabled_strategies[strat_name] = new_val
-    orch.settings.signals.min_signal_score = st.slider("Minimum Signal Score", 50.0, 95.0, float(orch.settings.signals.min_signal_score), 1.0)
+            st.plotly_chart(fig, width="stretch")
+        else:
+            st.toast("Backtest instrument unavailable from MT5.", icon=":material/warning:")
 
 
 def _page_configuration(st: Any, orch: TradingOrchestrator) -> None:
+    settings = orch.settings
     st.subheader("System Configuration")
-    st.info(f"Active Mode: **{orch.settings.trading_mode.value}** | LIVE Explicitly Confirmed: **{orch.settings.is_live_explicitly_confirmed()}**")
-    orch.settings.risk.risk_per_trade_pct = st.number_input("Risk per Trade (%)", 0.1, 3.0, float(orch.settings.risk.risk_per_trade_pct), 0.1)
-    orch.settings.risk.max_aggregate_open_risk_pct = st.number_input("Max Aggregate Open Risk (%)", 0.5, 10.0, float(orch.settings.risk.max_aggregate_open_risk_pct), 0.5)
-    orch.settings.risk.max_simultaneous_positions = int(st.number_input("Max Simultaneous Positions", 1, 20, int(orch.settings.risk.max_simultaneous_positions), 1))
-    orch.settings.risk.daily_loss_limit_pct = st.number_input("Daily Loss Limit (%)", 0.5, 15.0, float(orch.settings.risk.daily_loss_limit_pct), 0.5)
-    orch.settings.risk.max_drawdown_pct = st.number_input("Max Drawdown Limit (%)", 1.0, 30.0, float(orch.settings.risk.max_drawdown_pct), 0.5)
-    orch.settings.news.blackout_before_high_impact_minutes = int(st.number_input("News Blackout Before (min)", 0, 120, int(orch.settings.news.blackout_before_high_impact_minutes), 5))
-    if st.button("Persist Configuration Snapshot"):
-        orch.repository.set_config("risk_settings", orch.settings.risk.model_dump(), updated_by="dashboard")
-        st.success("Risk configuration saved to SQLite.")
+    st.caption(
+        f"Mode {settings.trading_mode.value} | LIVE confirmation "
+        f"{'present' if settings.is_live_explicitly_confirmed() else 'absent'}"
+    )
+    risk_tab, strategy_tab, news_tab, runtime_tab = st.tabs(
+        ["Portfolio Risk", "Strategies", "News & Sessions", "Runtime"]
+    )
+    with risk_tab:
+        _risk_settings(st, orch)
+    with strategy_tab, st.form("strategy_configuration"):
+        score = st.number_input(
+            "Minimum Signal Score", min_value=0.0, max_value=100.0,
+            value=min(100.0, max(0.0, float(settings.signals.min_signal_score))), step=1.0,
+        )
+        countertrend_score = st.number_input(
+            "Minimum Countertrend Score", 50.0, 100.0, float(settings.signals.countertrend_min_score), 1.0,
+        )
+        allow_countertrend = st.checkbox("Allow Countertrend Setups", value=settings.signals.allow_countertrend)
+        strategies = {
+            name: st.checkbox(f"Enable {name.replace('_', ' ').title()}", value=enabled, key=f"strat_{name}")
+            for name, enabled in settings.signals.enabled_strategies.items()
+        }
+        if st.form_submit_button("Apply Strategy Settings"):
+            settings.signals.enabled_strategies.update(strategies)
+            settings.signals.min_signal_score = score
+            settings.signals.countertrend_min_score = countertrend_score
+            settings.signals.allow_countertrend = allow_countertrend
+            st.toast("Strategy settings applied for this session.", icon=":material/check_circle:")
+    with news_tab, st.form("intelligence_configuration"):
+        news = settings.news
+        before = st.number_input(
+            "News Blackout Before (min)", min_value=0, value=news.blackout_before_high_impact_minutes, step=5,
+        )
+        after = st.number_input(
+            "News Blackout After (min)", min_value=0, value=news.blackout_after_high_impact_minutes, step=5,
+        )
+        refresh = st.number_input("News Refresh Interval (min)", min_value=1, value=news.refresh_interval_minutes)
+        enforce = st.checkbox("Enforce Trading Sessions", value=settings.sessions.enforce_sessions)
+        friday = st.number_input("Friday Entry Cutoff (UTC hour)", 0, 23, settings.sessions.avoid_friday_late_utc_hour)
+        if st.form_submit_button("Apply News & Session Settings"):
+            news.blackout_before_high_impact_minutes = before
+            news.blackout_after_high_impact_minutes = after
+            news.refresh_interval_minutes = refresh
+            settings.sessions.enforce_sessions = enforce
+            settings.sessions.avoid_friday_late_utc_hour = friday
+            st.toast("News and session settings applied.", icon=":material/check_circle:")
+    with runtime_tab:
+        st.caption("These settings come from startup configuration.")
+        st.markdown(
+            " | ".join((
+                f"**Scan interval** {orch.scan_interval_seconds}s",
+                f"**Dashboard refresh** {settings.dashboard.refresh_interval_seconds}s",
+                f"**MT5 server** {settings.mt5.server or 'Terminal account'}",
+                f"**Bot magic number** {settings.mt5.magic_number}",
+            ))
+        )
+        st.caption(f"Database: {settings.resolved_db_path}")
+
+
+def _risk_settings(st: Any, orch: TradingOrchestrator) -> None:
+    risk = orch.settings.risk
+    st.caption("Limits apply to new trade entries. The risk snapshot is saved to SQLite for audit.")
+    fields = (
+        ("max_simultaneous_positions", "Max Simultaneous Trades", 1, 50, 1),
+        ("risk_per_trade_pct", "Risk per Trade (%)", 0.05, 5.0, 0.05),
+        ("max_aggregate_open_risk_pct", "Max Aggregate Open Risk (%)", 0.25, 20.0, 0.25),
+        ("max_currency_exposure_pct", "Max Currency Exposure (%)", 0.5, 10.0, 0.1),
+        ("max_gold_exposure_pct", "Max Gold Exposure (%)", 0.25, 10.0, 0.25),
+        ("min_margin_level_pct", "Minimum Margin Level (%)", 100.0, 5000.0, 10.0),
+        ("daily_loss_limit_pct", "Daily Loss Limit (%)", 0.5, 25.0, 0.5),
+        ("max_drawdown_pct", "Max Drawdown Limit (%)", 1.0, 50.0, 0.5),
+        ("max_consecutive_losses", "Max Consecutive Losses", 1, 20, 1),
+        ("min_risk_reward", "Minimum Reward-to-Risk Ratio", 1.0, 10.0, 0.1),
+        ("breakeven_trigger_r", "Break-even Trigger (R)", 0.5, 3.0, 0.1),
+        ("partial_tp_close_ratio", "Partial Take-profit Close Fraction", 0.1, 0.9, 0.05),
+    )
+    with st.form("portfolio_risk_configuration"):
+        columns = st.columns(2, gap="small")
+        values = {}
+        for index, (field, label, minimum, maximum, step) in enumerate(fields):
+            current = getattr(risk, field)
+            values[field] = columns[index % 2].number_input(label, minimum, maximum, current, step)
+        values["partial_tp_enabled"] = st.checkbox("Enable Partial Take-profit", value=risk.partial_tp_enabled)
+        if st.form_submit_button("Apply Risk Settings"):
+            updated = type(risk).model_validate({**risk.model_dump(), **values})
+            try:
+                orch.repository.set_config("risk_settings", updated.model_dump(), updated_by="dashboard")
+            except Exception:
+                logger.exception("Dashboard risk settings could not be saved")
+                st.toast("Could not save the risk settings.", icon=":material/error:")
+            else:
+                # Keep the shared object referenced by the risk and position services.
+                for field, value in values.items():
+                    setattr(risk, field, value)
+                st.toast("Risk limits applied and snapshot recorded.", icon=":material/check_circle:")
 
 
 def _page_trade_journal(st: Any, orch: TradingOrchestrator) -> None:
@@ -554,40 +855,113 @@ def _page_trade_journal(st: Any, orch: TradingOrchestrator) -> None:
         q = search.upper()
         trades = [t for t in trades if q in t["symbol"].upper() or q in t["strategy_name"].upper()]
     if not trades:
-        st.info("No trades in journal yet.")
+        st.caption("No trades in journal yet.")
         return
-    st.dataframe(
-        pd.DataFrame(trades)[["trade_id", "ticket", "symbol", "direction", "volume", "entry_price", "close_price", "profit", "r_multiple", "status", "mode", "strategy_name", "opened_at"]],
-        use_container_width=True,
+    _paged_table(
+        st, pd.DataFrame(trades)[["trade_id", "ticket", "symbol", "direction", "volume", "entry_price", "close_price", "profit", "r_multiple", "status", "mode", "strategy_name", "opened_at"]],
+        "journal",
     )
     sel_tid = st.selectbox("View Trade Screenshots", [t["trade_id"] for t in trades])
     shots = orch.repository.get_screenshots(trade_id=sel_tid)
+    trade = next(t for t in trades if t["trade_id"] == sel_tid)
+    _journal_chart(st, orch, trade, shots)
     for sh in shots:
         if Path(sh["file_path"]).exists():
-            st.image(sh["file_path"], caption=f"{sh['stage']} | {sh['created_at']}", use_container_width=True)
+            st.image(sh["file_path"], caption=f"{sh['stage']} | {sh['created_at']}", width="stretch")
+
+
+def _journal_chart(st: Any, orch: TradingOrchestrator, trade: dict, shots: list[dict]) -> None:
+    signal = orch.repository.get_signal(trade["signal_id"]) if trade.get("signal_id") else None
+    anchor_time = pd.to_datetime(trade.get("opened_at"), utc=True, errors="coerce")
+    entry_shot = next((shot for shot in shots if shot["stage"] in ("POST_EXECUTION", "PRE_EXECUTION")), None)
+    timeframe = (entry_shot or signal or {}).get("timeframe", "H1")
+    if timeframe not in TIMEFRAME_SECONDS or pd.isna(anchor_time):
+        return
+
+    st.subheader(f'{trade["symbol"]} | Trade Entry')
+    st.markdown(_detail_fields({
+        "Direction": "LONG / BUY" if trade["direction"] == "BUY" else "SHORT / SELL",
+        "Fill": trade.get("entry_price"), "Profit": trade.get("profit"),
+        "Volume": trade.get("volume"), "Recorded Entry (UTC)": trade.get("opened_at"),
+    }), unsafe_allow_html=True)
+    bars = orch.repository.get_market_data(
+        trade["symbol"], timeframe, limit=260, through=anchor_time.to_pydatetime(),
+    )
+    bars = orch.market_data.drop_unclosed_bar(bars, timeframe, now_utc=anchor_time.to_pydatetime())
+    if bars.empty:
+        st.caption("Cached entry candles are unavailable. Recorded lifecycle screenshots are shown below when available.")
+    else:
+        fig = price_chart(
+            bars, trade["symbol"], timeframe, height=470, trade=trade, plan=signal,
+            dark=orch.settings.dashboard.dark_theme,
+        )
+        st.plotly_chart(fig, width="stretch", config={"scrollZoom": True, "displaylogo": False})
+
+    if signal and signal.get("evidence_json"):
+        with st.expander("Recorded Entry Analysis"):
+            st.caption(signal["reason"])
+            st.markdown(_detail_fields(_stored_details(signal["evidence_json"])), unsafe_allow_html=True)
 
 
 def _page_system_health(st: Any, orch: TradingOrchestrator) -> None:
     st.subheader("System Health & Operator Controls")
-    health = orch.get_health_status()
-    st.json(health)
-
-    c1, c2, c3, c4, c5 = st.columns(5)
-    if c1.button("Start Bot"):
-        if not orch.start():
-            st.error(orch.start_error or "The trading engine failed to start.")
-    if c2.button("Pause"):
+    with st.container(key="operator_toolbar", horizontal=True, vertical_alignment="center", gap="xsmall", border=True):
+        start = st.button("Start Bot", icon=":material/play_arrow:")
+        pause = st.button("Pause", icon=":material/pause:")
+        resume = st.button("Resume", icon=":material/fast_forward:")
+        stop = st.button("Stop", icon=":material/stop:")
+        emergency = st.button("EMERGENCY STOP", icon=":material/emergency_home:", type="primary")
+    if start:
+        if orch.start():
+            st.toast("Trading engine started.", icon=":material/check_circle:")
+        else:
+            st.toast(orch.start_error or "The trading engine failed to start.", icon=":material/error:")
+    if pause:
         orch.pause()
-    if c3.button("Resume"):
+        st.toast("New entries paused.", icon=":material/pause:")
+    if resume:
         orch.resume()
-    if c4.button("Stop"):
+        st.toast("Trading engine resumed.", icon=":material/play_arrow:")
+    if stop:
         orch.stop()
-    if c5.button("EMERGENCY STOP", type="primary"):
+        st.toast("Scheduled scans stopped.", icon=":material/stop:")
+    if emergency:
         orch.emergency_stop()
+        st.toast("Emergency stop is active. New entries are blocked.", icon=":material/warning:")
 
-    st.markdown("---")
-    st.warning("Emergency Stop halts new entries immediately. Closing open positions requires separate explicit confirmation below.")
-    confirm_close = st.text_input("Type CONFIRM_CLOSE_ALL_BOT_POSITIONS to close all bot-managed open positions:")
-    if st.button("Close All Bot Positions") and confirm_close == "CONFIRM_CLOSE_ALL_BOT_POSITIONS":
-        res = orch.close_all_bot_positions(confirm_close)
-        st.write(res)
+    with st.container(key="position_close_panel", border=True, gap="xsmall"):
+        st.subheader("Close Positions")
+        st.caption("Emergency Stop blocks new entries. Closing positions requires a separate confirmation.")
+        with st.container(horizontal=True, vertical_alignment="bottom", gap="xsmall"):
+            confirm_close = st.text_input("Type CONFIRM_CLOSE_ALL_BOT_POSITIONS to close all bot-managed open positions:")
+            close = st.button("Close All Bot Positions", icon=":material/close:")
+    if close:
+        if confirm_close != "CONFIRM_CLOSE_ALL_BOT_POSITIONS":
+            st.toast("Enter the confirmation phrase before closing positions.", icon=":material/warning:")
+        else:
+            results = orch.close_all_bot_positions(confirm_close)
+            if not results:
+                st.toast("No position close requests sent.", icon=":material/info:")
+            for result in results:
+                st.toast(
+                    f'{result["symbol"]} | Ticket {result["ticket"]} | {result["comment"]} ({result["retcode"]})',
+                    icon=":material/info:",
+                )
+    health = orch.get_health_status()
+    last_cycle = health.pop("last_cycle")
+    errors = health.pop("recent_errors")
+    with st.expander("Service Diagnostics", expanded=True):
+        st.markdown(_detail_fields(health), unsafe_allow_html=True)
+    with st.expander("Last Scan"):
+        if last_cycle:
+            st.markdown(_detail_fields(last_cycle), unsafe_allow_html=True)
+        else:
+            st.caption("No scans completed yet.")
+    with st.expander("Recent Errors"):
+        for error in errors:
+            _compact_row(st, str(error["module"]), str(error["message"]), str(error["created_at"]), tone="down")
+            details = _stored_details(error.get("details_json"))
+            if details:
+                st.markdown(_detail_fields(details), unsafe_allow_html=True)
+        if not errors:
+            st.caption("No recent errors.")

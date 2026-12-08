@@ -108,18 +108,25 @@ class TradingRepository:
             )
         return len(rows)
 
-    def get_market_data(self, symbol: str, timeframe: str, limit: int = 500) -> pd.DataFrame:
+    def get_market_data(
+        self, symbol: str, timeframe: str, limit: int = 500, *, through: datetime | None = None,
+    ) -> pd.DataFrame:
         """Load cached OHLCV bars sorted chronologically ascending."""
+        cutoff = " AND timestamp <= ?" if through is not None else ""
+        params: tuple[object, ...] = (symbol, timeframe, limit)
+        if through is not None:
+            timestamp = through.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            params = (symbol, timeframe, timestamp, limit)
         with self.connection() as conn:
             rows = conn.execute(
-                """
+                f"""
                 SELECT timestamp, open, high, low, close, tick_volume, spread, real_volume
                 FROM market_data
-                WHERE symbol = ? AND timeframe = ?
+                WHERE symbol = ? AND timeframe = ?{cutoff}
                 ORDER BY timestamp DESC
                 LIMIT ?
                 """,
-                (symbol, timeframe, limit),
+                params,
             ).fetchall()
         if not rows:
             return pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "tick_volume", "spread", "real_volume"])
@@ -353,6 +360,11 @@ class TradingRepository:
                     (limit,),
                 ).fetchall()
         return [dict(r) for r in rows]
+
+    def get_signal(self, signal_id: str) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            row = conn.execute("SELECT * FROM signals WHERE signal_id = ?", (signal_id,)).fetchone()
+        return dict(row) if row is not None else None
 
     def insert_trade(self, trade: dict[str, Any]) -> None:
         with self.connection() as conn:

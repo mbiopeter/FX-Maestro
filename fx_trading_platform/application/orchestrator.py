@@ -552,6 +552,12 @@ class TradingOrchestrator:
             updated_by="orchestrator",
         )
 
+    @property
+    def next_scan_at(self) -> datetime | None:
+        scheduler = self._scheduler
+        job = scheduler.get_job("trading_cycle") if scheduler and scheduler.running else None
+        return job.next_run_time if job else None
+
     def get_health_status(self) -> dict[str, Any]:
         db_health = self.repository.health_check()
         term = self.mt5_client.get_terminal_info() if self.mt5_client.is_connected else None

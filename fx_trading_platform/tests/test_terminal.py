@@ -1,16 +1,19 @@
 """Regression coverage for the shared terminal lifecycle and dashboard routes."""
 
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Event, Thread
 
+import pandas as pd
 from streamlit.testing.v1 import AppTest
 from streamlit.web import bootstrap
 
 from fx_trading_platform.application import terminal
-from fx_trading_platform.application.orchestrator import CycleSummary, TradingOrchestrator
+from fx_trading_platform.application.orchestrator import BotStatus, CycleSummary, TradingOrchestrator
 from fx_trading_platform.config import AppSettings, TradingMode
-from fx_trading_platform.tests.mock_mt5 import MockMT5Backend, MockMT5Config
+from fx_trading_platform.mt5.client import TIMEFRAME_MAP
+from fx_trading_platform.tests.mock_mt5 import MockMT5Backend, MockMT5Config, generate_synthetic_ohlcv
 
 
 def make_orchestrator(settings):
@@ -39,6 +42,7 @@ def test_combined_terminal_lifecycle_and_duplicate_engine(tmp_path, monkeypatch)
         assert orch.mt5_client.is_connected
         job = orch._scheduler.get_job("trading_cycle")
         assert job.trigger.interval == timedelta(seconds=240)
+        assert orch.next_scan_at == job.next_run_time
         assert job.max_instances == 1 and job.coalesce
         assert not duplicate.start()
         assert "already owns" in duplicate.start_error
@@ -107,13 +111,21 @@ def test_dashboard_routes_and_live_data(tmp_path, monkeypatch):
         "article_hash": "news-1", "title": "Rates outlook <updated>",
         "source": "Test news", "published_at": now.isoformat(),
     })
+    orch.repository.insert_signal({
+        "signal_id": "terminal-signal", "symbol": "EURUSD", "broker_symbol": "EURUSDm",
+        "direction": "BUY", "decision": "WAIT", "score": 65, "confidence": 0.65,
+        "strategy_name": "trend_following", "timeframe": "M5", "reason": "Awaiting confirmation",
+        "evidence": {"entry_reasons": ["Price < trigger"], "score_breakdown": {"trend": 15}},
+    })
 
     app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "dashboard" / "app.py")).run()
     assert not app.exception
     assert app.title[0].value == "Market Overview"
     assert any("Employment data" in item.value for item in app.markdown)
     assert any("Rates outlook &lt;updated&gt;" in item.value for item in app.markdown)
+    assert any("ticker-strength" in item.value and "+2.50" in item.value for item in app.markdown)
     assert any("strength-row" in item.value and "+2.50" in item.value for item in app.markdown)
+    assert all(button.label != "Scan now" for button in app.button)
     first_quotes = app.dataframe[0].value.set_index("Instrument")
 
     backend = orch.mt5_client._backend
@@ -132,7 +144,6 @@ def test_dashboard_routes_and_live_data(tmp_path, monkeypatch):
         "Positions": "Open Positions (Bot Managed)",
         "Performance": "Performance Analytics",
         "Journal": "Trade Journal",
-        "Strategies": "Strategy Management",
         "Settings": "System Configuration",
         "Controls": "System Health & Operator Controls",
     }
@@ -140,3 +151,83 @@ def test_dashboard_routes_and_live_data(tmp_path, monkeypatch):
         app.segmented_control(key="terminal_navigation").set_value(route).run()
         assert not app.exception, route
         assert app.subheader[0].value == heading
+        assert not app.get("json"), route
+        if route == "Signals":
+            assert any("Price &lt; trigger" in item.value for item in app.markdown)
+        if route == "Controls":
+            assert any("<dt>Mapped instruments</dt>" in item.value for item in app.markdown)
+
+    app.segmented_control(key="terminal_navigation").set_value("Settings").run()
+    assert "Strategies" not in app.segmented_control(key="terminal_navigation").options
+    next(widget for widget in app.number_input if widget.label == "Max Simultaneous Trades").set_value(2)
+    next(button for button in app.button if button.label == "Apply Risk Settings").click().run()
+    assert not app.exception
+    assert orch.risk_manager.risk.max_simultaneous_positions == 2
+    assert orch.repository.get_config("risk_settings")["max_simultaneous_positions"] == 2
+    assert any("Risk limits applied" in item.value for item in app.toast)
+
+
+def test_paginated_signals_and_historical_trade_chart(tmp_path, monkeypatch):
+    orch = make_orchestrator(AppSettings(base_dir=tmp_path))
+    assert orch.initialize()
+    monkeypatch.setattr(terminal, "active_orchestrator", orch)
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    for index in range(16):
+        orch.repository.insert_signal({
+            "signal_id": f"sig-{index}", "symbol": "EURUSD", "broker_symbol": "EURUSDm",
+            "direction": "SELL", "decision": "SELL", "score": 90, "confidence": .9,
+            "entry_price": 1.105, "sl_price": 1.11, "tp1_price": 1.095,
+            "strategy_name": "trend_following", "timeframe": "H1",
+            "reason": "Recorded short setup", "created_at": (now - timedelta(minutes=index)).isoformat(),
+        })
+    orch.repository.insert_trade({
+        "trade_id": "journal-short", "signal_id": "sig-0", "ticket": 44, "magic_number": 20261208,
+        "symbol": "EURUSD", "broker_symbol": "EURUSDm", "direction": "SELL", "volume": .01,
+        "entry_price": 1.105, "sl_price": 1.106, "tp_price": 1.095, "strategy_name": "trend_following",
+        "opened_at": now.isoformat(), "status": "CLOSED",
+    })
+    bars = pd.DataFrame(generate_synthetic_ohlcv("EURUSDm", "H1", count=120, end_time=now + timedelta(hours=10)))
+    bars["timestamp"] = pd.to_datetime(bars["time"], utc=True, unit="s")
+    orch.repository.upsert_market_data("EURUSD", "H1", bars)
+    assert orch.repository.get_market_data("EURUSD", "H1", through=now)["timestamp"].max() <= now
+
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "dashboard" / "app.py")).run()
+    assert not app.exception
+    assert app.get("plotly_chart")
+    app.segmented_control(key="terminal_navigation").set_value("Signals").run()
+    assert len(app.dataframe[0].value) == 14
+    app.button(key="signals_ALL_next").click().run()
+    assert len(app.dataframe[0].value) == 2
+    app.button(key="signals_ALL_prev").click().run()
+    assert len(app.dataframe[0].value) == 14
+    app.segmented_control(key="terminal_navigation").set_value("Journal").run()
+    assert not app.exception
+    chart = app.get("plotly_chart")[0]
+    figure = json.loads(chart.proto.spec)
+    assert any(trace.get("name") == "SHORT / SELL" for trace in figure["data"])
+    assert any(item["text"] == "Planned stop" for item in figure["layout"]["annotations"])
+
+    orch.mt5_client._backend.set_rates("EURUSDm", TIMEFRAME_MAP["H1"], bars.to_dict("records"))
+    app.segmented_control(key="terminal_navigation").set_value("Performance").run()
+    next(button for button in app.button if button.label == "Run Causal Historical Backtest").click().run()
+    assert not app.exception
+    assert any(heading.value == "Backtest Results" for heading in app.subheader)
+
+    app.segmented_control(key="terminal_navigation").set_value("Controls").run()
+    next(button for button in app.button if button.label == "Start Bot").click().run()
+    try:
+        assert orch.status == BotStatus.RUNNING
+        next(button for button in app.button if button.label == "Pause").click().run()
+        assert orch.status == BotStatus.PAUSED
+        next(button for button in app.button if button.label == "Resume").click().run()
+        assert orch.status == BotStatus.RUNNING
+        next(button for button in app.button if button.label == "EMERGENCY STOP").click().run()
+        assert orch.status == BotStatus.EMERGENCY_STOPPED
+        next(button for button in app.button if button.label == "Close All Bot Positions").click().run()
+        assert any("Enter the confirmation phrase" in item.value for item in app.toast)
+        next(button for button in app.button if button.label == "Stop").click().run()
+        assert not app.exception
+        assert orch.status == BotStatus.STOPPED
+    finally:
+        if orch.next_scan_at:
+            orch.stop(wait=True)

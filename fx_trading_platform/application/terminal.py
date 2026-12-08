@@ -5,6 +5,7 @@ from pathlib import Path
 from fx_trading_platform.application.lease import try_lease
 from fx_trading_platform.application.orchestrator import TradingOrchestrator
 from fx_trading_platform.config import AppSettings, TradingMode
+from fx_trading_platform.dashboard.theme import streamlit_theme
 
 SCAN_INTERVAL_SECONDS = 240
 active_orchestrator: TradingOrchestrator | None = None
@@ -41,11 +42,7 @@ def launch_terminal(settings: AppSettings) -> int:
                 "server_address": "127.0.0.1",
                 "server_fileWatcherType": "none",
                 "browser_gatherUsageStats": False,
-                "theme_base": "dark" if settings.dashboard.dark_theme else "light",
-                "theme_primaryColor": "#56d9ab" if settings.dashboard.dark_theme else None,
-                "theme_backgroundColor": "#0b1622" if settings.dashboard.dark_theme else None,
-                "theme_secondaryBackgroundColor": "#142433" if settings.dashboard.dark_theme else None,
-                "theme_textColor": "#e3edf5" if settings.dashboard.dark_theme else None,
+                **{key.replace(".", "_"): value for key, value in streamlit_theme(settings.dashboard.dark_theme).items()},
             }
             bootstrap.load_config_options(flag_options=options)
             bootstrap.run(str(app_path), False, [], options)

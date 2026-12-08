@@ -54,9 +54,12 @@ def main() -> int:
         settings.trading_mode = TradingMode(args.mode)
 
     if args.dashboard:
+        from fx_trading_platform.dashboard.theme import streamlit_theme
+
         app_path = Path(__file__).resolve().parent / "dashboard" / "app.py"
-        theme = "dark" if settings.dashboard.dark_theme else "light"
-        cmd = [sys.executable, "-m", "streamlit", "run", str(app_path), "--theme.base", theme]
+        cmd = [sys.executable, "-m", "streamlit", "run", str(app_path)]
+        for option, value in streamlit_theme(settings.dashboard.dark_theme).items():
+            cmd.extend([f"--{option}", value])
         return subprocess.call(cmd)
 
     orch = TradingOrchestrator(settings=settings)
