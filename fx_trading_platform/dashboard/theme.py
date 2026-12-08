@@ -16,6 +16,9 @@ def streamlit_theme(dark: bool) -> dict[str, str]:
 SHELL_CSS = """
 <style>
     [data-testid="stAppHeader"] { display: none; }
+    .stApp :where(*, *::before, *::after),
+    [data-baseweb="popover"], [data-baseweb="popover"] *,
+    [data-baseweb="menu"], [data-baseweb="menu"] * { border-radius: 0 !important; }
     [data-testid="stMainBlockContainer"] { padding: 0 .55rem 2.2rem; max-width: none; }
     .st-key-terminal_chrome,
     [data-testid="stLayoutWrapper"]:has(> .st-key-terminal_chrome) {
@@ -24,7 +27,7 @@ SHELL_CSS = """
         z-index: 20;
         background: var(--bg, var(--st-background-color, Canvas));
     }
-    .st-key-terminal_nav { padding-block: .24rem .38rem; }
+    .st-key-terminal_nav { padding: .45rem .65rem; }
     [data-testid="stToastContainer"] {
         position: fixed !important;
         top: auto !important;
@@ -85,16 +88,24 @@ SHELL_CSS = """
     .terminal-brand { white-space: nowrap; }
     .terminal-brand small { font-size: .61rem; color: var(--muted, CanvasText); }
     [data-testid="stMainBlockContainer"] :is(h1, h2, h3, h4, h5, h6) {
-        margin-block: .38rem .32rem;
+        margin-block: .65rem .6rem;
         padding-block: 0;
         line-height: 1.25;
     }
-    .st-key-price_workspace [data-testid="stHeading"] h3 { margin-bottom: .7rem; }
+    .st-key-price_workspace [data-testid="stHeading"] h3 { margin-bottom: .9rem; }
     .session-strip[aria-label="Indicative market sessions"] { margin-block: .65rem; }
     .st-key-terminal_nav [data-testid="stSegmentedControl"] { justify-self: end; }
+    .st-key-calendar_scroll, .st-key-news_scroll,
+    [data-testid="stLayoutWrapper"]:has(> :is(.st-key-calendar_scroll, .st-key-news_scroll)) {
+        overscroll-behavior-y: contain;
+    }
+    .st-key-backtest_controls :is([data-testid="stButton"] button, [data-baseweb="select"] > div:first-child) {
+        height: 2.55rem;
+        min-height: 2.55rem;
+    }
     [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] { gap: .45rem; }
     [data-testid="stButton"] button, [data-testid="stPopover"] button {
-        min-height: 1.75rem; padding: .11rem .52rem; border-radius: 2px;
+        min-height: 1.75rem; padding: .11rem .52rem;
     }
     [data-testid="stColumn"] { min-width: 0; }
     .detail-fields {
@@ -144,7 +155,7 @@ TERMINAL_CSS = """
     .terminal-brand { color: var(--muted); font-weight: 650; font-size: .95rem; letter-spacing: .145em; }
     .terminal-brand span { color: var(--ink); font-weight: 800; }
     .terminal-brand i, .session-strip i {
-        display: inline-block; width: .5rem; height: .5rem; border-radius: 50%; margin-right: .6rem;
+        display: inline-block; width: .5rem; height: .5rem; margin-right: .6rem;
         background: var(--mint); box-shadow: 0 0 14px #50d49a4d;
     }
     [data-testid="stSegmentedControl"] button {
@@ -160,7 +171,7 @@ TERMINAL_CSS = """
     .status-demo { color: var(--cyan); }
     .status-flat { color: var(--ink); }
     .session-strip span {
-        background: var(--panel); border: 1px solid var(--line); border-radius: 4px;
+        background: var(--panel); border: 1px solid var(--line);
         padding: .15rem .38rem; font: .74rem var(--mono); color: var(--ink);
     }
     .session-strip small { margin-left: .5rem; color: var(--muted); }
@@ -169,7 +180,7 @@ TERMINAL_CSS = """
     .account-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: .28rem; }
     .account-grid > div {
         background: linear-gradient(145deg, var(--raise), var(--panel)); border: 1px solid var(--line);
-        border-radius: 2px; padding: .32rem .45rem;
+        padding: .32rem .45rem;
     }
     .account-grid small, .account-grid span { display: block; color: var(--muted); font-size: .72rem; }
     .account-grid strong { display: block; margin-block: .12rem; font: 650 clamp(.9rem, 1.35vw, 1.25rem) var(--mono); }
@@ -187,7 +198,6 @@ TERMINAL_CSS = """
     .st-key-overview_grid [data-testid="stColumn"] {
         background: var(--panel);
         border-color: var(--line);
-        border-radius: 2px;
     }
     [data-testid="stToast"] {
         background: var(--raise);
@@ -206,14 +216,14 @@ TERMINAL_CSS = """
     }
     .strength-row small { color: var(--muted); }
     .strength-row b { text-align: right; }
-    .strength-track { height: .36rem; background: var(--line); border-radius: 4px; overflow: hidden; }
-    .strength-track i { display: block; height: 100%; border-radius: inherit; }
+    .strength-track { height: .36rem; background: var(--line); overflow: hidden; }
+    .strength-track i { display: block; height: 100%; }
     .strength-track .up { background: var(--mint); }
     .strength-track .down { background: var(--rose); }
     [data-testid="stMetric"] {
-        background: var(--raise); border: 1px solid var(--line); border-radius: 6px; padding: .5rem .72rem;
+        background: var(--raise); border: 1px solid var(--line); padding: .5rem .72rem;
     }
     [data-testid="stMetricValue"] { font: 650 1.18rem var(--mono); color: var(--ink); }
-    [data-testid="stDataFrame"] { border-radius: 6px; overflow: hidden; }
+    [data-testid="stDataFrame"] { overflow: hidden; }
 </style>
 """

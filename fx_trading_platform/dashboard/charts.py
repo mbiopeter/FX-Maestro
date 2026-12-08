@@ -10,6 +10,7 @@ from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
 BUY = "#50d49a"
 SELL = "#ff6b76"
 AMBER = "#ffc261"
+JOURNAL_HISTORY_BARS = 600
 
 
 def live_candles(orch, mapped, timeframe: str, fallback=None) -> tuple[pd.DataFrame, str]:
@@ -38,7 +39,7 @@ def live_candles(orch, mapped, timeframe: str, fallback=None) -> tuple[pd.DataFr
 def chart_data(
     bars: pd.DataFrame, *, height: int, dark: bool,
     trade: dict | None = None, plan: dict | None = None,
-    analysis: dict | None = None,
+    analysis: dict | None = None, show_layers: bool = False,
 ) -> dict:
     ordered = bars.dropna(subset=["timestamp", "open", "high", "low", "close"]).sort_values("timestamp")
     ordered = ordered.drop_duplicates("timestamp", keep="last")
@@ -48,40 +49,47 @@ def chart_data(
         for row in ordered.itertuples()
     ]
     overlays = analysis or {}
+    start = pd.to_datetime(overlays.get("first_timestamp"), utc=True, errors="coerce")
+    analyzed = ordered if pd.isna(start) else ordered.loc[ordered["timestamp"] >= start]
     emas = []
     if analysis is not None:
         for span, color in ((20, "#73a9e2"), (50, AMBER), (200, "#ad9ad4")):
-            values = ordered["close"].ewm(span=span, adjust=False).mean()
+            values = analyzed["close"].ewm(span=span, adjust=False).mean()
             emas.append({
                 "title": f"EMA {span}", "color": color,
-                "points": [{"time": candle["time"], "value": value} for candle, value in zip(candles, values)],
+                "points": [{"time": int(timestamp.timestamp()), "value": value}
+                           for timestamp, value in zip(analyzed["timestamp"], values)],
             })
     levels = list(overlays.get("levels", []))
     markers = []
+    position = None
     if trade is not None and trade.get("entry_price"):
         color = BUY if trade["direction"] == "BUY" else SELL
         label = "LONG / BUY" if trade["direction"] == "BUY" else "SHORT / SELL"
-        levels.append({"title": f"{label} fill", "price": float(trade["entry_price"]), "color": color})
+        entry = float(trade["entry_price"])
+        levels.append({"title": f"{label} fill", "price": entry, "color": color, "layer": "position"})
         opened = pd.to_datetime(trade.get("opened_at"), utc=True, errors="coerce")
-        if candles and pd.notna(opened) and opened.timestamp() >= candles[0]["time"]:
-            index = ordered["timestamp"].searchsorted(opened, side="right") - 1
-            markers.append({
-                "time": candles[index]["time"], "position": "belowBar" if color == BUY else "aboveBar",
-                "shape": "arrowUp" if color == BUY else "arrowDown", "color": color, "text": label,
-            })
-        if plan is not None:
-            for title, planned, recorded, shade in (
-                ("Stop", "sl_price", "sl_price", SELL),
-                ("Target", "tp1_price", "tp_price", BUY),
-                ("Target 2", "tp2_price", "tp2_price", BUY),
-            ):
-                planned_price = plan.get(planned)
-                price = planned_price or trade.get(recorded)
-                if price:
-                    levels.append({
-                        "title": f'{"Planned" if planned_price else "Recorded"} {title.lower()}',
-                        "price": float(price), "color": shade,
-                    })
+        if candles and pd.notna(opened):
+            index = int(ordered["timestamp"].searchsorted(opened, side="right")) - 1
+            if index >= 0:
+                markers.append({
+                    "time": candles[index]["time"], "position": "belowBar" if color == BUY else "aboveBar",
+                    "shape": "arrowUp" if color == BUY else "arrowDown", "color": color, "text": label,
+                })
+            begin = max(0, index)
+            position = {"entry": entry, "start": begin, "end": max(begin + 6, len(candles) - 1)}
+        for name, planned, recorded, shade in (
+            ("stop", "sl_price", "sl_price", SELL),
+            ("target", "tp1_price", "tp_price", BUY),
+            ("target 2", "tp2_price", "tp2_price", BUY),
+        ):
+            planned_price = (plan or {}).get(planned)
+            price = planned_price or trade.get(recorded)
+            if price:
+                prefix = "Planned" if planned_price else "Recorded" if plan is not None else "Current"
+                levels.append({"title": f"{prefix} {name}", "price": float(price), "color": shade, "layer": "position"})
+                if position is not None and name != "target 2":
+                    position[name] = float(price)
     volume_column = "volume" if "volume" in ordered else "tick_volume"
     volumes = []
     if analysis is not None and volume_column in ordered:
@@ -94,7 +102,8 @@ def chart_data(
     return {
         "candles": candles, "height": height, "dark": dark, "levels": levels,
         "markers": markers, "emas": emas, "zones": overlays.get("zones", []), "volumes": volumes,
-        "precision": max(2, precision),
+        "precision": max(2, precision), "position": position, "showLayers": show_layers,
+        "zoneStart": None if pd.isna(start) else int(start.timestamp()),
     }
 
 
@@ -107,14 +116,30 @@ def _chart_component():
     module = (directory / "trade_chart.js").read_text(encoding="utf-8")
     return st.components.v2.component(
         "fx_lightweight_chart",
-        html='<div class="price-chart" aria-label="Financial candlestick chart"></div>',
-        css=".price-chart { width: 100%; position: relative; }",
+        html='<div class="chart-layers" role="group" aria-label="Chart layers and zoom" hidden></div>'
+             '<div class="price-chart" aria-label="Financial candlestick chart"></div>',
+        css="""
+            .price-chart { width: 100%; position: relative; }
+            .chart-layers:not([hidden]) { display: flex; flex-wrap: wrap; gap: .35rem; padding-block: .25rem .55rem; }
+            .chart-layers button {
+                background: transparent; color: var(--st-text-color, CanvasText);
+                border: 1px solid #68717e; border-radius: 0; padding: .3rem .6rem;
+                font: 600 .75rem system-ui; cursor: pointer;
+            }
+            .chart-layers button[aria-pressed="true"] { border-color: var(--layer-color); }
+            .chart-layers button[aria-pressed]::before {
+                content: ""; display: inline-block; width: .7rem; height: .14rem;
+                background: var(--layer-color); margin-right: .38rem; vertical-align: middle;
+            }
+            .chart-layers button[aria-pressed="false"]::before { opacity: .3; }
+        """,
         js=library + "\n" + module,
     )
 
 
 def render_price_chart(bars: pd.DataFrame, *, key: str, height: int, dark: bool,
                        trade: dict | None = None, plan: dict | None = None,
-                       analysis: dict | None = None) -> None:
-    data = chart_data(bars, height=height, dark=dark, trade=trade, plan=plan, analysis=analysis)
+                       analysis: dict | None = None, show_layers: bool = False) -> None:
+    data = chart_data(bars, height=height, dark=dark, trade=trade, plan=plan,
+                      analysis=analysis, show_layers=show_layers)
     _chart_component()(data=data, key=key, height="content")

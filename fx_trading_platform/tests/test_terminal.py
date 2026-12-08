@@ -245,7 +245,9 @@ def test_paginated_signals_and_historical_trade_chart(tmp_path, monkeypatch):
     assert figure["markers"][0]["text"] == "SHORT / SELL"
     assert any(item["title"] == "Planned stop" for item in figure["levels"])
     assert any(item["title"] == "Resistance" for item in figure["levels"])
-    assert len(figure["candles"]) == 90 and len(figure["emas"]) == 3 and figure["zones"]
+    assert len(figure["candles"]) > 90 and len(figure["emas"]) == 3 and figure["zones"]
+    assert all(len(ema["points"]) == 90 for ema in figure["emas"])
+    assert figure["showLayers"] and figure["position"]["entry"] == 1.105
     assert any("Recorded short setup" in item.value for item in app.markdown)
 
     orch.repository.insert_trade({
@@ -260,6 +262,8 @@ def test_paginated_signals_and_historical_trade_chart(tmp_path, monkeypatch):
     position_chart = json.loads(app.get("bidi_component")[0].proto.json)
     assert position_chart["markers"][0]["text"] == "SHORT / SELL"
     assert not position_chart["emas"] and not position_chart["zones"]
+    assert position_chart["position"]["stop"] == 1.106
+    assert position_chart["position"]["target"] == 1.095
 
     app.segmented_control(key="terminal_navigation").set_value("Performance").run()
     next(button for button in app.button if button.label == "Run Causal Historical Backtest").click().run()

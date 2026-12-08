@@ -76,7 +76,7 @@ Open dashboard sessions refresh quotes, the overview, positions, and the ticker 
 
 Settings forms apply changes to the running engine. **Apply Risk Settings** also saves a SQLite snapshot for audit. After a full restart, the engine loads startup configuration again.
 
-Use **Prev** and **Next** under tables with multiple pages. The Journal displays one chart for the selected trade with its recorded rationale below. New captures save the exact candles and analysis overlays for interactive review. Older trades use the saved analysis image when available, or historical candles with the recorded levels. The interface labels this fallback so it is clear which analysis was recorded.
+Use **Prev** and **Next** under tables with multiple pages. The Journal displays one chart for the selected trade with its recorded rationale below. Drag the chart to review up to 600 cached candles and use the layer buttons to toggle available overlays. **Fit history** shows the loaded history. Earlier candles provide context while the archived EMAs start at the original analysis window. Older trades use the saved analysis image when available, or historical candles with the recorded levels.
 
 ---
 

@@ -18,7 +18,7 @@ import plotly.graph_objects as go
 from fx_trading_platform.application.orchestrator import TradingOrchestrator
 from fx_trading_platform.backtesting import BacktestConfig, BacktestEngine
 from fx_trading_platform.config.instruments import get_instrument_definition
-from fx_trading_platform.dashboard.charts import BUY, SELL, live_candles, render_price_chart
+from fx_trading_platform.dashboard.charts import BUY, JOURNAL_HISTORY_BARS, SELL, live_candles, render_price_chart
 from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
 from fx_trading_platform.reporting import PerformanceAnalytics
 
@@ -160,7 +160,7 @@ def render_dashboard(orch: TradingOrchestrator) -> None:
         _render_ticker(st, orch)
 
     with st.container(key="terminal_chrome", gap=None):
-        with st.container(key="terminal_nav", horizontal=True, horizontal_alignment="right", vertical_alignment="center", gap="xsmall"):
+        with st.container(key="terminal_nav", horizontal=True, horizontal_alignment="distribute", vertical_alignment="center", gap="xsmall"):
             st.markdown('<div class="terminal-brand"><i></i> FX &amp; GOLD <small>WORKSTATION</small></div>', unsafe_allow_html=True)
             page = st.segmented_control(
                 "Terminal navigation", list(pages), default="Overview", key="terminal_navigation",
@@ -593,8 +593,10 @@ def _page_signals(st: Any, orch: TradingOrchestrator) -> None:
 
 
 def _page_news_fundamental(st: Any, orch: TradingOrchestrator) -> None:
-    st.subheader("News and Fundamental Intelligence")
-    if st.button("Refresh News & Economic Calendar"):
+    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+        st.subheader("News and Fundamental Intelligence")
+        refresh = st.button("Refresh News & Economic Calendar")
+    if refresh:
         try:
             orch.refresh_intelligence()
         except Exception:
@@ -619,31 +621,33 @@ def _page_news_fundamental(st: Any, orch: TradingOrchestrator) -> None:
     events, headlines = st.columns(2, gap="small", border=True)
     with events:
         st.markdown("#### Economic Calendar")
-        rows = orch.repository.get_economic_events(limit=30)
-        for event in rows:
-            values = " | ".join(
-                f"{label} {event[key]}" for label, key in
-                (("Actual", "actual"), ("Forecast", "forecast"), ("Previous", "previous"))
-                if event[key] is not None
-            )
-            _compact_row(
-                st, f'{event["currency"]} | {event["title"]}',
-                " | ".join(part for part in (event["importance"], values, event["impact_direction"]) if part),
-                str(event["scheduled_at"]),
-            )
-        if not rows:
-            st.caption("No economic events available.")
+        with st.container(key="calendar_scroll", height=430, border=False, gap="xsmall"):
+            rows = orch.repository.get_economic_events(limit=30)
+            for event in rows:
+                values = " | ".join(
+                    f"{label} {event[key]}" for label, key in
+                    (("Actual", "actual"), ("Forecast", "forecast"), ("Previous", "previous"))
+                    if event[key] is not None
+                )
+                _compact_row(
+                    st, f'{event["currency"]} | {event["title"]}',
+                    " | ".join(part for part in (event["importance"], values, event["impact_direction"]) if part),
+                    str(event["scheduled_at"]),
+                )
+            if not rows:
+                st.caption("No economic events available.")
     with headlines:
         st.markdown("#### Financial News")
-        news = orch.repository.get_recent_news(limit=30)
-        for item in news:
-            currencies = ", ".join(json.loads(item["currencies_json"] or "[]"))
-            detail = " | ".join(filter(None, (
-                item["source"], item["importance"], item["sentiment"], item["expected_impact"], currencies,
-            )))
-            _compact_row(st, str(item["title"]), detail, str(item["published_at"]))
-        if not news:
-            st.caption("No headlines available.")
+        with st.container(key="news_scroll", height=430, border=False, gap="xsmall"):
+            news = orch.repository.get_recent_news(limit=30)
+            for item in news:
+                currencies = ", ".join(json.loads(item["currencies_json"] or "[]"))
+                detail = " | ".join(filter(None, (
+                    item["source"], item["importance"], item["sentiment"], item["expected_impact"], currencies,
+                )))
+                _compact_row(st, str(item["title"]), detail, str(item["published_at"]))
+            if not news:
+                st.caption("No headlines available.")
 
 
 def _page_open_positions(st: Any, orch: TradingOrchestrator, *, show_chart: bool = True) -> None:
@@ -679,13 +683,18 @@ def _page_open_positions(st: Any, orch: TradingOrchestrator, *, show_chart: bool
 
     if show_chart:
         positions = {str(position["ticket"] or position.get("trade_id", position["symbol"])): position for position in open_trades}
-        with st.container(horizontal=True, gap="small", vertical_alignment="bottom"):
+        with st.container(horizontal=True, gap="small", vertical_alignment="center"):
+            st.markdown("**Position**")
             selected = st.selectbox(
                 "Position chart", list(positions), key="position_chart_selection",
                 format_func=lambda key: f'{positions[key]["symbol"]} | {positions[key]["direction"]} | #{key}',
-                width=240,
+                width=240, label_visibility="collapsed",
             )
-            timeframe = st.selectbox("Chart timeframe", ["H1", "M15", "M5", "M1", "H4", "D1"], width=125)
+            st.markdown("**Timeframe**")
+            timeframe = st.selectbox(
+                "Chart timeframe", ["H1", "M15", "M5", "M1", "H4", "D1"],
+                width=125, label_visibility="collapsed",
+            )
         trade = positions[selected]
         mapped = orch.symbol_mapper.get(trade["symbol"])
         if mapped is None:
@@ -736,9 +745,13 @@ def _page_performance(st: Any, orch: TradingOrchestrator) -> None:
 
     st.markdown("---")
     st.markdown("#### Empirical Backtest Runner (Strictly Separated BACKTEST Results)")
-    with st.container(horizontal=True, gap="small", vertical_alignment="bottom"):
-        bt_sym = st.selectbox("Backtest Instrument", list(orch.symbol_mapper.mapped_symbols) or ["EURUSD", "XAUUSD"], width=220)
-        run_backtest = st.button("Run Causal Historical Backtest")
+    with st.container(key="backtest_controls", gap="xsmall"):
+        instrument, action = st.columns([2, 1], vertical_alignment="center", gap="xsmall")
+        bt_sym = instrument.selectbox(
+            "Backtest Instrument", list(orch.symbol_mapper.mapped_symbols) or ["EURUSD", "XAUUSD"],
+            label_visibility="collapsed", width="stretch",
+        )
+        run_backtest = action.button("Run Causal Historical Backtest", width="stretch")
     if run_backtest:
         mapped = orch.symbol_mapper.get(bt_sym)
         if mapped:
@@ -912,17 +925,24 @@ def _journal_chart(st: Any, orch: TradingOrchestrator, trade: dict) -> None:
     if recorded and recorded.get("candles"):
         bars = pd.DataFrame(recorded["candles"])
         bars["timestamp"] = pd.to_datetime(bars["timestamp"], utc=True)
-        st.caption(f"Recorded {timeframe} analysis at signal or execution")
+        first = bars["timestamp"].min()
+        context = orch.repository.get_market_data(
+            trade["symbol"], timeframe, limit=JOURNAL_HISTORY_BARS, through=first.to_pydatetime(),
+        )
+        earlier = context.loc[context["timestamp"] < first].tail(max(0, JOURNAL_HISTORY_BARS - len(bars)))
+        if not earlier.empty:
+            bars = pd.concat([earlier, bars], ignore_index=True)
+        st.caption(f"Recorded {timeframe} analysis | Drag left to inspect available earlier candles")
         render_price_chart(
             bars, key=f'journal:{trade["trade_id"]}', height=475, dark=orch.settings.dashboard.dark_theme,
-            trade=trade, plan=signal or {}, analysis=recorded,
+            trade=trade, plan=signal or {}, analysis={**recorded, "first_timestamp": first}, show_layers=True,
         )
     elif shot_file:
         # Older trades may have only the original image. Prefer it to recreating missing analysis.
         st.image(shot_file["file_path"], caption=f'{shot_file["stage"]} | {shot_file["created_at"]}', width="stretch")
     elif timeframe in TIMEFRAME_SECONDS and pd.notna(anchor_time):
         bars = orch.repository.get_market_data(
-            trade["symbol"], timeframe, limit=260, through=anchor_time.to_pydatetime(),
+            trade["symbol"], timeframe, limit=JOURNAL_HISTORY_BARS, through=anchor_time.to_pydatetime(),
         )
         bars = orch.market_data.drop_unclosed_bar(bars, timeframe, now_utc=anchor_time.to_pydatetime())
         if bars.empty:
@@ -931,7 +951,7 @@ def _journal_chart(st: Any, orch: TradingOrchestrator, trade: dict) -> None:
             st.caption("Historical candles and recorded levels | Original analysis overlays unavailable")
             render_price_chart(
                 bars, key=f'journal:{trade["trade_id"]}', height=475, dark=orch.settings.dashboard.dark_theme,
-                trade=trade, plan=signal or {},
+                trade=trade, plan=signal or {}, show_layers=True,
             )
     else:
         st.caption("No recorded chart is available for this trade.")
