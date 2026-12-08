@@ -18,7 +18,7 @@ import plotly.graph_objects as go
 from fx_trading_platform.application.orchestrator import TradingOrchestrator
 from fx_trading_platform.backtesting import BacktestConfig, BacktestEngine
 from fx_trading_platform.config.instruments import get_instrument_definition
-from fx_trading_platform.dashboard.charts import BUY, JOURNAL_HISTORY_BARS, SELL, live_candles, render_price_chart
+from fx_trading_platform.dashboard.charts import BUY, PRICE_HISTORY, SELL, historical_candles, live_candles, render_price_chart
 from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
 from fx_trading_platform.reporting import PerformanceAnalytics
 
@@ -161,7 +161,7 @@ def render_dashboard(orch: TradingOrchestrator) -> None:
 
     with st.container(key="terminal_chrome", gap=None):
         with st.container(key="terminal_nav", horizontal=True, horizontal_alignment="distribute", vertical_alignment="center", gap="xsmall"):
-            st.markdown('<div class="terminal-brand"><i></i> FX &amp; GOLD <small>WORKSTATION</small></div>', unsafe_allow_html=True)
+            st.markdown('<div class="terminal-brand"><i class="workstation-dot" aria-hidden="true"></i><span>FX &amp; GOLD <small>WORKSTATION</small></span></div>', unsafe_allow_html=True)
             page = st.segmented_control(
                 "Terminal navigation", list(pages), default="Overview", key="terminal_navigation",
                 wrap=True, selection_mode="single", required=True, label_visibility="collapsed",
@@ -297,7 +297,7 @@ def _paged_table(
     table = frame.iloc[start:start + page_size].style
 
     def decision_style(value: str) -> str:
-        color = {"BUY": BUY, "SELL": SELL, "REJECT": SELL, "WAIT": "#c38d45"}.get(value)
+        color = {"BUY": BUY, "SELL": SELL, "REJECT": SELL, "WAIT": "#ff2e93"}.get(value)
         return f"color: {color}; font-weight: 700" if color else ""
 
     def signed_style(value: float) -> str:
@@ -356,16 +356,12 @@ def _render_gold(st: Any, orch: TradingOrchestrator, metals: pd.DataFrame) -> No
     )
     session, _ = orch.gold_engine.classify_session()
     st.caption(f'{quote["Quote"]} | {session.replace("_", " ").title()} | {quote["Latest Signal"]}')
-    bars = orch._latest_dfs.get("XAUUSD", {}).get("H1")
-    if bars is None:
-        bars = orch.repository.get_market_data("XAUUSD", "H1", limit=50)
-        bars = orch.market_data.drop_unclosed_bar(bars, "H1")
+    bars, _ = live_candles(orch, orch.symbol_mapper.get("XAUUSD"), "H1")
     if not bars.empty:
-        bars = bars.tail(48)
         fig = go.Figure(go.Scatter(
             x=bars["timestamp"], y=bars["close"], mode="lines",
-            line={"color": "#e4b869", "width": 2}, fill="tozeroy",
-            fillcolor="rgba(228, 184, 105, .10)", hovertemplate="%{x|%d %b %H:%M}<br>$%{y:,.2f}<extra></extra>",
+            line={"color": "#ff2e93", "width": 2}, fill="tozeroy",
+            fillcolor="rgba(255, 46, 147, .10)", hovertemplate="%{x|%d %b %H:%M}<br>$%{y:,.2f}<extra></extra>",
         ))
         fig.update_layout(
             height=110, margin=dict(l=0, r=0, t=6, b=20),
@@ -400,7 +396,7 @@ def _market_chart(st: Any, orch: TradingOrchestrator, height: int) -> None:
         st.caption("The selected instrument is unavailable.")
         return
     bars, source = live_candles(orch, mapped, timeframe)
-    st.caption(source)
+    st.caption(f"{source} | Up to 90 days")
     if bars.empty:
         st.caption("No broker candles available for this chart.")
         return
@@ -701,7 +697,7 @@ def _page_open_positions(st: Any, orch: TradingOrchestrator, *, show_chart: bool
             st.caption("Live broker mapping is unavailable for this position.")
             return
         bars, source = live_candles(orch, mapped, timeframe)
-        st.caption(source)
+        st.caption(f"{source} | Up to 90 days")
         if bars.empty:
             st.caption("No position candles are available.")
             return
@@ -926,13 +922,13 @@ def _journal_chart(st: Any, orch: TradingOrchestrator, trade: dict) -> None:
         bars = pd.DataFrame(recorded["candles"])
         bars["timestamp"] = pd.to_datetime(bars["timestamp"], utc=True)
         first = bars["timestamp"].min()
-        context = orch.repository.get_market_data(
-            trade["symbol"], timeframe, limit=JOURNAL_HISTORY_BARS, through=first.to_pydatetime(),
-        )
-        earlier = context.loc[context["timestamp"] < first].tail(max(0, JOURNAL_HISTORY_BARS - len(bars)))
+        end = anchor_time if pd.notna(anchor_time) else bars["timestamp"].max()
+        context = historical_candles(orch, orch.symbol_mapper.get(trade["symbol"]), trade["symbol"], timeframe, end)
+        earlier = context.loc[context["timestamp"] < first]
         if not earlier.empty:
             bars = pd.concat([earlier, bars], ignore_index=True)
-        st.caption(f"Recorded {timeframe} analysis | Drag left to inspect available earlier candles")
+        bars = bars.loc[bars["timestamp"].between(end - PRICE_HISTORY, end)]
+        st.caption(f"Recorded {timeframe} analysis | Up to 90 days before entry")
         render_price_chart(
             bars, key=f'journal:{trade["trade_id"]}', height=475, dark=orch.settings.dashboard.dark_theme,
             trade=trade, plan=signal or {}, analysis={**recorded, "first_timestamp": first}, show_layers=True,
@@ -941,8 +937,8 @@ def _journal_chart(st: Any, orch: TradingOrchestrator, trade: dict) -> None:
         # Older trades may have only the original image. Prefer it to recreating missing analysis.
         st.image(shot_file["file_path"], caption=f'{shot_file["stage"]} | {shot_file["created_at"]}', width="stretch")
     elif timeframe in TIMEFRAME_SECONDS and pd.notna(anchor_time):
-        bars = orch.repository.get_market_data(
-            trade["symbol"], timeframe, limit=JOURNAL_HISTORY_BARS, through=anchor_time.to_pydatetime(),
+        bars = historical_candles(
+            orch, orch.symbol_mapper.get(trade["symbol"]), trade["symbol"], timeframe, anchor_time,
         )
         bars = orch.market_data.drop_unclosed_bar(bars, timeframe, now_utc=anchor_time.to_pydatetime())
         if bars.empty:

@@ -1,9 +1,9 @@
-﻿// TradingView Lightweight Charts receives only local MT5 and SQLite data.
+// TradingView Lightweight Charts receives only local MT5 and SQLite data.
 const chartState = Symbol.for("fx.chartState");
 const layerOrder = [
     ["position", "Long / short", "#50d49a"],
     ["zones", "ICT / SMC zones", "#73a9e2"],
-    ["structure", "Support / resistance", "#ffc261"],
+    ["structure", "Support / resistance", "#ff2e93"],
     ["trend", "Trend / EMAs", "#ad9ad4"],
     ["volume", "Volume", "#87929d"],
 ];
@@ -43,7 +43,7 @@ function syncCandles(state, bars) {
         for (const bar of bars.slice(previous.length - 1)) state.candles.update(bar);
     }
     state.bars = bars;
-    if (!previous.length && bars.length) showRecent(state);
+    if (!previous.length && bars.length) state.chart.timeScale().setVisibleLogicalRange({ from: 0, to: bars.length + 8 });
 }
 
 function showRecent(state) {

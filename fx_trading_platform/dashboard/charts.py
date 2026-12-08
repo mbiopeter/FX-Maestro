@@ -1,6 +1,7 @@
-﻿"""Local TradingView charts backed exclusively by MT5 and recorded trade data."""
+"""Local TradingView charts backed exclusively by MT5 and recorded trade data."""
 
 from functools import lru_cache
+from datetime import timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -9,14 +10,41 @@ from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
 
 BUY = "#50d49a"
 SELL = "#ff6b76"
-AMBER = "#ffc261"
-JOURNAL_HISTORY_BARS = 600
+ACCENT = "#ff2e93"
+PRICE_HISTORY = timedelta(days=90)
+
+
+@lru_cache(maxsize=10)
+def _broker_history(client, symbol, timeframe, end):
+    return client.get_rates_range(symbol, timeframe, end - PRICE_HISTORY, end)
+
+
+@lru_cache(maxsize=10)
+def _cached_history(repository, symbol, timeframe, count, end):
+    return repository.get_market_data(symbol, timeframe, limit=count, through=end)
+
+
+def historical_candles(orch, mapped, symbol, timeframe, end, *, refresh=False):
+    start = end - PRICE_HISTORY
+    count = int(PRICE_HISTORY.total_seconds() / TIMEFRAME_SECONDS[timeframe]) + 2
+    snapshot = end.floor("5min") if refresh else end
+    cached = _cached_history(orch.repository, symbol, timeframe, count, snapshot)
+    frames = [cached]
+    if mapped and orch.mt5_client.is_connected:
+        frames.append(_broker_history(orch.mt5_client, mapped.broker_symbol, timeframe, snapshot))
+        if refresh:
+            frames.append(orch.mt5_client.get_rates(mapped.broker_symbol, timeframe, count=32))
+    bars = pd.concat([frame for frame in frames if not frame.empty], ignore_index=True) if any(
+        not frame.empty for frame in frames
+    ) else cached
+    bars = bars.loc[bars["timestamp"].between(start, end)]
+    return bars.drop_duplicates("timestamp", keep="last").sort_values("timestamp").reset_index(drop=True)
 
 
 def live_candles(orch, mapped, timeframe: str, fallback=None) -> tuple[pd.DataFrame, str]:
     """Read the broker's forming bar without writing it to the analysis cache."""
     if orch.mt5_client.is_connected:
-        bars = orch.mt5_client.get_rates(mapped.broker_symbol, timeframe, count=260)
+        bars = historical_candles(orch, mapped, mapped.definition.canonical, timeframe, pd.Timestamp.now(tz="UTC"), refresh=True)
         tick = orch.mt5_client.get_tick(mapped.broker_symbol)
         if not bars.empty:
             if tick is not None:
@@ -31,7 +59,7 @@ def live_candles(orch, mapped, timeframe: str, fallback=None) -> tuple[pd.DataFr
                     return bars, "Live MT5 | Bid candles"
             return bars, "MT5 | Last available prices"
     if fallback is None:
-        fallback = orch.repository.get_market_data(mapped.definition.canonical, timeframe, limit=260)
+        fallback = historical_candles(orch, None, mapped.definition.canonical, timeframe, pd.Timestamp.now(tz="UTC"))
         fallback = orch.market_data.drop_unclosed_bar(fallback, timeframe)
     return fallback, "Cached candles | Live feed unavailable"
 
@@ -53,7 +81,7 @@ def chart_data(
     analyzed = ordered if pd.isna(start) else ordered.loc[ordered["timestamp"] >= start]
     emas = []
     if analysis is not None:
-        for span, color in ((20, "#73a9e2"), (50, AMBER), (200, "#ad9ad4")):
+        for span, color in ((20, "#73a9e2"), (50, ACCENT), (200, "#ad9ad4")):
             values = analyzed["close"].ewm(span=span, adjust=False).mean()
             emas.append({
                 "title": f"EMA {span}", "color": color,

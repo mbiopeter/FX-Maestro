@@ -5,7 +5,7 @@ def streamlit_theme(dark: bool) -> dict[str, str]:
     options = {"theme.base": "dark" if dark else "light", "client.toolbarMode": "minimal"}
     if dark:
         options.update({
-            "theme.primaryColor": "#ffc261",
+            "theme.primaryColor": "#ff2e93",
             "theme.backgroundColor": "#101215",
             "theme.secondaryBackgroundColor": "#1d2127",
             "theme.textColor": "#ecedf0",
@@ -59,7 +59,7 @@ SHELL_CSS = """
     .ticker-track > div { display: flex; }
     .ticker-track span { padding: .29rem .72rem; white-space: nowrap; border-right: 1px solid var(--line, #a9a2b7); }
     .ticker-track .ticker-strength b { color: var(--cyan, #176385); }
-    .ticker-track b { color: var(--gold, #7b4900); margin-right: .35rem; }
+    .ticker-track b { color: var(--gold, #ff2e93); margin-right: .35rem; }
     .terminal-ticker:hover .ticker-track, .terminal-ticker:focus-within .ticker-track { animation-play-state: paused; }
     @keyframes ticker-slide { to { transform: translateX(-50%); } }
     @media (prefers-reduced-motion: reduce) {
@@ -84,8 +84,20 @@ SHELL_CSS = """
         color: var(--ink, CanvasText); padding: .32rem .7rem;
         font: 600 .69rem var(--mono, monospace); white-space: nowrap; overflow-x: auto;
     }
-    .workstation-footer strong { margin-inline-start: auto; color: var(--accent, #8c550b); }
-    .terminal-brand { white-space: nowrap; }
+    .workstation-footer strong { margin-inline-start: auto; color: var(--accent, #ff2e93); }
+    .terminal-brand { display: inline-flex; align-items: center; gap: .5rem; white-space: nowrap; }
+    .terminal-brand .workstation-dot {
+        flex: 0 0 .5rem; width: .5rem; height: .5rem;
+        border-radius: 50% !important; margin: 0;
+        background: #50d49a; animation: workstation-pulse 2s ease-in-out infinite;
+    }
+    @keyframes workstation-pulse {
+        0%, 100% { opacity: .7; box-shadow: 0 0 0 0 #50d49a00; }
+        50% { opacity: 1; box-shadow: 0 0 0 .22rem #50d49a38; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .terminal-brand .workstation-dot { animation: none; }
+    }
     .terminal-brand small { font-size: .61rem; color: var(--muted, CanvasText); }
     [data-testid="stMainBlockContainer"] :is(h1, h2, h3, h4, h5, h6) {
         margin-block: .65rem .6rem;
@@ -117,7 +129,7 @@ SHELL_CSS = """
     .detail-fields > div {
         min-width: 0;
         border: 1px solid var(--line, #a9a2b7);
-        border-top: 2px solid var(--accent, #b27a37);
+        border-top: 2px solid var(--accent, #ff2e93);
         background: var(--raise, Canvas);
         padding: .25rem .42rem;
     }
@@ -140,8 +152,8 @@ TERMINAL_CSS = """
         --muted: #a6aeb8;
         --mint: #50d49a;
         --rose: #ff6b76;
-        --accent: #ffc261;
-        --gold: #ffc261;
+        --accent: #ff2e93;
+        --gold: #ff2e93;
         --cyan: #8cb9df;
         --ui: "Segoe UI", Tahoma, system-ui, sans-serif;
         --mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
@@ -163,7 +175,7 @@ TERMINAL_CSS = """
         font-weight: 650; padding-inline: .48rem; min-height: 1.58rem;
     }
     [data-testid="stSegmentedControl"] button[aria-pressed="true"] {
-        background: #302718; border-color: var(--accent); color: var(--ink);
+        background: #321b2a; border-color: var(--accent); color: var(--ink);
     }
     .session-strip { display: flex; flex-wrap: wrap; gap: .45rem 1rem; align-items: center; }
     .status-up { color: var(--mint); }
