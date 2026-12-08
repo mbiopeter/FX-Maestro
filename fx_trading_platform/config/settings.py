@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from enum import Enum
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Annotated, Optional
 
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+if TYPE_CHECKING:
+    from fx_trading_platform.database.repository import TradingRepository
 
 
 class TradingMode(str, Enum):
@@ -93,7 +96,27 @@ class SignalSettings(BaseModel):
             "reversal_trading": True,
         }
     )
+    strategy_periods: dict[str, Annotated[int, Field(ge=2, le=120)]] = Field(default_factory=dict)
     timeframes: tuple[str, ...] = ("D1", "H4", "H1", "M30", "M15", "M5", "M1")
+
+    @field_validator("strategy_periods")
+    @classmethod
+    def check_periods(cls, periods: dict[str, int]) -> dict[str, int]:
+        if periods.get("sessionbreak", 4) > 19:
+            raise ValueError("The session opening range must end before 12:00 UTC")
+        if periods.get("emacross", 20) < 3:
+            raise ValueError("EMA Crossover needs different fast and slow lookbacks")
+        return periods
+
+
+class TradeManagementSettings(BaseModel):
+    reversal_enabled: bool = True
+    activation_r: float = Field(default=1.0, gt=0, le=10.0)
+    reversal_confidence: int = Field(default=65, ge=50, le=100)
+    minimum_evidence: int = Field(default=3, ge=2, le=7)
+    confirmation_bars: int = Field(default=2, ge=2, le=5)
+    breakeven_enabled: bool = True
+    target_rr: float = Field(default=2.0, ge=1.0, le=10.0)
 
 
 class SessionSettings(BaseModel):
@@ -158,6 +181,7 @@ class AppSettings(BaseSettings):
     mt5: MT5Settings = Field(default_factory=MT5Settings)
     risk: RiskSettings = Field(default_factory=RiskSettings)
     signals: SignalSettings = Field(default_factory=SignalSettings)
+    trade_management: TradeManagementSettings = Field(default_factory=TradeManagementSettings)
     sessions: SessionSettings = Field(default_factory=SessionSettings)
     news: NewsSettings = Field(default_factory=NewsSettings)
     notifications: NotificationSettings = Field(default_factory=NotificationSettings)
@@ -198,6 +222,16 @@ class AppSettings(BaseSettings):
         self.resolved_screenshots_dir.mkdir(parents=True, exist_ok=True)
         self.resolved_backtests_dir.mkdir(parents=True, exist_ok=True)
         self.resolved_logs_dir.mkdir(parents=True, exist_ok=True)
+
+
+def apply_analysis_configuration(settings: AppSettings, repository: TradingRepository) -> None:
+    """Load persisted overrides shared by analysis and historical replay."""
+    signals = repository.get_config("signal_settings")
+    management = repository.get_config("trade_management")
+    if signals is not None:
+        settings.signals = SignalSettings.model_validate(signals)
+    if management is not None:
+        settings.trade_management = TradeManagementSettings.model_validate(management)
 
 
 def load_settings(env_file: Path | None = None) -> AppSettings:

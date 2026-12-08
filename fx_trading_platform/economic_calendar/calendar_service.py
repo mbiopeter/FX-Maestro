@@ -129,6 +129,13 @@ class EconomicCalendarService:
     ) -> tuple[bool, str | None]:
         """Check whether any currency (or USD for XAUUSD) has an active high-impact blackout."""
         ref_now = now_utc or datetime.now(timezone.utc)
+        for start, end, reason in self.blackout_windows(currencies):
+            if start <= ref_now <= end:
+                return True, reason
+        return False, None
+
+    def blackout_windows(self, currencies: list[str]) -> list[tuple[datetime, datetime, str]]:
+        """Return blackout windows using the shared currency and impact filters."""
         target_ccys = set(c.upper() for c in currencies)
         if "XAU" in target_ccys:
             target_ccys.add("USD")
@@ -136,8 +143,8 @@ class EconomicCalendarService:
         before = timedelta(minutes=self.settings.blackout_before_high_impact_minutes)
         after = timedelta(minutes=self.settings.blackout_after_high_impact_minutes)
 
-        events = self._repo.get_economic_events(limit=250)
-        for ev in events:
+        windows = []
+        for ev in self._repo.get_economic_events(limit=250):
             if str(ev.get("importance", "")).upper() != "HIGH":
                 continue
             if str(ev.get("currency", "")).upper() not in target_ccys:
@@ -146,9 +153,11 @@ class EconomicCalendarService:
                 ev_time = datetime.fromisoformat(str(ev["scheduled_at"]).replace("Z", "+00:00"))
             except Exception:
                 continue
-            if ev_time - before <= ref_now <= ev_time + after:
-                return True, f"High-impact event blackout: {ev['currency']} {ev['title']} at {ev['scheduled_at']}"
-        return False, None
+            if ev_time.tzinfo is None:
+                ev_time = ev_time.replace(tzinfo=timezone.utc)
+            reason = f"High-impact event blackout: {ev['currency']} {ev['title']} at {ev['scheduled_at']}"
+            windows.append((ev_time - before, ev_time + after, reason))
+        return windows
 
     def _parse_row(self, row: dict, source: str) -> EconomicEventItem | None:
         title = str(row.get("title", "")).strip()

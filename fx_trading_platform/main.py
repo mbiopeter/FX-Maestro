@@ -10,7 +10,6 @@ import time
 from pathlib import Path
 
 from fx_trading_platform.application.orchestrator import TradingOrchestrator
-from fx_trading_platform.backtesting import BacktestConfig, BacktestEngine
 from fx_trading_platform.config import TradingMode, load_settings
 
 
@@ -87,11 +86,12 @@ def main() -> int:
         if not mapped:
             print(f"Symbol {sym} not available on connected broker.")
             return 1
-        df = orch.market_data.sync_ohlcv(mapped, "H1", bars=800, closed_only=True)
-        report = BacktestEngine().walk_forward(df, mapped.definition, mapped.spec, BacktestConfig())
+        report = orch.backtest(sym, walk_forward=True)
         print(json.dumps(
             {
                 "symbol": sym,
+                "missing_timeframes": report.missing_timeframes,
+                "historical_context": "Archived calendar windows, price and spread data",
                 "train": report.train_metrics.__dict__,
                 "validation": report.validation_metrics.__dict__,
                 "test": report.test_metrics.__dict__,
@@ -99,7 +99,7 @@ def main() -> int:
             indent=2,
             default=str,
         ))
-        return 0
+        return 1 if report.missing_timeframes else 0
 
     if args.once:
         summary = orch.run_cycle()

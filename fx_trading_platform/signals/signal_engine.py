@@ -15,7 +15,8 @@ from fx_trading_platform.gold_analysis.gold_engine import GoldIntelligenceReport
 from fx_trading_platform.market_data.data_service import MarketSnapshot
 from fx_trading_platform.signals.entry_confirmation import EntryConfirmationResult, EntryConfirmer
 from fx_trading_platform.signals.sl_tp_calculator import SLTPCalculator, SLTPPlan
-from fx_trading_platform.strategies import ALL_STRATEGIES, BaseStrategy, StrategyResult
+from fx_trading_platform.strategies import BaseStrategy, StrategyResult, enabled_strategies
+from fx_trading_platform.strategies.additional import CandleStrategy
 from fx_trading_platform.technical_analysis.mtf_analyzer import MarketCondition, MTFAnalysisResult
 
 
@@ -49,9 +50,13 @@ class UnifiedSignal:
     created_at: str
     agreeing_strategies: list[str] = field(default_factory=list)
 
+    @property
+    def opportunity_key(self) -> str:
+        return f"{self.canonical_symbol}:{self.created_at[:13]}"
+
 
 class SignalEngine:
-    """Combines all 6 independent strategies, MTF, Gold, Fundamentals, News, and Strength into one 0-100 score."""
+    """Scores enabled strategy candidates with shared market context."""
 
     def __init__(
         self,
@@ -61,9 +66,13 @@ class SignalEngine:
         sl_tp_calculator: SLTPCalculator | None = None,
     ) -> None:
         self.settings = settings
-        self.strategies = strategies or [cls() for cls in ALL_STRATEGIES]
+        self._overrides = strategies
         self.entry_confirmer = entry_confirmer or EntryConfirmer()
         self.sl_tp_calculator = sl_tp_calculator or SLTPCalculator()
+
+    @property
+    def strategies(self) -> list[BaseStrategy]:
+        return enabled_strategies(self.settings, self._overrides)
 
     def evaluate(
         self,
@@ -76,15 +85,23 @@ class SignalEngine:
         news_blackout: tuple[bool, str | None] = (False, None),
         min_risk_reward: float = 2.0,
         mode: TradingMode = TradingMode.DEMO,
+        target_rr: float = 2.0,
+        now_utc: datetime | None = None,
     ) -> UnifiedSignal:
-        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        now_iso = (now_utc or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
         sig_id = f"sig-{defn.canonical}-{uuid.uuid4().hex[:10]}"
         w = self.settings.weights
 
         # Evaluate enabled independent strategies
         active_results: list[StrategyResult] = []
-        for strat in self.strategies:
-            if not self.settings.enabled_strategies.get(strat.name, True):
+        active_engines = self.strategies
+        new_engine_names = {strat.name for strat in active_engines if isinstance(strat, CandleStrategy)}
+        required_context = {"D1", "H4", "H1", "M30", "M15", "M5"}
+        for strat in active_engines:
+            if strat.name in new_engine_names and (
+                not required_context <= mtf.timeframes.keys()
+                or mtf.htf_bias == "NEUTRAL"
+            ):
                 continue
             res = strat.evaluate(mtf, snapshot.tick.mid)
             if res.direction in ("BUY", "SELL"):
@@ -146,6 +163,10 @@ class SignalEngine:
 
         # Entry confirmation on M5/M1
         entry_conf: EntryConfirmationResult = self.entry_confirmer.confirm(direction, defn, mtf, snapshot)
+        if any(result.strategy_name in new_engine_names for result in chosen_group):
+            m5_score, _ = EntryConfirmer._score_ltf(direction, mtf.timeframes["M5"])
+        else:
+            m5_score = None
         if not entry_conf.spread_ok:
             safety_failures.append("; ".join(entry_conf.reasons))
 
@@ -157,6 +178,8 @@ class SignalEngine:
             mtf=mtf,
             spec=snapshot.spec,
             min_risk_reward=max(min_risk_reward, gold_report.min_rr_required if gold_report else min_risk_reward),
+            target_rr=target_rr,
+            respect_invalidation=lead.strategy_name in new_engine_names,
             gold_sl_buffer=gold_report.sl_buffer_dollars if gold_report else None,
         )
         if not sl_tp.valid:
@@ -166,6 +189,9 @@ class SignalEngine:
         is_countertrend = (
             (direction == "BUY" and mtf.htf_bias == "BEARISH")
             or (direction == "SELL" and mtf.htf_bias == "BULLISH")
+            or (m5_score is not None and mtf.primary_bias == (
+                "BEARISH" if direction == "BUY" else "BULLISH"
+            ))
         )
         if is_countertrend and not self.settings.allow_countertrend:
             safety_failures.append(f"Countertrend {direction} blocked against HTF {mtf.htf_bias}")
@@ -265,6 +291,9 @@ class SignalEngine:
         if safety_failures:
             decision = SignalDecision.REJECT
             reason = "REJECTED: " + "; ".join(safety_failures)
+        elif m5_score is not None and m5_score < 2.25:
+            decision = SignalDecision.WAIT
+            reason = "WAIT: Mandatory M5 confirmation pending."
         elif not entry_conf.confirmed:
             decision = SignalDecision.WAIT
             reason = "WAIT: " + "; ".join(entry_conf.reasons)
@@ -285,6 +314,7 @@ class SignalEngine:
             "agreeing_strategies": agreeing_names,
             "opposing_strategies": [r.strategy_name for r in opposing_group],
             "lead_evidence": lead.evidence,
+            "candidate_evidence": {r.strategy_name: r.evidence for r in chosen_group},
             "htf_bias": mtf.htf_bias,
             "primary_bias": mtf.primary_bias,
             "entry_bias": mtf.entry_bias,

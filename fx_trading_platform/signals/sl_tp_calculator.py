@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from fx_trading_platform.mt5.models import SymbolSpec
@@ -21,6 +22,13 @@ class SLTPPlan:
     reason: str = ""
 
 
+def target_price(direction: str, entry: float, stop: float, ratio: float, spec: SymbolSpec) -> float:
+    side = 1 if direction == "BUY" else -1
+    raw = entry + side * abs(entry - stop) * ratio
+    ticks = math.ceil(side * raw / spec.trade_tick_size - 1e-8)
+    return round(side * ticks * spec.trade_tick_size, spec.digits)
+
+
 class SLTPCalculator:
     """Calculates structure/zone/ATR-based SL & TP normalized to broker tick_size and digits."""
 
@@ -33,6 +41,8 @@ class SLTPCalculator:
         spec: SymbolSpec,
         min_risk_reward: float = 2.0,
         gold_sl_buffer: float | None = None,
+        target_rr: float = 2.0,
+        respect_invalidation: bool = False,
     ) -> SLTPPlan:
         ref = mtf.timeframes.get("H1") or next(iter(mtf.timeframes.values()))
         atr = max(ref.indicators.atr_14, spec.trade_tick_size * 10)
@@ -55,21 +65,15 @@ class SLTPCalculator:
                 valid_cands = [c for c in candidates if (entry_price - c) >= atr * 0.6]
                 raw_sl = max(valid_cands) if valid_cands else min(candidates)
 
+            if respect_invalidation and strategy.invalidation_price is not None:
+                raw_sl = min(raw_sl, strategy.invalidation_price)
+                raw_sl = math.floor(raw_sl / spec.trade_tick_size + 1e-8) * spec.trade_tick_size
             sl_price = spec.normalize_price(raw_sl)
             risk_dist = entry_price - sl_price
             if risk_dist <= spec.min_stop_distance():
                 return SLTPPlan(False, sl_price, 0.0, 0.0, risk_dist, 0.0, 0.0, "SL violates broker stops_level (not arbitrarily widened)")
 
-            target_candidates = [
-                p
-                for p in (
-                    strategy.proposed_tp1,
-                    ref.liquidity.nearest_bsl_target,
-                    ref.structure.last_swing_high,
-                )
-                if p is not None and (p - entry_price) >= risk_dist * min_risk_reward
-            ]
-            raw_tp1 = min(target_candidates) if target_candidates else (entry_price + risk_dist * min_risk_reward)
+            raw_tp1 = target_price(direction, entry_price, sl_price, max(target_rr, min_risk_reward), spec)
             raw_tp2 = max(
                 strategy.proposed_tp2 or (entry_price + risk_dist * (min_risk_reward + 1.0)),
                 raw_tp1 + risk_dist * 0.8,
@@ -93,21 +97,15 @@ class SLTPCalculator:
                 valid_cands = [c for c in candidates if (c - entry_price) >= atr * 0.6]
                 raw_sl = min(valid_cands) if valid_cands else max(candidates)
 
+            if respect_invalidation and strategy.invalidation_price is not None:
+                raw_sl = max(raw_sl, strategy.invalidation_price)
+                raw_sl = math.ceil(raw_sl / spec.trade_tick_size - 1e-8) * spec.trade_tick_size
             sl_price = spec.normalize_price(raw_sl)
             risk_dist = sl_price - entry_price
             if risk_dist <= spec.min_stop_distance():
                 return SLTPPlan(False, sl_price, 0.0, 0.0, risk_dist, 0.0, 0.0, "SL violates broker stops_level (not arbitrarily widened)")
 
-            target_candidates = [
-                p
-                for p in (
-                    strategy.proposed_tp1,
-                    ref.liquidity.nearest_ssl_target,
-                    ref.structure.last_swing_low,
-                )
-                if p is not None and (entry_price - p) >= risk_dist * min_risk_reward
-            ]
-            raw_tp1 = max(target_candidates) if target_candidates else (entry_price - risk_dist * min_risk_reward)
+            raw_tp1 = target_price(direction, entry_price, sl_price, max(target_rr, min_risk_reward), spec)
             raw_tp2 = min(
                 strategy.proposed_tp2 or (entry_price - risk_dist * (min_risk_reward + 1.0)),
                 raw_tp1 - risk_dist * 0.8,

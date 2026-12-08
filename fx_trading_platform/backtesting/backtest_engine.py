@@ -3,29 +3,37 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 import pandas as pd
 
 from fx_trading_platform.config.instruments import InstrumentDefinition
-from fx_trading_platform.mt5.models import SymbolSpec
-from fx_trading_platform.strategies import ALL_STRATEGIES, BaseStrategy
+from fx_trading_platform.config.settings import AppSettings, apply_analysis_configuration, load_settings
+from fx_trading_platform.database.repository import TradingRepository
+from fx_trading_platform.fundamental_analysis.fundamental_engine import InstrumentFundamentalContext
+from fx_trading_platform.gold_analysis.gold_engine import GoldAnalysisEngine, GoldIntelligenceReport
+from fx_trading_platform.market_data.data_service import MarketSnapshot
+from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
+from fx_trading_platform.mt5.models import AccountInfoData, SymbolSpec, TickData
+from fx_trading_platform.risk_management.risk_manager import PortfolioRiskManager
+from fx_trading_platform.signals.signal_engine import SignalDecision, SignalEngine
+from fx_trading_platform.signals.sl_tp_calculator import target_price
+from fx_trading_platform.strategies import BaseStrategy
+from fx_trading_platform.trade_monitoring.management import ReversalState, decide_management, reversal_evidence
 from fx_trading_platform.technical_analysis.mtf_analyzer import MultiTimeframeAnalyzer
 
 
 @dataclass(frozen=True)
 class BacktestConfig:
     initial_balance: float = 10_000.0
-    risk_per_trade_pct: float = 0.5
-    min_risk_reward: float = 2.0
     commission_per_lot: float = 7.0
     slippage_points: float = 2.0
     swap_per_lot_per_day: float = -1.5
     warmup_bars: int = 120
-    min_confidence: float = 0.62
+    leverage: int = 100
 
 
 @dataclass(frozen=True)
@@ -46,6 +54,8 @@ class BacktestTrade:
     net_profit: float
     r_multiple: float
     exit_reason: str
+    agreeing_strategies: tuple[str, ...] = ()
+    exit_evidence: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -73,6 +83,7 @@ class BacktestResult:
     metrics: BacktestMetrics
     trades: list[BacktestTrade]
     equity_curve: list[float]
+    missing_timeframes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -81,183 +92,328 @@ class WalkForwardReport:
     train_metrics: BacktestMetrics
     validation_metrics: BacktestMetrics
     test_metrics: BacktestMetrics
+    missing_timeframes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class HistoricalContext:
+    """Point-in-time external inputs supplied by the historical data provider."""
+
+    fundamentals: InstrumentFundamentalContext
+    currency_strength_diff: float = 0.0
+    gold_report: GoldIntelligenceReport | None = None
+    blackout: tuple[bool, str | None] = (False, None)
+
+
+@dataclass
+class SimulatedPosition:
+    direction: str
+    strategy: str
+    contributors: tuple[str, ...]
+    opened: datetime
+    entry: float
+    initial_sl: float
+    stop: float
+    target: float
+    volume: float
+    initial_volume: float
+    risk_amount: float
+    management: ReversalState = field(default_factory=ReversalState)
+    partial_taken: bool = False
+    gross: float = 0.0
+    commission: float = 0.0
+    swap: float = 0.0
+
+
+class SimulationRiskHistory:
+    """In-memory account history used by the production portfolio risk manager."""
+
+    def __init__(self, trades: list[BacktestTrade]) -> None:
+        self.trades = trades
+
+    def get_trades(self, limit, mode):
+        return [{"profit": trade.net_profit, "status": "CLOSED"} for trade in self.trades[-limit:][::-1]]
+
+    def get_open_trades(self, mode):
+        return []
+
+    def insert_risk_event(self, *args):
+        pass
 
 
 class BacktestEngine:
-    """Strictly causal bar-by-bar simulator ensuring zero future-candle leakage."""
+    """Simulate MT5 bid bars, paying spread, modeled execution costs and swap."""
 
-    def __init__(self, strategies: list[BaseStrategy] | None = None) -> None:
-        self._strategies = strategies or [cls() for cls in ALL_STRATEGIES]
+    required_timeframes = ("D1", "H4", "H1", "M30", "M15", "M5")
+
+    def __init__(self, strategies: list[BaseStrategy] | None = None, *,
+                 settings: AppSettings | None = None, repository: TradingRepository | None = None) -> None:
+        self.settings = settings or load_settings()
+        self._repository = repository
+        if repository is None and self.settings.resolved_db_path.is_file():
+            self._repository = TradingRepository(self.settings.resolved_db_path)
+        self._strategies = strategies
         self._mtf = MultiTimeframeAnalyzer()
+        self._gold = GoldAnalysisEngine()
+
+    def _settings_snapshot(self) -> AppSettings:
+        settings = self.settings.model_copy(deep=True)
+        if self._repository is not None:
+            apply_analysis_configuration(settings, self._repository)
+        return settings
+
+    @property
+    def strategy_selection(self) -> list[tuple[str, int | None]]:
+        engine = SignalEngine(self._settings_snapshot().signals, self._strategies)
+        return [(strategy.name, getattr(strategy, "period", None)) for strategy in engine.strategies]
 
     def run(
         self,
-        df: pd.DataFrame,
+        df: pd.DataFrame | dict[str, pd.DataFrame],
         defn: InstrumentDefinition,
         spec: SymbolSpec,
         config: BacktestConfig | None = None,
         news_blackout_windows: list[tuple[datetime, datetime]] | None = None,
+        context_at: Callable[[datetime], HistoricalContext] | None = None,
+        *,
+        trade_from: datetime | None = None,
+        trade_until: datetime | None = None,
     ) -> BacktestResult:
-        """Simulate trading strictly bar-by-bar using only historical bars <= index i."""
         cfg = config or BacktestConfig()
-        if len(df) <= cfg.warmup_bars + 5:
-            empty_metrics = self._compute_metrics(defn.canonical, [], [cfg.initial_balance], cfg.initial_balance)
-            return BacktestResult(empty_metrics, [], [cfg.initial_balance])
+        if min(cfg.warmup_bars, cfg.initial_balance, cfg.leverage) <= 0 or min(
+            cfg.slippage_points, cfg.commission_per_lot
+        ) < 0:
+            raise ValueError("Backtest balance, leverage and warmup must be positive, and execution costs nonnegative")
+        settings = self._settings_snapshot()
+        signal_engine = SignalEngine(settings.signals, self._strategies)
+        frames = {"H1": df} if isinstance(df, pd.DataFrame) else df
+        missing = tuple(tf for tf in self.required_timeframes if tf not in frames or len(frames[tf]) < 25)
+        if missing:
+            balance = cfg.initial_balance
+            return BacktestResult(self._compute_metrics(defn.canonical, [], [balance], balance),
+                                  [], [balance], missing)
 
-        work = df.sort_values("timestamp").reset_index(drop=True)
+        frames = {
+            tf: frame.assign(timestamp=pd.to_datetime(frame.timestamp, utc=True))
+                     .sort_values("timestamp").drop_duplicates("timestamp").reset_index(drop=True)
+            for tf, frame in frames.items() if tf in settings.signals.timeframes
+        }
+        missing = tuple(tf for tf in self.required_timeframes if tf not in frames)
+        if missing:
+            balance = cfg.initial_balance
+            return BacktestResult(self._compute_metrics(defn.canonical, [], [balance], balance),
+                                  [], [balance], missing)
+        times = {tf: pd.DatetimeIndex(frame.timestamp) for tf, frame in frames.items()}
+        work = frames["M5"]
+        if trade_until is not None:
+            work = work[work.timestamp < trade_until]
+
         balance = cfg.initial_balance
-        equity_curve = [balance]
+        equity = [balance]
         trades: list[BacktestTrade] = []
+        filled_opportunities: set[str] = set()
+        risk = PortfolioRiskManager(settings.risk, settings.sessions, SimulationRiskHistory(trades),
+                                    settings.mt5.magic_number)
+        pos: SimulatedPosition | None = None
+        slip = cfg.slippage_points * spec.point
+        unavailable = HistoricalContext(
+            InstrumentFundamentalContext(defn.canonical, "UNAVAILABLE", 0.0, False, "No historical context supplied", 0.0)
+        )
+        analysis_cache = {}
+        previous_m5_cache = None
 
-        open_pos: dict[str, Any] | None = None
-        half_spread = (spec.spread * spec.point) / 2.0
-        slippage_px = cfg.slippage_points * spec.point
+        def realize(price, volume, at, reason="", evidence=None):
+            nonlocal pos, balance
+            direction = 1 if pos.direction == "BUY" else -1
+            gross = direction * (price - pos.entry) / spec.trade_tick_size * spec.trade_tick_value * volume
+            commission = -cfg.commission_per_lot * volume
+            days = max(0.0, (at - pos.opened).total_seconds() / 86400)
+            swap = cfg.swap_per_lot_per_day * volume * days
+            pos.gross += gross
+            pos.commission += commission
+            pos.swap += swap
+            balance += gross + commission + swap
+            pos.volume = round(pos.volume - volume, 8)
+            if pos.volume == 0:
+                net = pos.gross + pos.commission + pos.swap
+                trades.append(BacktestTrade(
+                    defn.canonical, pos.strategy, pos.direction, pos.opened.isoformat(), at.isoformat(),
+                    pos.entry, price, pos.initial_sl, pos.target, pos.initial_volume,
+                    round(pos.gross, 2), round(pos.commission, 2), round(pos.swap, 2),
+                    round(net, 2), round(net / pos.risk_amount, 2), reason, pos.contributors, evidence or {},
+                ))
+                pos = None
+
+        def broker_exit(at, bid_open, bid_high, bid_low, spread):
+            if pos is None:
+                return
+            buy = pos.direction == "BUY"
+            quote, high, low = (bid_open, bid_high, bid_low) if buy else (
+                bid_open + spread, bid_high + spread, bid_low + spread
+            )
+            # Stop first if the OHLC bar touched both. Gaps through stops get the worse open.
+            if (low <= pos.stop if buy else high >= pos.stop):
+                price = min(quote, pos.stop) - slip if buy else max(quote, pos.stop) + slip
+                realize(spec.normalize_price(price), pos.volume, at, "SL")
+            elif (high >= pos.target if buy else low <= pos.target):
+                realize(pos.target, pos.volume, at, "TP")
 
         for i in range(cfg.warmup_bars, len(work)):
             bar = work.iloc[i]
-            bar_high = float(bar["high"])
-            bar_low = float(bar["low"])
-            bar_open = float(bar["open"])
-            bar_close = float(bar["close"])
-            bar_ts = pd.to_datetime(bar["timestamp"], utc=True).to_pydatetime()
+            now = bar.timestamp.to_pydatetime()
+            if trade_from is not None and now < trade_from:
+                continue
+            # Current bar spread is unavailable at its open. Use the latest completed M5 spread.
+            prior_spread = work.iloc[i - 1].get("spread", spec.spread)
+            spread = (float(prior_spread) if pd.notna(prior_spread) and prior_spread > 0 else spec.spread) * spec.point
+            bid = float(bar.open)
+            ask = bid + spread
+            had_position = pos is not None
+            broker_exit(now, bid, bid, bid, spread)
 
-            # 1. Check exits on currently open simulated trade using bar OHLC
-            if open_pos is not None:
-                exit_px = None
-                exit_reason = ""
-                if open_pos["direction"] == "BUY":
-                    if bar_low <= open_pos["sl"]:
-                        exit_px = open_pos["sl"] - slippage_px
-                        exit_reason = "SL"
-                    elif bar_high >= open_pos["tp"]:
-                        exit_px = open_pos["tp"]
-                        exit_reason = "TP"
-                else:
-                    if bar_high >= open_pos["sl"]:
-                        exit_px = open_pos["sl"] + slippage_px
-                        exit_reason = "SL"
-                    elif bar_low <= open_pos["tp"]:
-                        exit_px = open_pos["tp"]
-                        exit_reason = "TP"
+            histories = {}
+            for tf, frame in frames.items():
+                end = times[tf].searchsorted(bar.timestamp - pd.Timedelta(seconds=TIMEFRAME_SECONDS[tf]), side="right")
+                limit = 260 if tf in ("D1", "H4", "H1") else 180
+                if end >= 25:
+                    histories[tf] = frame.iloc[max(0, end - limit):end]
+            metric = spread if defn.is_metal else spread / (0.01 if spec.digits in (2, 3) else 0.0001)
+            sig = None
+            external = context_at(now) if context_at else unavailable
+            if set(self.required_timeframes) <= histories.keys() and spread > 0:
+                for tf, frame in histories.items():
+                    last = frame.index[-1]
+                    cached = analysis_cache.get(tf)
+                    if cached is None or cached[0] != last:
+                        analysis_cache[tf] = (last, self._mtf.analyze_timeframe(tf, frame))
+                mtf = self._mtf.combine(
+                    defn.canonical, {tf: analysis_cache[tf][1] for tf in histories}, histories
+                )
+                snap = MarketSnapshot(defn.canonical, spec.broker_symbol, spec,
+                                      TickData(spec.broker_symbol, bid, ask, bid, now),
+                                      spread, metric, False, spec.trade_mode != 0, 0.0)
+                gold = external.gold_report
+                if defn.is_gold and gold is None:
+                    gold = self._gold.analyze(mtf, metric, now_utc=now)
+                blackout = external.blackout
+                if any(a <= now <= b for a, b in news_blackout_windows or ()):
+                    blackout = (True, "Historical calendar blackout")
+                sig = signal_engine.evaluate(
+                    defn, snap, mtf, external.fundamentals, external.currency_strength_diff, gold, blackout,
+                    min_risk_reward=settings.risk.min_risk_reward,
+                    target_rr=settings.trade_management.target_rr, now_utc=now,
+                )
 
-                if exit_px is not None:
-                    days_held = max(0.0, (bar_ts - open_pos["entry_dt"]).total_seconds() / 86400.0)
-                    diff = (exit_px - open_pos["entry"]) if open_pos["direction"] == "BUY" else (open_pos["entry"] - exit_px)
-                    gross = (diff / spec.trade_tick_size) * spec.trade_tick_value * open_pos["volume"]
-                    comm = -cfg.commission_per_lot * open_pos["volume"]
-                    swap = cfg.swap_per_lot_per_day * open_pos["volume"] * days_held
-                    net = gross + comm + swap
-                    balance += net
-                    r_mult = net / open_pos["risk_amt"] if open_pos["risk_amt"] > 0 else 0.0
-
-                    trades.append(
-                        BacktestTrade(
-                            symbol=defn.canonical,
-                            strategy_name=open_pos["strategy"],
-                            direction=open_pos["direction"],
-                            entry_time=open_pos["entry_dt"].strftime("%Y-%m-%dT%H:%M:%SZ"),
-                            exit_time=bar_ts.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                            entry_price=round(open_pos["entry"], spec.digits),
-                            exit_price=round(exit_px, spec.digits),
-                            sl_price=round(open_pos["sl"], spec.digits),
-                            tp_price=round(open_pos["tp"], spec.digits),
-                            volume=open_pos["volume"],
-                            gross_profit=round(gross, 2),
-                            commission=round(comm, 2),
-                            swap=round(swap, 2),
-                            net_profit=round(net, 2),
-                            r_multiple=round(r_mult, 2),
-                            exit_reason=exit_reason,
+            if pos is not None:
+                history = histories.get("M5")
+                key, evidence, contiguous = "", None, True
+                if settings.trade_management.reversal_enabled and history is not None:
+                    last = history.timestamp.iloc[-1]
+                    if last >= pos.opened and last + pd.Timedelta(minutes=10) > now:
+                        key = last.isoformat()
+                        previous_key = pos.management.last_bar
+                        contiguous = not previous_key or last - pd.Timestamp(previous_key) == pd.Timedelta(minutes=5)
+                        current_m5 = analysis_cache.get("M5")
+                        if current_m5 is None or current_m5[0] != history.index[-1]:
+                            current_m5 = (history.index[-1], self._mtf.analyze_timeframe("M5", history))
+                        if previous_m5_cache is None or previous_m5_cache[0] != history.index[-1]:
+                            previous_m5_cache = (
+                                history.index[-1], self._mtf.analyze_timeframe("M5", history.iloc[:-1])
+                            )
+                        evidence = reversal_evidence(
+                            pos.direction, current_m5[1], previous_m5_cache[1],
+                            sig is not None and sig.decision.value in ("BUY", "SELL") and sig.direction != pos.direction,
+                            external.fundamentals.has_data and external.fundamentals.news_quality_score >= 0.6
+                            and abs(external.fundamentals.bias_score) >= 0.35
+                            and external.fundamentals.outlook == ("BEARISH" if pos.direction == "BUY" else "BULLISH"),
                         )
+                if not key:
+                    pos.management.consecutive = 0
+                buy = pos.direction == "BUY"
+                quote = bid if buy else ask
+                decision = decide_management(
+                    settings.trade_management, settings.risk, pos.management, direction=pos.direction,
+                    entry=pos.entry, initial_sl=pos.initial_sl, current_sl=pos.stop, target=pos.target,
+                    quote=quote, spec=spec, spread_ok=0 < metric <= defn.max_spread_pips_or_points,
+                    volume=pos.volume, partial_taken=pos.partial_taken, bar_key=key,
+                    evidence=evidence, contiguous=contiguous,
+                )
+                if decision.action == "BREAKEVEN":
+                    pos.stop = decision.stop
+                if decision.action in ("REVERSAL", "PARTIAL_TP"):
+                    volume = pos.volume if decision.action == "REVERSAL" else decision.close_volume
+                    realize(spec.normalize_price(quote - slip if buy else quote + slip), volume, now, decision.action,
+                            {"weights": decision.evidence.weights, "confidence": decision.evidence.confidence,
+                             "achieved_r": decision.current_r, "confirmations": decision.confirmations, "bar": key})
+
+            if (
+                not had_position and sig and sig.decision in (SignalDecision.BUY, SignalDecision.SELL)
+                and sig.opportunity_key not in filled_opportunities
+            ):
+                buy = sig.direction == "BUY"
+                entry = spec.normalize_price(ask + slip if buy else bid - slip)
+                stop = sig.sl_price
+                stop_distance = (bid - stop) if buy else (stop - ask)
+                if stop > 0 and stop_distance > spec.min_stop_distance() and balance > 0:
+                    ratio = max(settings.trade_management.target_rr, settings.risk.min_risk_reward,
+                                gold.min_rr_required if gold else 0.0)
+                    target = target_price(sig.direction, entry, stop, ratio, spec)
+                    filled_signal = replace(sig, entry_price=entry, tp1_price=target,
+                                            risk_reward=abs(target - entry) / abs(entry - stop))
+                    account = AccountInfoData(
+                        0, "BACKTEST", "USD", balance, balance, 0.0, balance, 0.0, 0.0, cfg.leverage, 0, True
                     )
-                    open_pos = None
-                    equity_curve.append(round(balance, 2))
-                    continue
+                    approved = risk.validate_trade(filled_signal, defn, spec, account, [], now_utc=now)
+                    margin_per_lot = spec.margin_initial or (entry / spec.trade_tick_size) * spec.trade_tick_value / cfg.leverage
+                    if approved.approved and approved.volume * margin_per_lot <= account.margin_free:
+                        filled_opportunities.add(sig.opportunity_key)
+                        pos = SimulatedPosition(
+                            sig.direction, sig.strategy_name, tuple(sig.agreeing_strategies), now, entry,
+                            stop, stop, target, approved.volume, approved.volume, approved.risk_amount,
+                        )
 
-            equity_curve.append(round(balance, 2))
-            if open_pos is not None:
-                continue
+            broker_exit(now, bid, float(bar.high), float(bar.low), spread)
+            if pos and i == len(work) - 1:
+                quote = float(bar.close) - slip if pos.direction == "BUY" else float(bar.close) + spread + slip
+                realize(spec.normalize_price(quote), pos.volume, now + pd.Timedelta(minutes=5), "END_OF_DATA")
+            floating = 0.0
+            if pos:
+                diff = float(bar.close) - pos.entry if pos.direction == "BUY" else pos.entry - (float(bar.close) + spread)
+                floating = diff / spec.trade_tick_size * spec.trade_tick_value * pos.volume
+            equity.append(round(balance + floating, 2))
+            risk.update_equity_baselines(AccountInfoData(
+                0, "BACKTEST", "USD", balance, equity[-1], 0.0, equity[-1], 0.0, floating, cfg.leverage, 0, True
+            ), now)
 
-            # News blackout filter if historical windows supplied
-            if news_blackout_windows and any(s <= bar_ts <= e for s, e in news_blackout_windows):
-                continue
-
-            # 2. Strictly causal slice up to bar i-1 (closed candles before current bar open)
-            hist_slice = work.iloc[max(0, i - 220) : i]
-            if len(hist_slice) < 60:
-                continue
-            tf_analysis = self._mtf.analyze_timeframe("H1", hist_slice)
-            # Construct causal MTF wrapper from historical slice only (no future candles!)
-            mtf_causal = self._mtf.analyze_all(defn.canonical, {"H1": hist_slice})
-            eval_results = [s.evaluate(mtf_causal, bar_open) for s in self._strategies]
-            candidates = [r for r in eval_results if r.direction in ("BUY", "SELL") and r.confidence >= cfg.min_confidence]
-            if not candidates:
-                continue
-
-            lead = max(candidates, key=lambda r: r.confidence)
-            if lead.proposed_sl is None or lead.proposed_tp1 is None:
-                continue
-
-            entry_px = bar_open + (half_spread + slippage_px if lead.direction == "BUY" else -(half_spread + slippage_px))
-            entry_px = spec.normalize_price(entry_px)
-            sl_px = spec.normalize_price(lead.proposed_sl)
-            risk_dist = (entry_px - sl_px) if lead.direction == "BUY" else (sl_px - entry_px)
-            if risk_dist <= spec.trade_tick_size * 5:
-                continue
-
-            tp_px = spec.normalize_price(
-                entry_px + risk_dist * cfg.min_risk_reward
-                if lead.direction == "BUY"
-                else entry_px - risk_dist * cfg.min_risk_reward
-            )
-
-            # Position sizing from current simulated balance & broker tick specs
-            risk_amt = balance * (cfg.risk_per_trade_pct / 100.0)
-            loss_per_lot = (risk_dist / spec.trade_tick_size) * spec.trade_tick_value
-            if loss_per_lot <= 0:
-                continue
-            raw_vol = risk_amt / loss_per_lot
-            vol = math.floor(raw_vol / spec.volume_step + 1e-9) * spec.volume_step
-            vol = round(min(max(0.0, vol), spec.volume_max), 2)
-            if vol < spec.volume_min:
-                continue
-
-            open_pos = {
-                "strategy": lead.strategy_name,
-                "direction": lead.direction,
-                "entry": entry_px,
-                "sl": sl_px,
-                "tp": tp_px,
-                "volume": vol,
-                "risk_amt": round(vol * loss_per_lot, 2),
-                "entry_dt": bar_ts,
-            }
-
-        metrics = self._compute_metrics(defn.canonical, trades, equity_curve, cfg.initial_balance)
-        return BacktestResult(metrics=metrics, trades=trades, equity_curve=equity_curve)
+        return BacktestResult(self._compute_metrics(defn.canonical, trades, equity, cfg.initial_balance), trades, equity)
 
     def walk_forward(
         self,
-        df: pd.DataFrame,
+        df: pd.DataFrame | dict[str, pd.DataFrame],
         defn: InstrumentDefinition,
         spec: SymbolSpec,
         config: BacktestConfig | None = None,
+        news_blackout_windows: list[tuple[datetime, datetime]] | None = None,
+        context_at: Callable[[datetime], HistoricalContext] | None = None,
     ) -> WalkForwardReport:
-        """Chronological 60% train / 20% validation / 20% out-of-sample test split."""
-        work = df.sort_values("timestamp").reset_index(drop=True)
-        n = len(work)
-        i_train = int(n * 0.6)
-        i_val = int(n * 0.8)
-
-        train_res = self.run(work.iloc[:i_train], defn, spec, config)
-        val_res = self.run(work.iloc[i_train:i_val], defn, spec, config)
-        test_res = self.run(work.iloc[i_val:], defn, spec, config)
-        return WalkForwardReport(
-            symbol=defn.canonical,
-            train_metrics=train_res.metrics,
-            validation_metrics=val_res.metrics,
-            test_metrics=test_res.metrics,
-        )
+        """Chronological 60/20/20 splits, with earlier bars available for indicator warmup."""
+        execution = df if isinstance(df, pd.DataFrame) else df.get("M5", pd.DataFrame())
+        if len(execution) < 5 or isinstance(df, pd.DataFrame):
+            result = self.run(df, defn, spec, config, news_blackout_windows, context_at)
+            return WalkForwardReport(defn.canonical, result.metrics, result.metrics, result.metrics,
+                                     result.missing_timeframes)
+        timestamps = pd.to_datetime(execution.timestamp, utc=True).sort_values().reset_index(drop=True)
+        train_end = timestamps.iloc[int(len(timestamps) * 0.6)]
+        validation_end = timestamps.iloc[int(len(timestamps) * 0.8)]
+        # Keep one configuration across all three segments even if settings are saved during replay.
+        engine = BacktestEngine(strategies=self._strategies, settings=self._settings_snapshot())
+        engine._repository = None
+        args = (df, defn, spec, config, news_blackout_windows, context_at)
+        train = engine.run(*args, trade_until=train_end)
+        validation = engine.run(*args, trade_from=train_end, trade_until=validation_end)
+        test = engine.run(*args, trade_from=validation_end)
+        return WalkForwardReport(defn.canonical, train.metrics, validation.metrics, test.metrics,
+                                 train.missing_timeframes)
 
     @staticmethod
     def _compute_metrics(
@@ -311,6 +467,9 @@ class BacktestEngine:
         for t in trades:
             bucket = by_strat.setdefault(t.strategy_name, {"trades": 0, "wins": 0, "net_profit": 0.0})
             bucket["trades"] += 1
+            for contributor in t.agreeing_strategies:
+                attributed = by_strat.setdefault(contributor, {"trades": 0, "wins": 0, "net_profit": 0.0})
+                attributed["contributed_setups"] = attributed.get("contributed_setups", 0) + 1
             if t.net_profit > 0:
                 bucket["wins"] += 1
             bucket["net_profit"] = round(bucket["net_profit"] + t.net_profit, 2)

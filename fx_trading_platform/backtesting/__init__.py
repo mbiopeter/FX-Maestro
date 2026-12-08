@@ -6,6 +6,7 @@ from fx_trading_platform.backtesting.backtest_engine import (
     BacktestMetrics,
     BacktestResult,
     BacktestTrade,
+    HistoricalContext,
     WalkForwardReport,
 )
 
@@ -15,5 +16,6 @@ __all__ = [
     "BacktestMetrics",
     "BacktestResult",
     "BacktestTrade",
+    "HistoricalContext",
     "WalkForwardReport",
 ]

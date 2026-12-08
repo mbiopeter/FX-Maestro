@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 
 import pandas as pd
@@ -53,6 +53,7 @@ class MTFAnalysisResult:
     htf_alignment_score: float  # 0.0 to 1.0
     overall_condition: MarketCondition
     countertrend_warning: bool
+    closed_candles: dict[str, pd.DataFrame] = field(default_factory=dict, repr=False, compare=False)
 
 
 class MultiTimeframeAnalyzer:
@@ -92,6 +93,12 @@ class MultiTimeframeAnalyzer:
             if df is not None and len(df) >= 20:
                 results[tf] = self.analyze_timeframe(tf, df)
 
+        return self.combine(symbol, results, data_by_tf)
+
+    def combine(
+        self, symbol: str, results: dict[str, TimeframeAnalysis], data_by_tf: dict[str, pd.DataFrame],
+    ) -> MTFAnalysisResult:
+        """Combine per-timeframe analyses, including analyses reused across replay bars."""
         if not results:
             raise ValueError(f"No valid timeframe data provided for {symbol}")
 
@@ -130,6 +137,7 @@ class MultiTimeframeAnalyzer:
             htf_alignment_score=round(htf_alignment_score, 3),
             overall_condition=overall_condition,
             countertrend_warning=countertrend_warning,
+            closed_candles=data_by_tf,
         )
 
     @staticmethod

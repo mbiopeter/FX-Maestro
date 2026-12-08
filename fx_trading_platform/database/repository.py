@@ -396,7 +396,7 @@ class TradingRepository:
                     trade.get("mode", "DEMO"),
                     trade["strategy_name"],
                     trade.get("opened_at", _utc_now_iso()),
-                    _to_json(trade.get("metadata", {})),
+                    _to_json({"initial_sl": trade["sl_price"], **trade.get("metadata", {})}),
                 ),
             )
 
@@ -451,13 +451,38 @@ class TradingRepository:
             conn.execute(
                 """
                 UPDATE trades
-                SET current_price = ?,
+                SET metadata_json = CASE
+                        WHEN json_extract(metadata_json, '$.initial_sl') IS NOT NULL THEN metadata_json
+                        WHEN (direction = 'BUY' AND sl_price > 0 AND sl_price < entry_price)
+                          OR (direction = 'SELL' AND sl_price > entry_price)
+                        THEN json_set(COALESCE(metadata_json, '{}'), '$.initial_sl', sl_price)
+                        ELSE metadata_json END,
+                    current_price = ?,
                     profit = ?,
                     sl_price = COALESCE(?, sl_price),
                     volume = COALESCE(?, volume)
                 WHERE trade_id = ?
                 """,
                 (current_price, profit, sl_price, volume, trade_id),
+            )
+
+    def has_filled_opportunity(self, key: str, mode: str, magic: int, symbol: str) -> bool:
+        with self.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT 1 FROM trades WHERE mode = ? AND magic_number = ? AND symbol = ?
+                    AND json_extract(metadata_json, '$.opportunity_key') = ?
+                LIMIT 1
+                """,
+                (mode, magic, symbol, key),
+            ).fetchone()
+        return row is not None
+
+    def mark_partial_taken(self, trade_id: str) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                "UPDATE trades SET metadata_json = json_set(metadata_json, '$.partial_taken', 1) WHERE trade_id = ?",
+                (trade_id,),
             )
 
     def get_open_trades(self, mode: str | None = None) -> list[dict[str, Any]]:

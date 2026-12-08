@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import logging
 import uuid
-from dataclasses import dataclass
-from datetime import datetime, timezone
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 from fx_trading_platform.config.instruments import InstrumentDefinition
@@ -15,6 +15,7 @@ from fx_trading_platform.market_data.data_service import MarketDataService
 from fx_trading_platform.mt5.client import MT5Client
 from fx_trading_platform.mt5.symbol_mapper import MappedSymbol
 from fx_trading_platform.risk_management.risk_manager import PortfolioRiskManager, RiskValidationResult
+from fx_trading_platform.signals.sl_tp_calculator import target_price
 from fx_trading_platform.signals.signal_engine import SignalDecision, UnifiedSignal
 
 logger = logging.getLogger("fx_trading_platform.execution")
@@ -108,8 +109,28 @@ class OrderExecutor:
                 f"Live spread {snapshot.spread_pips_or_points:.3f} exceeds max {defn.max_spread_pips_or_points:.3f}",
             )
 
+        spec = snapshot.spec
+        live_entry = spec.normalize_price(snapshot.tick.ask if signal.direction == "BUY" else snapshot.tick.bid)
+        if signal.sl_price is None:
+            return ExecutionOutcome(False, None, None, 0.0, None, -1, "Missing stop-loss")
+        sl_price = spec.normalize_price(signal.sl_price)
+        side = 1 if signal.direction == "BUY" else -1
+        quote = snapshot.tick.bid if side == 1 else snapshot.tick.ask
+        if sl_price <= 0 or side * (quote - sl_price) <= spec.min_stop_distance():
+            return ExecutionOutcome(False, None, None, 0.0, None, -1, "Stop violates broker distance")
+        ratio = max(self.settings.trade_management.target_rr, self.settings.risk.min_risk_reward,
+                    float((signal.evidence.get("gold_report") or {}).get("min_rr_required", 0)))
+        tp_price = target_price(signal.direction, live_entry, sl_price, ratio, spec)
+        signal = replace(signal, entry_price=live_entry, sl_price=sl_price, tp1_price=tp_price,
+                         risk_reward=round(abs(tp_price - live_entry) / abs(live_entry - sl_price), 6))
+
         # 5-8. Position sizing, SL/TP validation, margin & portfolio exposure
         open_positions = self._mt5.get_positions()
+        if account.margin_mode in (0, 1) and any(
+            p.symbol == mapped.broker_symbol and p.magic != self.settings.mt5.magic_number
+            for p in open_positions
+        ):
+            return ExecutionOutcome(False, None, None, 0.0, None, -1, "Unrelated position on a netting account")
         risk_res: RiskValidationResult = self._risk.validate_trade(
             signal=signal,
             defn=defn,
@@ -122,16 +143,14 @@ class OrderExecutor:
             return ExecutionOutcome(False, None, None, 0.0, None, -1, "; ".join(risk_res.reasons))
 
         # 9. Duplicate prevention
-        dedup_key = f"{signal.canonical_symbol}:{signal.direction}:{signal.timeframe}:{signal.created_at[:13]}"
-        if signal.signal_id in self._recent_signal_keys or dedup_key in self._recent_signal_keys:
+        dedup_key = signal.opportunity_key
+        if (
+            signal.signal_id in self._recent_signal_keys or dedup_key in self._recent_signal_keys
+            or self._repo.has_filled_opportunity(
+                dedup_key, signal.mode, self.settings.mt5.magic_number, defn.canonical
+            )
+        ):
             return ExecutionOutcome(False, None, None, 0.0, None, -1, "Duplicate execution prevented")
-
-        # Refresh entry price from live tick immediately before execution
-        live_entry = snapshot.spec.normalize_price(
-            snapshot.tick.ask if signal.direction == "BUY" else snapshot.tick.bid
-        )
-        sl_price = snapshot.spec.normalize_price(float(signal.sl_price))
-        tp_price = snapshot.spec.normalize_price(float(signal.tp1_price))
 
         # Pre-execution screenshot (linked to signal_id; trade row created upon verified execution)
         trade_id = f"trd-{defn.canonical}-{uuid.uuid4().hex[:10]}"
@@ -186,10 +205,17 @@ class OrderExecutor:
         # 12. Verify actual broker execution
         verified_pos = None
         if exec_ok:
-            for p in self._mt5.get_positions(symbol=mapped.broker_symbol, magic=self.settings.mt5.magic_number):
-                if p.ticket == result.order or abs(p.price_open - (result.price or live_entry)) < snapshot.spec.point * 50:
-                    verified_pos = p
-                    break
+            positions = self._mt5.get_positions(symbol=mapped.broker_symbol, magic=self.settings.mt5.magic_number)
+            tickets = {result.order}
+            if result.deal and not any(p.ticket == result.order for p in positions):
+                now = now_utc or datetime.now(timezone.utc)
+                deals = self._mt5.get_history_deals(now - timedelta(minutes=5), now + timedelta(minutes=1))
+                tickets.update(
+                    d.position_id for d in deals
+                    if d.ticket == result.deal and d.symbol == mapped.broker_symbol
+                    and d.magic == self.settings.mt5.magic_number and d.entry == 0
+                )
+            verified_pos = next((p for p in positions if p.ticket in tickets and p.direction == signal.direction), None)
 
         slippage_pts = abs((result.price or live_entry) - live_entry) / snapshot.spec.point if result.price else 0.0
 
@@ -230,6 +256,36 @@ class OrderExecutor:
         actual_price = verified_pos.price_open if verified_pos else (result.price or live_entry)
         actual_volume = verified_pos.volume if verified_pos else (result.volume or risk_res.volume)
 
+        if verified_pos and verified_pos.sl > 0:
+            sl_price = verified_pos.sl
+            exact_tp = target_price(signal.direction, actual_price, sl_price, ratio, spec)
+            tp_price = verified_pos.tp
+            tick = self._mt5.get_tick(mapped.broker_symbol)
+            min_distance = max(spec.min_stop_distance(), spec.trade_freeze_level * spec.point)
+            close_quote = (tick.bid if side == 1 else tick.ask) if tick else 0.0
+            if exact_tp != tp_price:
+                tick_time = now_utc or datetime.now(timezone.utc)
+                pip = 0.01 if spec.digits in (2, 3) else 0.0001
+                spread_ok = bool(tick and 0 < tick.spread_price <= defn.max_spread_pips_or_points * (
+                    1.0 if defn.is_metal else pip
+                ) and abs((tick_time - tick.time).total_seconds()) <= self.settings.mt5.max_tick_age_seconds)
+                if spread_ok and side * (exact_tp - close_quote) > min_distance and (
+                    side * (close_quote - sl_price) > min_distance
+                ) and (not tp_price or side * (tp_price - close_quote) > min_distance):
+                    adjusted = self._mt5.order_send({
+                        "action": 6, "position": actual_ticket, "symbol": mapped.broker_symbol,
+                        "sl": sl_price, "tp": exact_tp, "magic": self.settings.mt5.magic_number,
+                    })
+                    if adjusted.retcode == TRADE_RETCODE_DONE:
+                        tp_price = exact_tp
+                if tp_price != exact_tp:
+                    self._repo.insert_risk_event(
+                        "FILL_TARGET_ADJUSTMENT_FAILED", "WARNING", "Broker fill target adjustment unavailable",
+                        "RETAIN_BROKER_PROTECTION", defn.canonical,
+                        {"ticket": actual_ticket, "desired_tp": exact_tp, "retained_tp": tp_price},
+                    )
+
+        actual_risk = abs(actual_price - sl_price) / spec.trade_tick_size * spec.trade_tick_value * actual_volume
         self._repo.insert_trade(
             {
                 "trade_id": trade_id,
@@ -244,12 +300,15 @@ class OrderExecutor:
                 "sl_price": sl_price,
                 "tp_price": tp_price,
                 "tp2_price": signal.tp2_price,
-                "open_risk_amount": risk_res.risk_amount,
-                "open_risk_pct": risk_res.risk_pct,
+                "open_risk_amount": actual_risk,
+                "open_risk_pct": actual_risk / account.equity * 100,
                 "status": "OPEN",
                 "mode": signal.mode,
                 "strategy_name": signal.strategy_name,
-                "metadata": {"score": signal.score, "risk_reward": signal.risk_reward},
+                "metadata": {
+                    "score": signal.score, "target_rr": ratio, "agreeing_strategies": signal.agreeing_strategies,
+                    "opportunity_key": signal.opportunity_key,
+                },
             }
         )
 

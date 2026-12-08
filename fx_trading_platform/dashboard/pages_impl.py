@@ -16,8 +16,9 @@ import pandas as pd
 import plotly.graph_objects as go
 
 from fx_trading_platform.application.orchestrator import TradingOrchestrator
-from fx_trading_platform.backtesting import BacktestConfig, BacktestEngine
 from fx_trading_platform.config.instruments import get_instrument_definition
+from fx_trading_platform.strategies import ALL_STRATEGIES, DEFAULT_SELECTION, LEGACY_DETAILS
+from fx_trading_platform.strategies.additional import CandleStrategy
 from fx_trading_platform.dashboard.charts import BUY, PRICE_HISTORY, SELL, historical_candles, live_candles, render_price_chart
 from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
 from fx_trading_platform.reporting import PerformanceAnalytics
@@ -751,11 +752,14 @@ def _page_performance(st: Any, orch: TradingOrchestrator) -> None:
     if run_backtest:
         mapped = orch.symbol_mapper.get(bt_sym)
         if mapped:
-            df_hist = orch.market_data.sync_ohlcv(mapped, "H1", bars=500, closed_only=True)
-            res = BacktestEngine().run(df_hist, mapped.definition, mapped.spec, BacktestConfig())
+            with st.spinner("Replaying closed historical candles"):
+                res = orch.backtest(bt_sym)
             with st.container(border=True, gap="xsmall"):
                 st.subheader("Backtest Results")
-                st.caption("Historical simulation only")
+                if res.missing_timeframes:
+                    st.warning("Missing closed history for " + ", ".join(res.missing_timeframes))
+                    return
+                st.caption("MT5 bid-bar replay with trading costs and archived calendar windows. Point-in-time fundamental and currency-strength inputs were unavailable for this run.")
                 metrics_data = vars(res.metrics).copy()
                 breakdown = metrics_data.pop("by_strategy")
                 st.markdown(_detail_fields(metrics_data), unsafe_allow_html=True)
@@ -776,30 +780,15 @@ def _page_configuration(st: Any, orch: TradingOrchestrator) -> None:
         f"Mode {settings.trading_mode.value} | LIVE confirmation "
         f"{'present' if settings.is_live_explicitly_confirmed() else 'absent'}"
     )
-    risk_tab, strategy_tab, news_tab, runtime_tab = st.tabs(
-        ["Portfolio Risk", "Strategies", "News & Sessions", "Runtime"]
+    risk_tab, strategy_tab, management_tab, news_tab, runtime_tab = st.tabs(
+        ["Portfolio Risk", "Strategies", "Trade Management", "News & Sessions", "Runtime"]
     )
     with risk_tab:
         _risk_settings(st, orch)
-    with strategy_tab, st.form("strategy_configuration"):
-        score = st.number_input(
-            "Minimum Signal Score", min_value=0.0, max_value=100.0,
-            value=min(100.0, max(0.0, float(settings.signals.min_signal_score))), step=1.0,
-        )
-        countertrend_score = st.number_input(
-            "Minimum Countertrend Score", 50.0, 100.0, float(settings.signals.countertrend_min_score), 1.0,
-        )
-        allow_countertrend = st.checkbox("Allow Countertrend Setups", value=settings.signals.allow_countertrend)
-        strategies = {
-            name: st.checkbox(f"Enable {name.replace('_', ' ').title()}", value=enabled, key=f"strat_{name}")
-            for name, enabled in settings.signals.enabled_strategies.items()
-        }
-        if st.form_submit_button("Apply Strategy Settings"):
-            settings.signals.enabled_strategies.update(strategies)
-            settings.signals.min_signal_score = score
-            settings.signals.countertrend_min_score = countertrend_score
-            settings.signals.allow_countertrend = allow_countertrend
-            st.toast("Strategy settings applied for this session.", icon=":material/check_circle:")
+    with strategy_tab:
+        _strategy_settings(st, orch)
+    with management_tab:
+        _trade_management_settings(st, orch)
     with news_tab, st.form("intelligence_configuration"):
         news = settings.news
         before = st.number_input(
@@ -829,6 +818,84 @@ def _page_configuration(st: Any, orch: TradingOrchestrator) -> None:
             ))
         )
         st.caption(f"Database: {settings.resolved_db_path}")
+
+
+def _strategy_settings(st: Any, orch: TradingOrchestrator) -> None:
+    signals = orch.settings.signals
+    st.caption("Saved selections and settings apply to live analysis and backtesting.")
+    prefix = "strategy_enabled_"
+
+    def select(values):
+        for name, enabled in values.items():
+            st.session_state[prefix + name] = enabled
+
+    controls = st.columns(3, gap="small")
+    controls[0].button("Select all", on_click=select, args=({name: True for name in DEFAULT_SELECTION},))
+    controls[1].button("Deselect all", on_click=select, args=({name: False for name in DEFAULT_SELECTION},))
+    controls[2].button("Restore defaults", on_click=select, args=(DEFAULT_SELECTION,))
+
+    selected = {}
+    periods = dict(signals.strategy_periods)
+    columns = st.columns(3, gap="small")
+    for i, cls in enumerate(ALL_STRATEGIES):
+        configurable = issubclass(cls, CandleStrategy)
+        if configurable:
+            title, abbreviation, category, conditions, body = (
+                cls.title, cls.abbreviation, cls.category,
+                ", ".join(regime.replace("_", " ").lower() for regime in cls.regimes), cls.description,
+            )
+        else:
+            title, abbreviation, category, conditions, body = LEGACY_DETAILS[cls.name]
+        with columns[i % 3].container(border=True, gap="xsmall"):
+            st.markdown(f"**{title}** · {abbreviation}")
+            st.caption(f"{category} · {conditions}")
+            st.caption(body)
+            saved = signals.enabled_strategies.get(cls.name, False)
+            key = prefix + cls.name
+            st.session_state.setdefault(key, saved)
+            selected[cls.name] = st.checkbox("Enable strategy", key=key)
+            st.caption("Enabled" if selected[cls.name] else "Disabled")
+            if configurable:
+                periods[cls.name] = st.number_input(
+                    "Lookback (closed candles)", min_value=3 if cls.name == "emacross" else 2,
+                    max_value=19 if cls.name == "sessionbreak" else 120,
+                    value=periods.get(cls.name, cls.default_period), key=f"strategy_period_{cls.name}",
+                )
+
+    with st.expander("Signal thresholds"):
+        standard = st.number_input("Minimum signal score", 0.0, 100.0, float(signals.min_signal_score), 1.0)
+        counter = st.number_input("Minimum countertrend score", 50.0, 100.0, float(signals.countertrend_min_score), 1.0)
+        allow = st.checkbox("Allow confirmed countertrend setups", signals.allow_countertrend)
+    if st.button("Save strategy settings", type="primary"):
+        updated = type(signals).model_validate({
+            **signals.model_dump(), "enabled_strategies": selected, "strategy_periods": periods,
+            "min_signal_score": standard, "countertrend_min_score": counter, "allow_countertrend": allow,
+        })
+        orch.repository.set_config("signal_settings", updated.model_dump(), updated_by="dashboard")
+        orch.reload_analysis_settings()
+        st.toast("Strategy settings saved.")
+
+
+def _trade_management_settings(st: Any, orch: TradingOrchestrator) -> None:
+    model = orch.settings.trade_management
+    st.caption("Reversal exits require persistent evidence on closed M5 candles. The target respects portfolio and instrument minimums.")
+    with st.form("trade_management_settings"):
+        left, right = st.columns(2)
+        enabled = left.checkbox("Enable intelligent reversal exits", model.reversal_enabled)
+        activation = left.number_input("Activation profit (R)", 0.1, 10.0, float(model.activation_r), 0.1)
+        threshold = left.number_input("Minimum reversal confidence", 50, 100, model.reversal_confidence)
+        minimum = right.number_input("Minimum evidence types", 2, 7, model.minimum_evidence)
+        bars = right.number_input("Consecutive confirming M5 candles", 2, 5, model.confirmation_bars)
+        breakeven = right.checkbox("Enable break-even protection", model.breakeven_enabled)
+        target = right.number_input("Take-profit target (R)", 1.0, 10.0, float(model.target_rr), 0.1)
+        if st.form_submit_button("Save trade management settings", type="primary"):
+            updated = type(model)(
+                reversal_enabled=enabled, activation_r=activation, reversal_confidence=threshold,
+                minimum_evidence=minimum, confirmation_bars=bars, breakeven_enabled=breakeven, target_rr=target,
+            )
+            orch.repository.set_config("trade_management", updated.model_dump(), updated_by="dashboard")
+            orch.reload_analysis_settings()
+            st.toast("Trade management settings saved.")
 
 
 def _risk_settings(st: Any, orch: TradingOrchestrator) -> None:

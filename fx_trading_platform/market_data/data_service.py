@@ -90,7 +90,7 @@ class MarketDataService:
         latest_cached_iso = self._repo.get_latest_bar_timestamp(mapped.definition.canonical, tf)
 
         # Determine incremental pull count (at least 5 bars to update latest forming/closed bar, or full `bars`)
-        fetch_count = bars
+        fetch_count = bars + int(closed_only)
         if latest_cached_iso:
             latest_dt = datetime.fromisoformat(latest_cached_iso.replace("Z", "+00:00"))
             ref_now = now_utc or datetime.now(timezone.utc)
@@ -98,7 +98,7 @@ class MarketDataService:
             if elapsed_bars < bars:
                 # Ensure we have enough cached rows first
                 cached_df = self._repo.get_market_data(mapped.definition.canonical, tf, limit=bars + 5)
-                if len(cached_df) >= min(bars, 200):
+                if len(cached_df) >= bars:
                     fetch_count = max(5, elapsed_bars)
 
         if self._mt5.ensure_connected():
@@ -124,10 +124,8 @@ class MarketDataService:
             return df
         tf_sec = TIMEFRAME_SECONDS[timeframe.upper()]
         ref_now = now_utc or datetime.now(timezone.utc)
-        last_open = pd.to_datetime(df.iloc[-1]["timestamp"], utc=True).to_pydatetime()
-        if last_open + timedelta(seconds=tf_sec) > ref_now:
-            return df.iloc[:-1].reset_index(drop=True)
-        return df
+        latest_closed_open = ref_now - timedelta(seconds=tf_sec)
+        return df.loc[pd.to_datetime(df["timestamp"], utc=True) <= latest_closed_open].reset_index(drop=True)
 
     @staticmethod
     def detect_missing_candles(df: pd.DataFrame, timeframe: str) -> list[datetime]:

@@ -13,7 +13,9 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from fx_trading_platform.application.lease import try_lease
 
 from fx_trading_platform.charting import ChartScreenshotGenerator
+from fx_trading_platform.backtesting import BacktestConfig, BacktestEngine, BacktestResult, WalkForwardReport
 from fx_trading_platform.config import AppSettings, load_settings
+from fx_trading_platform.config.settings import apply_analysis_configuration
 from fx_trading_platform.config.logging_config import configure_logging
 from fx_trading_platform.currency_strength import CurrencyStrengthEngine
 from fx_trading_platform.database import TradingRepository
@@ -66,6 +68,7 @@ class TradingOrchestrator:
         self.settings.ensure_directories()
 
         self.repository = TradingRepository(self.settings.resolved_db_path)
+        self.reload_analysis_settings()
         configure_logging(self.settings.resolved_logs_dir, self.settings.log_level, self.repository)
 
         self.notifier = NotificationService(self.settings.notifications)
@@ -121,6 +124,8 @@ class TradingOrchestrator:
             magic_number=self.settings.mt5.magic_number,
             mode=self.settings.trading_mode.value,
             on_position_closed=self._handle_position_closed,
+            management=self.settings.trade_management,
+            market_data=self.market_data,
         )
 
         self.status: BotStatus = BotStatus.STOPPED
@@ -147,7 +152,7 @@ class TradingOrchestrator:
             return False
 
         self.symbol_mapper.discover(include_exotics=self.settings.enable_exotic_pairs)
-        self.position_monitor.reconcile()
+        self.position_monitor.reconcile(manage=False)
         self.refresh_intelligence()
         self._persist_control_state()
         return True
@@ -268,7 +273,7 @@ class TradingOrchestrator:
                 }
             )
             results.append({"ticket": pos.ticket, "symbol": pos.symbol, "retcode": res.retcode, "comment": res.comment})
-        self.position_monitor.reconcile()
+        self.position_monitor.reconcile(manage=False)
         return results
 
     def refresh_intelligence(self, now_utc: datetime | None = None) -> None:
@@ -276,6 +281,34 @@ class TradingOrchestrator:
         self.news_service.refresh(now_utc=ref_now)
         self.calendar_service.refresh()
         self._last_news_refresh = ref_now
+
+    def backtest(self, symbol: str, *, walk_forward: bool = False) -> BacktestResult | WalkForwardReport:
+        """Run the historical pipeline with the current saved settings and archived calendar."""
+        self.reload_analysis_settings()
+        mapped = self.symbol_mapper.get(symbol)
+        if mapped is None:
+            raise ValueError(f"Symbol {symbol} unavailable on connected broker")
+        counts = {"D1": 265, "H4": 275, "H1": 310, "M30": 270, "M15": 360, "M5": 500, "M1": 2700}
+        now = datetime.now(timezone.utc)
+        frames = {
+            tf: self.market_data.sync_ohlcv(mapped, tf, bars=count, closed_only=True, now_utc=now)
+            for tf, count in counts.items() if tf in self.settings.signals.timeframes
+        }
+        definition = mapped.definition
+        windows = [(start, end) for start, end, _ in self.calendar_service.blackout_windows(
+            [definition.base_currency, definition.quote_currency]
+        )]
+        engine = BacktestEngine(settings=self.settings, repository=self.repository)
+        if walk_forward:
+            return engine.walk_forward(frames, definition, mapped.spec, BacktestConfig(), windows)
+        return engine.run(frames, definition, mapped.spec, BacktestConfig(), windows)
+
+    def reload_analysis_settings(self) -> None:
+        """Apply persisted configuration before the next scan or historical run."""
+        apply_analysis_configuration(self.settings, self.repository)
+        if hasattr(self, "signal_engine"):
+            self.signal_engine.settings = self.settings.signals
+            self.position_monitor.management = self.settings.trade_management
 
     def run_cycle(
         self,
@@ -325,7 +358,10 @@ class TradingOrchestrator:
                 errors.append(f"Intelligence refresh error: {exc}")
 
         # Reconcile open positions first
-        rec = self.position_monitor.reconcile(now_utc=ref_now)
+        self.reload_analysis_settings()
+        rec = self.position_monitor.reconcile(now_utc=ref_now, manage=False)
+        management_context = {}
+        fresh_analysis: set[str] = set()
 
         # Record account snapshot
         acct = self.mt5_client.get_account_info()
@@ -372,6 +408,7 @@ class TradingOrchestrator:
                 self._latest_dfs[sym] = dfs_by_tf
                 mtf = self.mtf_analyzer.analyze_all(sym, dfs_by_tf)
                 self._latest_mtf[sym] = mtf
+                fresh_analysis.add(sym)
 
                 h1_res = mtf.timeframes["H1"]
                 self.repository.insert_technical_analysis(
@@ -414,7 +451,7 @@ class TradingOrchestrator:
             mapped = mapped_items.get(sym)
             snap = self._latest_snapshots.get(sym)
             mtf = self._latest_mtf.get(sym)
-            if not (mapped and snap and mtf):
+            if not (mapped and snap and mtf and sym in fresh_analysis):
                 continue
 
             defn = mapped.definition
@@ -452,6 +489,13 @@ class TradingOrchestrator:
                 news_blackout=blackout,
                 min_risk_reward=self.settings.risk.min_risk_reward,
                 mode=self.settings.trading_mode,
+                target_rr=self.settings.trade_management.target_rr,
+                now_utc=ref_now,
+            )
+            management_context[sym] = (
+                sig.decision.value if sig.decision in (SignalDecision.BUY, SignalDecision.SELL) else None,
+                fund_ctx.outlook if fund_ctx.has_data and fund_ctx.news_quality_score >= 0.6
+                and abs(fund_ctx.bias_score) >= 0.35 else None,
             )
             self._latest_signals[sym] = sig
             signals_gen += 1
@@ -511,6 +555,10 @@ class TradingOrchestrator:
                 else:
                     logger.info("Signal %s not executed: %s", sig.signal_id, outcome.message)
 
+        managed = self.position_monitor.reconcile(
+            now_utc=ref_now, manage=self.status != BotStatus.EMERGENCY_STOPPED, context=management_context
+        )
+
         summary = CycleSummary(
             timestamp=ref_now.strftime("%Y-%m-%dT%H:%M:%SZ"),
             mt5_connected=True,
@@ -518,7 +566,7 @@ class TradingOrchestrator:
             signals_generated=signals_gen,
             actionable_signals=actionable,
             trades_executed=executed,
-            closed_trades_detected=rec.closed_detected,
+            closed_trades_detected=rec.closed_detected + managed.closed_detected,
             errors=errors,
         )
         self._last_cycle = summary

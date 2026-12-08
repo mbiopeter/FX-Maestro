@@ -94,6 +94,20 @@ Default conservative risk limits (configurable in `.env` or Settings):
 
 ---
 
+### Strategies and trade management
+
+Open **Settings > Strategies** and select the strategies to use. Each card shows its conditions, default or saved state, and, for opt-in strategies, its candle lookback. Use **Select all**, **Deselect all**, or **Restore defaults** to edit the selection, then select **Save strategy settings**. The six original strategies are the defaults. Saving an empty selection suspends candidate generation and preserves management of open positions. The next live scan and backtest read the saved selection, lookbacks, and score settings from the same SQLite database.
+
+Under **Settings > Trade Management**, set the take-profit target, break-even protection, and reversal settings. The default target is 2R measured from the actual fill and original stop. A higher portfolio or instrument minimum takes precedence. Set **Activation profit (R)** to control when reversal monitoring is armed. The default is 1R. A position that reaches 1R remains open unless the broker's protective order executes or the management policy confirms an exit. After activation, reversal exits can protect a retracement while the executable quote still shows a profit. Break-even uses the separate portfolio trigger, and the existing optional partial profit at 1.5R remains available in portfolio settings.
+
+An intelligent exit defaults to at least 65 points, three evidence types, and two consecutive closed M5 candles. Repeated scans of the same candle count once. Broker checks, spread restrictions, and the real-account confirmation still apply. Execution audit rows contain the bot ticket, action, requested and filled prices, reversal evidence, score, confirmation count, and R at the decision quote. The trade ledger records realized R after commission and swap. Activation and confirmation state starts fresh after a restart or change to the management settings.
+
+### Historical replay
+
+Use **Performance > Run Causal Historical Backtest** for a single replay or use the CLI for chronological walk-forward segments. Supply closed D1, H4, H1, M30, M15, and M5 candles. M1 provides optional refinement. The application's broker replay uses downloaded MT5 bid bars, cached high-impact calendar windows, and current broker contract settings. Python callers can supply point-in-time fundamentals, currency strength, and Gold context through the backtest API.
+
+Replay uses the previous M5 spread when present and the broker specification as a fallback. It assumes stops execute first when OHLC touches both stop and target, applies adverse slippage to stops and market orders, and charges commission and prorated swap. It processes management at the next M5 open with information available at that time. It approximates broker margin and does not reproduce an account's changing tick values, bid/ask paths within candles, or order-book fills.
+
 ## 6. Activating LIVE Trading (Explicit Confirmation Required)
 
 By default, `TRADING_MODE=DEMO`. Even if you set `TRADING_MODE=LIVE`, `OrderExecutor` **refuses** to send orders to a `REAL` MT5 account unless:

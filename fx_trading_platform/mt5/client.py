@@ -229,6 +229,7 @@ class MT5Client:
             profit=float(getattr(raw, "profit", 0.0)),
             leverage=int(getattr(raw, "leverage", 100)),
             trade_mode=int(getattr(raw, "trade_mode", 0)),
+            margin_mode=getattr(raw, "margin_mode", None),
             trade_allowed=bool(getattr(raw, "trade_allowed", False)),
         )
 
@@ -258,6 +259,7 @@ class MT5Client:
             volume_max=float(getattr(raw, "volume_max", 100.0)),
             volume_step=float(getattr(raw, "volume_step", 0.01)),
             trade_stops_level=int(getattr(raw, "trade_stops_level", 0)),
+            trade_freeze_level=int(getattr(raw, "trade_freeze_level", 0)),
             spread=int(getattr(raw, "spread", 0)),
             trade_mode=int(getattr(raw, "trade_mode", 4)),
             margin_initial=float(getattr(raw, "margin_initial", 0.0)),

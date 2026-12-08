@@ -31,6 +31,7 @@ class AccountInfoData:
     leverage: int
     trade_mode: int  # 0=DEMO, 1=CONTEST, 2=REAL
     trade_allowed: bool
+    margin_mode: int | None = None
 
     @property
     def is_demo(self) -> bool:
@@ -61,6 +62,7 @@ class SymbolSpec:
     currency_profit: str = ""
     currency_margin: str = ""
     description: str = ""
+    trade_freeze_level: int = 0
 
     def is_valid(self) -> bool:
         return (

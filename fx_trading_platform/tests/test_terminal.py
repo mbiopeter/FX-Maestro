@@ -192,6 +192,25 @@ def test_dashboard_routes_and_live_data(tmp_path, monkeypatch):
     assert orch.repository.get_config("risk_settings")["max_simultaneous_positions"] == 2
     assert any("Risk limits applied" in item.value for item in app.toast)
 
+    def click_setting(label):
+        next(button for button in app.button if button.label == label).click().run()
+        assert not app.exception
+
+    click_setting("Select all")
+    assert app.checkbox(key="strategy_enabled_donchian").value
+    click_setting("Deselect all")
+    assert not app.checkbox(key="strategy_enabled_trend_following").value
+    click_setting("Restore defaults")
+    assert app.checkbox(key="strategy_enabled_trend_following").value
+    assert not app.checkbox(key="strategy_enabled_donchian").value
+    app.checkbox(key="strategy_enabled_donchian").check()
+    click_setting("Save strategy settings")
+    assert orch.repository.get_config("signal_settings")["enabled_strategies"]["donchian"]
+
+    next(widget for widget in app.number_input if widget.label == "Activation profit (R)").set_value(1.2)
+    click_setting("Save trade management settings")
+    assert orch.position_monitor.management.activation_r == 1.2
+
 
 def test_paginated_signals_and_historical_trade_chart(tmp_path, monkeypatch):
     orch = make_orchestrator(AppSettings(base_dir=tmp_path))
@@ -266,7 +285,7 @@ def test_paginated_signals_and_historical_trade_chart(tmp_path, monkeypatch):
     assert position_chart["position"]["target"] == 1.095
 
     app.segmented_control(key="terminal_navigation").set_value("Performance").run()
-    next(button for button in app.button if button.label == "Run Causal Historical Backtest").click().run()
+    next(button for button in app.button if button.label == "Run Causal Historical Backtest").click().run(timeout=120)
     assert not app.exception
     assert any(heading.value == "Backtest Results" for heading in app.subheader)
 

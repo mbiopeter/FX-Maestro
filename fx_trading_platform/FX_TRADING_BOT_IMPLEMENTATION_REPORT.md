@@ -36,7 +36,7 @@ The codebase separates responsibilities cleanly across 8 layers without circular
    - `news_intelligence/news_service.py`: Public central-bank & market RSS parser (Fed, ECB, BoE, BoJ, SNB, BoC, RBA, RBNZ, BLS, BEA, FXStreet, Yahoo Finance) with SHA256/title deduplication, age filtering, credibility weighting, conflict detection, and explicit `has_coverage=False` handling.
    - `economic_calendar/calendar_service.py`: Public Faireconomy/ForexFactory weekly calendar JSON parser, actual-vs-forecast surprise scoring, and currency/Gold blackout window detection.
    - `fundamental_analysis/fundamental_engine.py` & `currency_strength/strength_engine.py`: Synthesizes currency outlooks (`UNAVAILABLE` when no data exists) and ranks the 8 major FX currencies (`1..8`), excluding `XAUUSD` from Forex ranking.
-   - `strategies/`: 6 independent strategies (`trend_following`, `breakout_retest`, `support_resistance`, `supply_demand`, `smc`, `reversal_trading`) returning standardized `StrategyResult` objects.
+   - `strategies/`: The six default strategies (`trend_following`, `breakout_retest`, `support_resistance`, `supply_demand`, `smc`, `reversal_trading`) returning standardized `StrategyResult` objects.
 5. **Decision Layer (`signals/`)**
    - `entry_confirmation.py`: Standardized `M5`/`M1` confirmation & spread validation.
    - `sl_tp_calculator.py`: Structure/zone/ATR SL & TP1/TP2 normalized to broker `trade_tick_size` & `digits`, rejecting stops that violate `trade_stops_level` without arbitrarily widening stops.
@@ -55,7 +55,7 @@ The codebase separates responsibilities cleanly across 8 layers without circular
 
 ## 3. Observed Verification & Test Results
 
-### Automated Test Suite (`pytest -v`)
+### Automated test suite before the strategy upgrade
 Executed after final code edits on `Python 3.14.10`:
 - **22 passed in 13.33s** (`0 failed`, `0 skipped`):
   - `test_config_and_db.py` (4 tests): Instrument defaults, DEMO/LIVE guard, SQLite CRUD & integrity check, optional Telegram notifications.
@@ -71,7 +71,7 @@ Executed after final code edits on `Python 3.14.10`:
 - **Public Feeds**: `news_coverage: true`, `calendar_ok: true`, `db_ok: true`, `errors: []`.
 - **Single Scan Cycle (`--once`)**: Scanned 28 instruments across D1–M1, generated 28 evaluations with 2 actionable signals (`AUDCAD SELL 75.5/100`, `CADJPY BUY 77.5/100`), generated charts, and safely blocked order submission via `SAFETY BLOCK` because the terminal is on a `REAL` account while the bot is in `DEMO` mode.
 
-### Empirical Walk-Forward Backtest Observation (`--backtest XAUUSD`, 800 H1 bars from Exness)
+### Historical baseline before the strategy upgrade (800 H1 bars from Exness)
 - **Train**: 26 trades, 26.92% win rate, profit factor 0.70, net profit -$226.92, max drawdown 4.29%.
 - **Validation**: 6 trades, 0.0% win rate, net profit -$227.70.
 - **Test**: 1 trade, net profit -$48.99.
@@ -85,3 +85,42 @@ Executed after final code edits on `Python 3.14.10`:
 2. **MT5 Demo Order Execution**: Because the locally logged-in MT5 terminal (`ExnessKE-MT5Real9`) is a REAL account (`$2.62` balance), live order submission to an actual MT5 DEMO server could not be executed directly without switching terminal login to a DEMO account; the complete 15-step execution, monitoring, partial-TP, and closure lifecycle was verified end-to-end using `MockMT5Backend` configured with exact Exness broker specifications.
 3. **Python Packaging Manifest**: `fx_trading_platform/requirements.txt` was omitted because file-creation permission for that filename was declined during setup; dependencies are documented in the Operations Manual (`MetaTrader5`, `pandas`, `numpy`, `pydantic`, `pydantic-settings`, `streamlit`, `plotly`, `mplfinance`, `matplotlib`, `APScheduler`, `pytest`, `requests`, `beautifulsoup4`, `lxml`, `feedparser`, `python-dotenv`, `six`).
 4. **Historical News in Backtester**: The causal backtester supports passing historical `news_blackout_windows`, while historical broker candles alone do not include past RSS headlines.
+
+---
+
+## 5. Strategy selection and position management upgrade
+
+The six existing candidate engines retain their rules and remain enabled in the default selection. SQLite stores the selection, score thresholds, and lookback overrides. Both execution modes and historical replay use the same registry and central signal engine. Opt-in setups require D1/H4/H1 directional context and M30/M15 closed-candle evaluation. The central countertrend rule requires H1 CHoCH or a directional liquidity sweep. M5 confirmation is mandatory for opt-in opportunities and M1 can refine the score. The existing volatility, spread, Gold, news, and portfolio checks still apply. Directional consensus produces one signal per evaluation, and the shared symbol/hour execution key limits repeat and conflicting orders. Signal evidence and simulated trades retain the contributing strategy names.
+
+| Strategy | Default setup | Market conditions and invalidation |
+|---|---|---|
+| ICT | Sweep and rejection of a 20-bar level, displacement beyond the median candle range, and a three-candle fair value gap | Trending or reversing structure. The sweep extreme invalidates the setup. |
+| Trendpull | Rejection of EMA 20 in the direction of its alignment with EMA 40 | Directional trend. The rejection candle extreme invalidates the setup. |
+| EMAcross | Fresh closed-candle EMA 10/20 crossover | Trending or breaking out. The three-bar extreme invalidates the setup. |
+| Setforget | H1-aligned rejection of the 20-bar M30 range extreme | Trend continuation. The rejection extreme defines risk. Orders still use the central execution path. |
+| Failbreak | Close outside the preceding 20-bar range followed by a directional close back inside | Ranging, breaking out, or reversing. The extreme across the two setup candles invalidates the setup. |
+| Donchian | Close beyond the previous 20-bar channel | Breakout or continuation without abnormal volatility. The breakout candle extreme invalidates the setup. |
+| Retest | Break of a 20-bar level followed by a rejection of that same level | Breaking out or trending. The retest extreme invalidates the setup. |
+| Squeeze | Bollinger bands inside a Keltner envelope followed by a close beyond a band | Compression and subsequent breakout. The breakout candle extreme invalidates the setup. |
+| NR7 | The narrowest range in seven candles followed by a close beyond its high or low | Range expansion or continuation. The breakout candle extreme invalidates the setup. |
+| RSI2 | RSI(2) crosses back through 10 or 90 in the direction of the higher-timeframe trend | Pullback or mean reversion with directional context. The two-bar extreme invalidates the setup. |
+| BBRevert | Rejection and close back within a prior Bollinger band | Ranging or potential reversal. The rejection candle extreme invalidates the setup. |
+| Sessionbreak | First close outside the opening range formed by four M15 candles from 07:00 UTC. The entry window ends at 12:00 UTC. | Session expansion. The breakout candle extreme invalidates the setup. |
+| HAStoch | Heikin-Ashi color reversal with a 14,3 stochastic cross following a reading of 20 or 80 | Directional reversal or continuation. The two-bar extreme invalidates the setup. |
+
+BUY and SELL rules mirror each other. Rules and regime labels use closed M15 data, except for the M30 Setforget setup. Calibration remains open for all thirteen opt-in strategies. Specifically, compare ICT sweep and displacement definitions, Setforget zone width and expiry, Sessionbreak hours across daylight-saving transitions, Squeeze compression thresholds, and the oscillator and band extremes for RSI2, BBRevert, and HAStoch. Assess the remaining trend and breakout lookbacks with out-of-sample data by instrument and session.
+
+### Reversal scoring and execution
+
+The shared policy defaults to 2R for take profit, rounded outward to the broker tick grid where needed. The executor sizes using refreshed executable prices and verifies the position ticket after a fill. It adjusts the target against the fill and actual stop if the broker permits it, and audits retained protection if it cannot adjust the order. Ticket, symbol, magic number, tradability, spread, and broker stop/freeze limits guard position operations. DEMO remains the default and the existing LIVE confirmation is required for real-account operations.
+
+The reversal score uses opposing BOS/CHoCH (35), an opposing liquidity sweep (25), opposing displacement (25) or price action (20), deteriorating MACD and RSI (15), an opposing actionable signal (15), adverse volatility expansion (10), and adverse fundamental context with adequate quality (10). It caps the score at 100 and requires technical evidence and consecutive closed candles. The same candle cannot increment the confirmation count twice. A score below threshold, an unfavorable spread, or a gap in confirmation prevents a reversal exit. The bot records the evidence and achieved R on automatic exit attempts, including broker failures.
+
+Replay calls the production scorer, risk manager, sizing logic, and management policy. It uses chronologically closed timeframe slices, modeled spread, adverse slippage, stop-first ambiguity handling, commission, swap, and a conservative end-of-data liquidation. Replay has one instrument and one open position per run. Historical news, fundamental revisions, currency strength, margin, and tick-level execution depend on the available time-stamped inputs and the broker model. The results validate execution behavior under these assumptions.
+
+### Upgrade verification
+
+- Python suite on Windows and Python 3.14.10. **62 passed in 56.79 seconds**, with no failures or skips. Pytest used a fresh workspace-local temporary directory because the pre-existing default temporary directory was access-restricted.
+- Node chart suite. **2 passed**, with no failures or skips.
+- Regression fixtures covered both directions for each of the 13 new rules, setup invalidation, existing defaults, persistence and Settings controls, the shared selection, actual-fill targets, reversal confirmation and activation, spread and freeze safeguards, ticket isolation, duplicate prevention, and replay execution with costs.
+- Broker-level reversal and actual-fill modification were verified with the mock MT5 backend.
