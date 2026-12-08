@@ -23,21 +23,55 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dashboard", action="store_true", help="Launch the Streamlit trading workstation")
     parser.add_argument("--backtest", type=str, default=None, help="Run historical backtest on canonical symbol (e.g. XAUUSD)")
     parser.add_argument("--healthcheck", action="store_true", help="Print system & MT5 health JSON and exit")
+    parser.add_argument("--terminal", action="store_true", help="Launch the dashboard with a shared four-minute trading engine")
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
+    if args.terminal:
+        try:
+            from fx_trading_platform.application.terminal import launch_terminal
+
+            settings = load_settings()
+            if args.mode:
+                settings.trading_mode = TradingMode(args.mode)
+            return launch_terminal(settings)
+        except KeyboardInterrupt:
+            return 0
+        except Exception as exc:
+            # Validation errors can contain input values, including credentials.
+            from pydantic import ValidationError
+
+            detail = (
+                ", ".join(".".join(map(str, error["loc"])) for error in exc.errors())
+                if isinstance(exc, ValidationError) else str(exc)
+            )
+            print(f"ERROR: FX terminal startup failed. {detail}", file=sys.stderr)
+            return 1
     settings = load_settings()
     if args.mode:
         settings.trading_mode = TradingMode(args.mode)
 
     if args.dashboard:
         app_path = Path(__file__).resolve().parent / "dashboard" / "app.py"
-        cmd = [sys.executable, "-m", "streamlit", "run", str(app_path)]
+        theme = "dark" if settings.dashboard.dark_theme else "light"
+        cmd = [sys.executable, "-m", "streamlit", "run", str(app_path), "--theme.base", theme]
         return subprocess.call(cmd)
 
     orch = TradingOrchestrator(settings=settings)
+    if args.run and not (args.healthcheck or args.backtest or args.once):
+        if not orch.start(interval_seconds=args.interval):
+            print(f"Failed to start orchestrator. {orch.start_error or 'Check MT5 connection.'}")
+            return 1
+        try:
+            while True:
+                time.sleep(1)
+        except KeyboardInterrupt:
+            orch.stop(wait=True)
+            orch.mt5_client.disconnect()
+            return 0
+
     connected = orch.initialize()
 
     if args.healthcheck:
@@ -68,17 +102,6 @@ def main() -> int:
         summary = orch.run_cycle()
         print(json.dumps(summary.__dict__, indent=2, default=str))
         return 0
-
-    if args.run:
-        if not orch.start(interval_seconds=args.interval):
-            print("Failed to start orchestrator (check MT5 connection).")
-            return 1
-        try:
-            while True:
-                time.sleep(1)
-        except KeyboardInterrupt:
-            orch.stop()
-            return 0
 
     # Default: print health status
     print(json.dumps(orch.get_health_status(), indent=2, default=str))

@@ -6,15 +6,9 @@
 - **MetaTrader 5 Terminal**: Installed (`C:\Program Files\MetaTrader 5\terminal64.exe`) and running.
 - **Python**: Python 3.11–3.14 (64-bit; `MetaTrader5==5.0.6231` provides `win_amd64` wheels through Python 3.14).
 
-### Environment Setup
+### Configuration
 
-```powershell
-py -3.14 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --upgrade pip
-.\.venv\Scripts\python.exe -m pip install MetaTrader5 pandas numpy pydantic pydantic-settings streamlit plotly mplfinance matplotlib apscheduler pytest requests beautifulsoup4 lxml feedparser python-dotenv six
-```
-
-Copy `fx_trading_platform/.env.example` to `.env` in your working directory (or `fx_trading_platform/.env`) and review settings. **Never commit `.env` or credentials.**
+Run the launcher from the repository root. Optional overrides can go in the root `.env` file or in your PowerShell environment. Process variables take precedence over matching file keys. When the MT5 terminal is already signed in, leaving the credential fields empty allows the connector to use the current broker session. For broker-specific configuration, use `MT5_TERMINAL_PATH` and, when needed, `MT5_LOGIN`, `MT5_SERVER`, and `MT5_PASSWORD`. Keep credentials out of Git.
 
 ---
 
@@ -30,52 +24,59 @@ Copy `fx_trading_platform/.env.example` to `.env` in your working directory (or 
 
 ## 3. Running in DEMO Mode (Default)
 
-Run a healthcheck first:
+Open PowerShell in the project root and run:
+
+```powershell
+.\run.bat
+```
+
+The launcher creates or reuses `.venv`, checks the dependency manifest and package compatibility, and installs missing dependencies. Python then loads settings, initializes and checks SQLite, connects to MT5, discovers broker instruments, refreshes intelligence, and starts the dashboard and scheduler in the same process. Open the localhost URL printed in the console if the dashboard does not open automatically.
+
+- The default mode is **DEMO**. A connection to a real account can supply market data in DEMO mode. Sending orders to a real account, including order requests from position management, requires explicit LIVE configuration and confirmation.
+- The scheduler starts its first scan after **240 seconds** and repeats every four minutes. **Scan now** runs immediately without changing that cadence. Restarting the engine from **Controls** retains the cadence.
+- A second launcher or scheduler targeting the same database fails with an ownership message. If a scan is already running, a competing manual scan reports that it was skipped.
+- Close the terminal with **Ctrl+C** in its PowerShell window. Closing the dashboard browser tab leaves the engine running. **Stop** in the dashboard stops scheduled scans and leaves the dashboard available.
+- On startup failure, read the console error. For MT5 failures, check that the installed terminal can connect to the broker and that the account is signed in. The terminal's **Controls** page shows MT5, database, intelligence and scheduler status.
+
+Individual commands remain available for diagnostics or standalone use:
+
 ```powershell
 .\.venv\Scripts\python.exe -m fx_trading_platform.main --healthcheck
-```
-
-Run a single scan/analysis cycle:
-```powershell
 .\.venv\Scripts\python.exe -m fx_trading_platform.main --once
-```
-
-Run continuous automated scanning with APScheduler:
-```powershell
-.\.venv\Scripts\python.exe -m fx_trading_platform.main --run --interval 60
-```
-
-Launch the dark-theme Streamlit workstation:
-```powershell
+.\.venv\Scripts\python.exe -m fx_trading_platform.main --run --interval 240
 .\.venv\Scripts\python.exe -m fx_trading_platform.main --dashboard
+.\.venv\Scripts\python.exe -m fx_trading_platform.main --backtest XAUUSD
+.\.venv\Scripts\python.exe -m pytest -q
 ```
 
-Run historical walk-forward backtesting:
-```powershell
-.\.venv\Scripts\python.exe -m fx_trading_platform.main --backtest XAUUSD
-```
+Use `run.bat` when the dashboard needs to control the continuously running engine. A separately launched dashboard creates its own service instance.
 
 ---
 
 ## 4. Dashboard Workstation Guide
 
-The Streamlit dashboard provides 10 pages in the left sidebar:
-- **A. Trading Overview**: Balance, Equity, Floating P/L, Today's Realized P/L, Daily Drawdown, Margin Level, Bot/MT5 Status, recent signals and risk events.
-- **B. Live Market Monitor**: Separate tables for **Precious Metals** (`XAUUSD`, `XAGUSD`) and **Forex Pairs**, showing Bid/Ask, Spread, D1/H4 & H1/M15 bias, Market Condition, Fundamental summary, Currency Strength, and Signal Confidence.
-- **C. Trading Signals**: Filterable `BUY`/`SELL`/`WAIT`/`REJECT` signals with full 100-point score breakdowns, rejection explanations, and annotated PNG charts.
-- **D. News & Fundamental**: Currency Strength rankings (`1..8`), upcoming/released economic calendar surprises, and financial news feed.
-- **E. Open Positions**: Live bot-managed positions (filtered by `MT5_MAGIC_NUMBER`).
-- **F. Performance Analytics**: Metrics strictly separated between `DEMO`, `LIVE`, and `BACKTEST` (Win Rate, Profit Factor, Expectancy, Avg R-Multiple, Max Drawdown, Sharpe, Forex vs Gold).
-- **G. Strategy Management**: Enable/disable each of the 6 strategies and adjust minimum signal score.
-- **H. System Configuration**: Configure risk %, max open risk %, simultaneous positions, drawdown limits, and news blackout windows.
-- **I. Trade Journal**: Searchable audit trail linking signals, executions, outcomes, and lifecycle screenshots.
-- **J. System Health & Controls**: MT5, news, calendar, DB, and scheduler health, plus **Start**, **Pause**, **Resume**, **Stop**, **EMERGENCY STOP**, and separate confirmed **Close All Bot Positions**.
+The horizontal navigation contains all ten workstation views.
+
+| View | What you can see or do |
+| --- | --- |
+| Overview | Account equity, balance, realized and floating P/L, exposure and win rate. Monitor forex quotes, spot gold, positions, market sessions, currency strength, signals and risk events. |
+| Markets | Inspect live bid/ask, spread, last closed daily move, hourly ATR, multi-timeframe bias, fundamental context and confidence for forex and metals. |
+| Signals | Filter decisions, inspect score details and view signal screenshots. |
+| Intelligence | Refresh public news and the economic calendar. Inspect rankings, scheduled and released events, and financial headlines. |
+| Positions | Track broker updates for bot-managed trades and view recorded open risk. |
+| Performance | Inspect DEMO and LIVE ledgers and run historical backtests. |
+| Journal | Search trades by symbol or strategy and view lifecycle screenshots. |
+| Strategies | Toggle the six strategies and change the minimum signal score. |
+| Settings | Adjust risk and the news blackout window and persist a risk configuration snapshot. |
+| Controls | Inspect system health, start, pause, resume or stop the engine, invoke emergency stop, or explicitly confirm closing bot-managed positions. |
+
+Open dashboard sessions refresh quotes, the overview, positions, and the ticker at the configured dashboard interval, which defaults to 10 seconds. The news refresh interval still controls fetching from external providers. Signals, ATR and currency-strength rankings update when scans provide new analysis. The displayed daily move compares the bid with the last closed daily candle available to the engine. Session labels show indicative regional trading hours. Broker tick freshness is shown separately.
 
 ---
 
 ## 5. Risk Settings & Safety Rules
 
-Default conservative risk limits (configurable in `.env` or Page H):
+Default conservative risk limits (configurable in `.env` or Settings):
 - Risk per trade: `0.5%` of equity
 - Max aggregate open risk: `2.0%`
 - Max simultaneous positions: `5`

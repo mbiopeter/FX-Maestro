@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -114,9 +115,13 @@ class RealMT5Backend:
 class MT5Client:
     """High-level MetaTrader 5 connectivity, data retrieval, and execution adapter."""
 
-    def __init__(self, settings: MT5Settings, backend: MT5BackendProtocol | None = None) -> None:
+    def __init__(
+        self, settings: MT5Settings, backend: MT5BackendProtocol | None = None,
+        *, live_orders_confirmed: Callable[[], bool] | None = None,
+    ) -> None:
         self.settings = settings
         self._backend: MT5BackendProtocol = backend or RealMT5Backend()
+        self._live_orders_confirmed = live_orders_confirmed
         self._connected = False
         self.last_error_msg: str | None = None
 
@@ -405,6 +410,12 @@ class MT5Client:
         return retcode == 0, retcode, comment
 
     def order_send(self, request: dict[str, Any]) -> OrderSendResultData:
+        if self._live_orders_confirmed is not None:
+            account = self.get_account_info()
+            if account is None or (account.is_real and not self._live_orders_confirmed()):
+                message = "SAFETY BLOCK: Account unavailable or real-money orders lack explicit LIVE confirmation."
+                logger.warning(message)
+                return OrderSendResultData(retcode=10017, deal=0, order=0, volume=0.0, price=0.0, comment=message)
         res = self._backend.order_send(request)
         if res is None:
             code, msg = self._backend.last_error()

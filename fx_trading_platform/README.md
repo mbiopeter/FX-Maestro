@@ -16,6 +16,18 @@ A modular, layered automated Forex and Gold (`XAUUSD`) trading platform built wi
 
 ## Quick Start
 
+From the project root in Windows PowerShell, with 64-bit Python 3.11–3.14 and MetaTrader 5 installed:
+
+```powershell
+.\run.bat
+```
+
+The launcher prepares the project virtual environment, verifies dependencies, loads configuration, connects to MT5, initializes SQLite, and starts the local dashboard and trading engine together. The engine schedules the first automatic scan after four minutes and continues every 240 seconds. Use **Scan now** for an immediate trading cycle or **Controls** to pause or stop the engine. Press **Ctrl+C** in the launcher console to shut down the terminal.
+
+The default mode is **DEMO**. Sign in to an MT5 demo account for demo execution. Real-account orders still require the existing explicit LIVE confirmation.
+
+### Individual commands
+
 ```powershell
 # 1. Activate environment
 .\.venv\Scripts\Activate.ps1

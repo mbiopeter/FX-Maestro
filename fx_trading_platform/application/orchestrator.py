@@ -6,9 +6,11 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
+from threading import Lock
 from typing import Any
 
 from apscheduler.schedulers.background import BackgroundScheduler
+from fx_trading_platform.application.lease import try_lease
 
 from fx_trading_platform.charting import ChartScreenshotGenerator
 from fx_trading_platform.config import AppSettings, load_settings
@@ -67,7 +69,10 @@ class TradingOrchestrator:
         configure_logging(self.settings.resolved_logs_dir, self.settings.log_level, self.repository)
 
         self.notifier = NotificationService(self.settings.notifications)
-        self.mt5_client = MT5Client(self.settings.mt5, backend=mt5_backend)
+        self.mt5_client = MT5Client(
+            self.settings.mt5, backend=mt5_backend,
+            live_orders_confirmed=self.settings.is_live_explicitly_confirmed,
+        )
         self.symbol_mapper = SymbolMapper(self.mt5_client)
         self.market_data = MarketDataService(
             self.mt5_client,
@@ -120,6 +125,11 @@ class TradingOrchestrator:
 
         self.status: BotStatus = BotStatus.STOPPED
         self._scheduler: BackgroundScheduler | None = None
+        self._scheduler_lease = None
+        self._scheduler_lock = Lock()
+        self._cycle_lock = Lock()
+        self.scan_interval_seconds = 60
+        self.start_error: str | None = None
         self._last_cycle: CycleSummary | None = None
         self._last_news_refresh: datetime | None = None
         self._latest_snapshots: dict[str, MarketSnapshot] = {}
@@ -142,18 +152,44 @@ class TradingOrchestrator:
         self._persist_control_state()
         return True
 
-    def start(self, interval_seconds: int = 60) -> bool:
+    def start(self, interval_seconds: int | None = None) -> bool:
         """Start background trading scheduler."""
-        if not self.mt5_client.is_connected and not self.initialize():
-            return False
-        if self._scheduler is None:
-            self._scheduler = BackgroundScheduler(timezone="UTC")
-            self._scheduler.add_job(self.run_cycle, "interval", seconds=interval_seconds, id="trading_cycle", max_instances=1)
-            self._scheduler.start()
-        self.status = BotStatus.RUNNING
-        self._persist_control_state()
-        self.notifier.notify("Bot Started", f"Trading desk started in {self.settings.trading_mode.value} mode", "INFO")
-        return True
+        with self._scheduler_lock:
+            self.start_error = None
+            if self._scheduler is None:
+                path = self.repository.db_path
+                lease = try_lease(path.with_suffix(path.suffix + ".engine.lock"))
+                if lease is None:
+                    self.start_error = "A trading engine already owns this database."
+                    return False
+                try:
+                    if not self.mt5_client.is_connected and not self.initialize():
+                        self.start_error = self.mt5_client.last_error_msg or "MT5 connection failed."
+                        return False
+                    if interval_seconds is not None:
+                        self.scan_interval_seconds = interval_seconds
+                    scheduler = BackgroundScheduler(timezone="UTC")
+                    scheduler.add_job(
+                        self._scheduled_cycle, "interval", seconds=self.scan_interval_seconds,
+                        id="trading_cycle", max_instances=1, coalesce=True,
+                    )
+                    scheduler.start()
+                    self._scheduler = scheduler
+                    self._scheduler_lease = lease
+                finally:
+                    if self._scheduler_lease is None:
+                        lease.close()
+            self.status = BotStatus.RUNNING
+            self._persist_control_state()
+            self.notifier.notify("Bot Started", f"Trading desk started in {self.settings.trading_mode.value} mode", "INFO")
+            return True
+
+    def _scheduled_cycle(self) -> None:
+        summary = self.run_cycle(scheduled=True)
+        logger.info(
+            "Scan complete: %d instruments, %d actionable signals, %d orders",
+            summary.instruments_scanned, summary.actionable_signals, summary.trades_executed,
+        )
 
     def pause(self) -> None:
         self.status = BotStatus.PAUSED
@@ -167,13 +203,16 @@ class TradingOrchestrator:
         self._persist_control_state()
         self.notifier.notify("Bot Resumed", "Automated scanning resumed", "INFO")
 
-    def stop(self) -> None:
-        if self._scheduler is not None:
-            self._scheduler.shutdown(wait=False)
-            self._scheduler = None
-        self.status = BotStatus.STOPPED
-        self._persist_control_state()
-        self.notifier.notify("Bot Stopped", "Trading desk stopped cleanly", "INFO")
+    def stop(self, wait: bool = False) -> None:
+        with self._scheduler_lock:
+            self.status = BotStatus.STOPPED
+            if self._scheduler is not None:
+                self._scheduler.shutdown(wait=wait)
+                self._scheduler = None
+                self._scheduler_lease.close()
+                self._scheduler_lease = None
+            self._persist_control_state()
+            self.notifier.notify("Bot Stopped", "Trading desk stopped cleanly", "INFO")
 
     def emergency_stop(self) -> None:
         """Immediately halt all new entries while keeping existing positions untouched."""
@@ -227,9 +266,28 @@ class TradingOrchestrator:
         self,
         now_utc: datetime | None = None,
         instruments_limit: list[str] | None = None,
+        *,
+        scheduled: bool = False,
     ) -> CycleSummary:
         """Execute one complete scan -> analyze -> score -> risk -> execute -> monitor cycle."""
         ref_now = now_utc or datetime.now(timezone.utc)
+        if self._cycle_lock.acquire(blocking=False):
+            try:
+                path = self.repository.db_path
+                lease = try_lease(path.with_suffix(path.suffix + ".cycle.lock"))
+                if lease is not None:
+                    with lease:
+                        return self._run_cycle(ref_now, instruments_limit, scheduled=scheduled)
+            finally:
+                self._cycle_lock.release()
+        return CycleSummary(
+            ref_now.strftime("%Y-%m-%dT%H:%M:%SZ"), self.mt5_client.is_connected,
+            0, 0, 0, 0, 0, ["A scan is already in progress."],
+        )
+
+    def _run_cycle(
+        self, ref_now: datetime, instruments_limit: list[str] | None, *, scheduled: bool,
+    ) -> CycleSummary:
         errors: list[str] = []
 
         if not self.mt5_client.ensure_connected():
@@ -417,7 +475,9 @@ class TradingOrchestrator:
                 )
                 self._capture_lifecycle_chart(sig, None, "SIGNAL_DETECTION")
 
-                if self.status in (BotStatus.PAUSED, BotStatus.EMERGENCY_STOPPED):
+                if self.status in (BotStatus.PAUSED, BotStatus.EMERGENCY_STOPPED) or (
+                    scheduled and self.status == BotStatus.STOPPED
+                ):
                     continue
 
                 outcome = self.executor.execute_signal(
@@ -509,6 +569,7 @@ class TradingOrchestrator:
             "calendar_ok": self.calendar_service.last_refresh_ok,
             "db_ok": db_health["ok"],
             "scheduler_running": bool(self._scheduler and self._scheduler.running),
+            "scan_interval_seconds": self.scan_interval_seconds,
             "last_cycle": self._last_cycle.__dict__ if self._last_cycle else None,
             "recent_errors": self.repository.get_system_logs(limit=15, level="ERROR"),
         }

@@ -203,52 +203,59 @@ class AppSettings(BaseSettings):
 def load_settings(env_file: Path | None = None) -> AppSettings:
     """Load settings from environment / .env and apply flat env overrides cleanly."""
     import os
+    from dotenv import dotenv_values
 
     kwargs: dict[str, object] = {}
     if env_file is not None and env_file.exists():
         kwargs["_env_file"] = str(env_file)
 
     settings = AppSettings(**kwargs)  # type: ignore[arg-type]
+    file_values = dotenv_values(
+        kwargs.get("_env_file", settings.model_config["env_file"]), encoding="utf-8",
+    )
 
-    # Map flat .env keys (from .env.example) cleanly into nested sub-models
-    if val := os.getenv("MT5_TERMINAL_PATH"):
+    def get(key: str) -> str | None:
+        return os.getenv(key, file_values.get(key))
+
+    # Flat overrides accept either a project .env file or process variables.
+    if val := get("MT5_TERMINAL_PATH"):
         settings.mt5.terminal_path = val
-    if val := os.getenv("MT5_LOGIN"):
+    if val := get("MT5_LOGIN"):
         settings.mt5.login = int(val)
-    if val := os.getenv("MT5_PASSWORD"):
+    if val := get("MT5_PASSWORD"):
         settings.mt5.password = SecretStr(val)
-    if val := os.getenv("MT5_SERVER"):
+    if val := get("MT5_SERVER"):
         settings.mt5.server = val
-    if val := os.getenv("MT5_TIMEOUT_MS"):
+    if val := get("MT5_TIMEOUT_MS"):
         settings.mt5.timeout_ms = int(val)
-    if val := os.getenv("MT5_MAGIC_NUMBER"):
+    if val := get("MT5_MAGIC_NUMBER"):
         settings.mt5.magic_number = int(val)
 
-    if val := os.getenv("RISK_PER_TRADE_PCT"):
+    if val := get("RISK_PER_TRADE_PCT"):
         settings.risk.risk_per_trade_pct = float(val)
-    if val := os.getenv("MAX_AGGREGATE_OPEN_RISK_PCT"):
+    if val := get("MAX_AGGREGATE_OPEN_RISK_PCT"):
         settings.risk.max_aggregate_open_risk_pct = float(val)
-    if val := os.getenv("MAX_SIMULTANEOUS_POSITIONS"):
+    if val := get("MAX_SIMULTANEOUS_POSITIONS"):
         settings.risk.max_simultaneous_positions = int(val)
-    if val := os.getenv("DAILY_LOSS_LIMIT_PCT"):
+    if val := get("DAILY_LOSS_LIMIT_PCT"):
         settings.risk.daily_loss_limit_pct = float(val)
-    if val := os.getenv("MAX_DRAWDOWN_PCT"):
+    if val := get("MAX_DRAWDOWN_PCT"):
         settings.risk.max_drawdown_pct = float(val)
-    if val := os.getenv("MIN_RISK_REWARD"):
+    if val := get("MIN_RISK_REWARD"):
         settings.risk.min_risk_reward = float(val)
-    if val := os.getenv("MAX_CONSECUTIVE_LOSSES"):
+    if val := get("MAX_CONSECUTIVE_LOSSES"):
         settings.risk.max_consecutive_losses = int(val)
 
-    if val := os.getenv("MIN_SIGNAL_SCORE"):
+    if val := get("MIN_SIGNAL_SCORE"):
         settings.signals.min_signal_score = float(val)
 
-    if val := os.getenv("TELEGRAM_ENABLED"):
+    if val := get("TELEGRAM_ENABLED"):
         settings.notifications.telegram_enabled = val.lower() == "true"
-    if val := os.getenv("TELEGRAM_BOT_TOKEN"):
+    if val := get("TELEGRAM_BOT_TOKEN"):
         settings.notifications.telegram_bot_token = SecretStr(val)
-    if val := os.getenv("TELEGRAM_CHAT_ID"):
+    if val := get("TELEGRAM_CHAT_ID"):
         settings.notifications.telegram_chat_id = val
-    if val := os.getenv("DESKTOP_NOTIFICATIONS_ENABLED"):
+    if val := get("DESKTOP_NOTIFICATIONS_ENABLED"):
         settings.notifications.desktop_enabled = val.lower() == "true"
 
     settings.ensure_directories()

@@ -23,6 +23,9 @@ build/
 *.sqlite3
 *.db-wal
 *.db-shm
+*.db.engine.lock
+*.db.cycle.lock
+*.db.terminal.lock
 logs/
 *.log
 fx_trading_platform/logs/
