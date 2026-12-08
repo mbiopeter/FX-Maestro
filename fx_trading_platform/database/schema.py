@@ -1,0 +1,307 @@
+"""SQLite relational schema, indexes, and migration support."""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+SCHEMA_VERSION = 1
+
+SCHEMA_SQL = """
+PRAGMA foreign_keys = ON;
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS market_data (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    symbol TEXT NOT NULL,
+    timeframe TEXT NOT NULL,
+    timestamp TEXT NOT NULL,
+    open REAL NOT NULL,
+    high REAL NOT NULL,
+    low REAL NOT NULL,
+    close REAL NOT NULL,
+    tick_volume INTEGER NOT NULL DEFAULT 0,
+    spread INTEGER NOT NULL DEFAULT 0,
+    real_volume INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(symbol, timeframe, timestamp)
+);
+CREATE INDEX IF NOT EXISTS idx_market_data_lookup
+    ON market_data(symbol, timeframe, timestamp DESC);
+
+CREATE TABLE IF NOT EXISTS technical_analysis (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    symbol TEXT NOT NULL,
+    timeframe TEXT NOT NULL,
+    timestamp TEXT NOT NULL,
+    market_condition TEXT NOT NULL,
+    trend_direction TEXT NOT NULL,
+    trend_strength REAL NOT NULL,
+    ema_20 REAL,
+    ema_50 REAL,
+    ema_100 REAL,
+    ema_200 REAL,
+    atr REAL,
+    rsi REAL,
+    adx REAL,
+    macd REAL,
+    macd_signal REAL,
+    structure_json TEXT NOT NULL DEFAULT '{}',
+    liquidity_json TEXT NOT NULL DEFAULT '{}',
+    zones_json TEXT NOT NULL DEFAULT '{}',
+    smc_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_ta_symbol_tf
+    ON technical_analysis(symbol, timeframe, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS fundamental_analysis (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity TEXT NOT NULL,
+    asset_type TEXT NOT NULL,
+    outlook TEXT NOT NULL,
+    bias_score REAL NOT NULL,
+    summary TEXT NOT NULL,
+    drivers_json TEXT NOT NULL DEFAULT '{}',
+    analyzed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_fa_entity_time
+    ON fundamental_analysis(entity, analyzed_at DESC);
+
+CREATE TABLE IF NOT EXISTS news_articles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    article_hash TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    source TEXT NOT NULL,
+    source_credibility REAL NOT NULL,
+    published_at TEXT NOT NULL,
+    fetched_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    url TEXT,
+    summary TEXT,
+    currencies_json TEXT NOT NULL DEFAULT '[]',
+    instruments_json TEXT NOT NULL DEFAULT '[]',
+    importance TEXT NOT NULL,
+    expected_impact TEXT NOT NULL,
+    sentiment TEXT NOT NULL,
+    is_confirmed INTEGER NOT NULL DEFAULT 1,
+    raw_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_news_published
+    ON news_articles(published_at DESC);
+
+CREATE TABLE IF NOT EXISTS economic_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_hash TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    country TEXT,
+    currency TEXT NOT NULL,
+    scheduled_at TEXT NOT NULL,
+    importance TEXT NOT NULL,
+    actual TEXT,
+    forecast TEXT,
+    previous TEXT,
+    source TEXT NOT NULL,
+    impact_direction TEXT NOT NULL DEFAULT 'NEUTRAL',
+    status TEXT NOT NULL DEFAULT 'SCHEDULED',
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_econ_scheduled
+    ON economic_events(scheduled_at ASC, currency);
+
+CREATE TABLE IF NOT EXISTS currency_strength (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    currency TEXT NOT NULL,
+    technical_score REAL NOT NULL,
+    fundamental_score REAL NOT NULL,
+    combined_score REAL NOT NULL,
+    rank INTEGER NOT NULL,
+    momentum_delta REAL NOT NULL DEFAULT 0.0,
+    details_json TEXT NOT NULL DEFAULT '{}',
+    calculated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_cs_time
+    ON currency_strength(calculated_at DESC, currency);
+
+CREATE TABLE IF NOT EXISTS signals (
+    signal_id TEXT PRIMARY KEY,
+    symbol TEXT NOT NULL,
+    broker_symbol TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    score REAL NOT NULL,
+    confidence REAL NOT NULL,
+    strategy_name TEXT NOT NULL,
+    entry_price REAL,
+    sl_price REAL,
+    tp1_price REAL,
+    tp2_price REAL,
+    risk_reward REAL,
+    timeframe TEXT NOT NULL,
+    evidence_json TEXT NOT NULL DEFAULT '{}',
+    reason TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'DEMO',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_signals_created
+    ON signals(created_at DESC, symbol, decision);
+
+CREATE TABLE IF NOT EXISTS trades (
+    trade_id TEXT PRIMARY KEY,
+    signal_id TEXT REFERENCES signals(signal_id),
+    ticket INTEGER UNIQUE,
+    magic_number INTEGER NOT NULL,
+    symbol TEXT NOT NULL,
+    broker_symbol TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    volume REAL NOT NULL,
+    entry_price REAL NOT NULL,
+    sl_price REAL NOT NULL,
+    tp_price REAL NOT NULL,
+    tp2_price REAL,
+    current_price REAL,
+    open_risk_amount REAL NOT NULL DEFAULT 0.0,
+    open_risk_pct REAL NOT NULL DEFAULT 0.0,
+    status TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'DEMO',
+    strategy_name TEXT NOT NULL,
+    opened_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    closed_at TEXT,
+    close_price REAL,
+    profit REAL NOT NULL DEFAULT 0.0,
+    commission REAL NOT NULL DEFAULT 0.0,
+    swap REAL NOT NULL DEFAULT 0.0,
+    r_multiple REAL,
+    close_reason TEXT,
+    metadata_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_trades_status_mode
+    ON trades(status, mode, opened_at DESC);
+
+CREATE TABLE IF NOT EXISTS trade_executions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trade_id TEXT REFERENCES trades(trade_id),
+    signal_id TEXT REFERENCES signals(signal_id),
+    ticket INTEGER,
+    order_id INTEGER,
+    deal_id INTEGER,
+    action_type TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    requested_volume REAL NOT NULL,
+    filled_volume REAL NOT NULL DEFAULT 0.0,
+    requested_price REAL,
+    executed_price REAL,
+    sl_price REAL,
+    tp_price REAL,
+    slippage_points REAL NOT NULL DEFAULT 0.0,
+    retcode INTEGER NOT NULL,
+    comment TEXT,
+    status TEXT NOT NULL,
+    executed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    raw_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_exec_trade
+    ON trade_executions(trade_id, executed_at DESC);
+
+CREATE TABLE IF NOT EXISTS screenshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    signal_id TEXT REFERENCES signals(signal_id),
+    trade_id TEXT REFERENCES trades(trade_id),
+    symbol TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    timeframe TEXT NOT NULL,
+    file_path TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    metadata_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_screenshots_links
+    ON screenshots(signal_id, trade_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS account_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    balance REAL NOT NULL,
+    equity REAL NOT NULL,
+    margin REAL NOT NULL,
+    free_margin REAL NOT NULL,
+    margin_level REAL NOT NULL,
+    floating_pl REAL NOT NULL,
+    daily_realized_pl REAL NOT NULL DEFAULT 0.0,
+    daily_drawdown_pct REAL NOT NULL DEFAULT 0.0,
+    max_drawdown_pct REAL NOT NULL DEFAULT 0.0,
+    open_positions_count INTEGER NOT NULL DEFAULT 0,
+    mode TEXT NOT NULL DEFAULT 'DEMO',
+    captured_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_snapshots_time
+    ON account_snapshots(captured_at DESC);
+
+CREATE TABLE IF NOT EXISTS risk_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_type TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    symbol TEXT,
+    message TEXT NOT NULL,
+    details_json TEXT NOT NULL DEFAULT '{}',
+    action_taken TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_risk_events_time
+    ON risk_events(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS strategy_performance (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    strategy_name TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    total_trades INTEGER NOT NULL DEFAULT 0,
+    winning_trades INTEGER NOT NULL DEFAULT 0,
+    losing_trades INTEGER NOT NULL DEFAULT 0,
+    win_rate REAL NOT NULL DEFAULT 0.0,
+    profit_factor REAL NOT NULL DEFAULT 0.0,
+    net_profit REAL NOT NULL DEFAULT 0.0,
+    expectancy REAL NOT NULL DEFAULT 0.0,
+    avg_r_multiple REAL NOT NULL DEFAULT 0.0,
+    max_drawdown_pct REAL NOT NULL DEFAULT 0.0,
+    sharpe_ratio REAL NOT NULL DEFAULT 0.0,
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    UNIQUE(strategy_name, symbol, mode)
+);
+
+CREATE TABLE IF NOT EXISTS system_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    level TEXT NOT NULL,
+    module TEXT NOT NULL,
+    message TEXT NOT NULL,
+    details_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_system_logs_time
+    ON system_logs(created_at DESC, level);
+
+CREATE TABLE IF NOT EXISTS bot_configuration (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    updated_by TEXT NOT NULL DEFAULT 'system'
+);
+"""
+
+
+def initialize_database(db_path: Path) -> None:
+    """Create all tables, indexes, and record schema migration version."""
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), timeout=30.0)
+    try:
+        conn.executescript(SCHEMA_SQL)
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)",
+            (SCHEMA_VERSION,),
+        )
+        conn.commit()
+    finally:
+        conn.close()

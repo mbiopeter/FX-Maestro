@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+*.egg-info/
+dist/
+build/
+
+# Secrets & Environment
+.env
+.env.local
+*.pem
+*.key
+
+# Trading Data, DBs, Logs & Generated Outputs
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+logs/
+*.log
+fx_trading_platform/logs/
+fx_trading_platform/data/screenshots/
+fx_trading_platform/data/backtests/
+fx_trading_platform/data/*.db*
+
+# IDE / OS / Test caches
+.pytest_cache/
+.pytest_tmp/
+.mypy_cache/
+.ruff_cache/
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

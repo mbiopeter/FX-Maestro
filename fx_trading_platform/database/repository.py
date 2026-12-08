@@ -1,0 +1,700 @@
+"""Parameterized SQLite repository with transaction safety and recovery checks."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+import pandas as pd
+
+from fx_trading_platform.database.schema import initialize_database
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _to_json(data: Any) -> str:
+    return json.dumps(data, default=str, ensure_ascii=False)
+
+
+class TradingRepository:
+    """Thread-safe SQLite repository for all trading platform state and audit trails."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
+        self._lock = threading.RLock()
+        initialize_database(db_path)
+
+    @contextmanager
+    def connection(self) -> Iterator[sqlite3.Connection]:
+        """Context-managed transactional SQLite connection."""
+        with self._lock:
+            conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON;")
+            conn.execute("PRAGMA busy_timeout = 10000;")
+            try:
+                yield conn
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+
+    def health_check(self) -> dict[str, Any]:
+        """Run PRAGMA integrity_check and return table row summary."""
+        with self.connection() as conn:
+            row = conn.execute("PRAGMA integrity_check;").fetchone()
+            integrity = row[0] if row else "unknown"
+            tables = [
+                r["name"]
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                ).fetchall()
+            ]
+        return {"ok": integrity == "ok", "integrity": integrity, "table_count": len(tables), "tables": tables}
+
+    # ------------------------------------------------------------------
+    # Market Data
+    # ------------------------------------------------------------------
+    def upsert_market_data(self, symbol: str, timeframe: str, df: pd.DataFrame) -> int:
+        """Persist OHLCV bars idempotently using UNIQUE(symbol, timeframe, timestamp)."""
+        if df.empty:
+            return 0
+        rows = []
+        for idx, rec in df.iterrows():
+            ts = rec.get("timestamp", idx)
+            if hasattr(ts, "isoformat"):
+                ts_str = ts.strftime("%Y-%m-%dT%H:%M:%SZ") if getattr(ts, "tzinfo", None) else f"{ts.strftime('%Y-%m-%dT%H:%M:%S')}Z"
+            else:
+                ts_str = str(ts)
+            rows.append(
+                (
+                    symbol,
+                    timeframe,
+                    ts_str,
+                    float(rec["open"]),
+                    float(rec["high"]),
+                    float(rec["low"]),
+                    float(rec["close"]),
+                    int(rec.get("tick_volume", 0)),
+                    int(rec.get("spread", 0)),
+                    int(rec.get("real_volume", 0)),
+                )
+            )
+        with self.connection() as conn:
+            conn.executemany(
+                """
+                INSERT INTO market_data
+                    (symbol, timeframe, timestamp, open, high, low, close, tick_volume, spread, real_volume)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(symbol, timeframe, timestamp) DO UPDATE SET
+                    open = excluded.open,
+                    high = excluded.high,
+                    low = excluded.low,
+                    close = excluded.close,
+                    tick_volume = excluded.tick_volume,
+                    spread = excluded.spread,
+                    real_volume = excluded.real_volume
+                """,
+                rows,
+            )
+        return len(rows)
+
+    def get_market_data(self, symbol: str, timeframe: str, limit: int = 500) -> pd.DataFrame:
+        """Load cached OHLCV bars sorted chronologically ascending."""
+        with self.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT timestamp, open, high, low, close, tick_volume, spread, real_volume
+                FROM market_data
+                WHERE symbol = ? AND timeframe = ?
+                ORDER BY timestamp DESC
+                LIMIT ?
+                """,
+                (symbol, timeframe, limit),
+            ).fetchall()
+        if not rows:
+            return pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "tick_volume", "spread", "real_volume"])
+        df = pd.DataFrame([dict(r) for r in rows])
+        df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True)
+        df = df.sort_values("timestamp").reset_index(drop=True)
+        return df
+
+    def get_latest_bar_timestamp(self, symbol: str, timeframe: str) -> str | None:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT MAX(timestamp) AS ts FROM market_data WHERE symbol = ? AND timeframe = ?",
+                (symbol, timeframe),
+            ).fetchone()
+        return row["ts"] if row and row["ts"] else None
+
+    # ------------------------------------------------------------------
+    # Technical, Fundamental, News, Calendar, Currency Strength
+    # ------------------------------------------------------------------
+    def insert_technical_analysis(self, record: dict[str, Any]) -> int:
+        with self.connection() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO technical_analysis (
+                    symbol, timeframe, timestamp, market_condition, trend_direction, trend_strength,
+                    ema_20, ema_50, ema_100, ema_200, atr, rsi, adx, macd, macd_signal,
+                    structure_json, liquidity_json, zones_json, smc_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record["symbol"],
+                    record["timeframe"],
+                    record["timestamp"],
+                    record["market_condition"],
+                    record["trend_direction"],
+                    float(record["trend_strength"]),
+                    record.get("ema_20"),
+                    record.get("ema_50"),
+                    record.get("ema_100"),
+                    record.get("ema_200"),
+                    record.get("atr"),
+                    record.get("rsi"),
+                    record.get("adx"),
+                    record.get("macd"),
+                    record.get("macd_signal"),
+                    _to_json(record.get("structure", {})),
+                    _to_json(record.get("liquidity", {})),
+                    _to_json(record.get("zones", {})),
+                    _to_json(record.get("smc", {})),
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def insert_fundamental_analysis(self, record: dict[str, Any]) -> int:
+        with self.connection() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO fundamental_analysis (entity, asset_type, outlook, bias_score, summary, drivers_json, analyzed_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record["entity"],
+                    record["asset_type"],
+                    record["outlook"],
+                    float(record["bias_score"]),
+                    record["summary"],
+                    _to_json(record.get("drivers", {})),
+                    record.get("analyzed_at", _utc_now_iso()),
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def upsert_news_article(self, article: dict[str, Any]) -> bool:
+        """Insert a news article if its deduplication hash does not exist."""
+        with self.connection() as conn:
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO news_articles (
+                    article_hash, title, source, source_credibility, published_at, url, summary,
+                    currencies_json, instruments_json, importance, expected_impact, sentiment, is_confirmed, raw_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    article["article_hash"],
+                    article["title"],
+                    article["source"],
+                    float(article.get("source_credibility", 0.5)),
+                    article["published_at"],
+                    article.get("url"),
+                    article.get("summary"),
+                    _to_json(article.get("currencies", [])),
+                    _to_json(article.get("instruments", [])),
+                    article.get("importance", "MEDIUM"),
+                    article.get("expected_impact", "NEUTRAL"),
+                    article.get("sentiment", "NEUTRAL"),
+                    1 if article.get("is_confirmed", True) else 0,
+                    _to_json(article.get("raw", {})),
+                ),
+            )
+            return cur.rowcount > 0
+
+    def get_recent_news(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM news_articles ORDER BY published_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def upsert_economic_event(self, event: dict[str, Any]) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO economic_events (
+                    event_hash, title, country, currency, scheduled_at, importance,
+                    actual, forecast, previous, source, impact_direction, status, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(event_hash) DO UPDATE SET
+                    actual = COALESCE(excluded.actual, economic_events.actual),
+                    forecast = COALESCE(excluded.forecast, economic_events.forecast),
+                    previous = COALESCE(excluded.previous, economic_events.previous),
+                    impact_direction = excluded.impact_direction,
+                    status = excluded.status,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    event["event_hash"],
+                    event["title"],
+                    event.get("country"),
+                    event["currency"],
+                    event["scheduled_at"],
+                    event.get("importance", "MEDIUM"),
+                    event.get("actual"),
+                    event.get("forecast"),
+                    event.get("previous"),
+                    event["source"],
+                    event.get("impact_direction", "NEUTRAL"),
+                    event.get("status", "SCHEDULED"),
+                    _utc_now_iso(),
+                ),
+            )
+
+    def get_economic_events(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM economic_events ORDER BY scheduled_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def insert_currency_strength_batch(self, records: list[dict[str, Any]]) -> None:
+        now = _utc_now_iso()
+        with self.connection() as conn:
+            conn.executemany(
+                """
+                INSERT INTO currency_strength (
+                    currency, technical_score, fundamental_score, combined_score, rank, momentum_delta, details_json, calculated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        r["currency"],
+                        float(r["technical_score"]),
+                        float(r["fundamental_score"]),
+                        float(r["combined_score"]),
+                        int(r["rank"]),
+                        float(r.get("momentum_delta", 0.0)),
+                        _to_json(r.get("details", {})),
+                        r.get("calculated_at", now),
+                    )
+                    for r in records
+                ],
+            )
+
+    def get_latest_currency_strength(self) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            latest = conn.execute("SELECT MAX(calculated_at) AS ts FROM currency_strength").fetchone()
+            if not latest or not latest["ts"]:
+                return []
+            rows = conn.execute(
+                "SELECT * FROM currency_strength WHERE calculated_at = ? ORDER BY rank ASC",
+                (latest["ts"],),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Signals, Trades, Executions, Screenshots
+    # ------------------------------------------------------------------
+    def insert_signal(self, signal: dict[str, Any]) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO signals (
+                    signal_id, symbol, broker_symbol, direction, decision, score, confidence,
+                    strategy_name, entry_price, sl_price, tp1_price, tp2_price, risk_reward,
+                    timeframe, evidence_json, reason, mode, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    signal["signal_id"],
+                    signal["symbol"],
+                    signal["broker_symbol"],
+                    signal["direction"],
+                    signal["decision"],
+                    float(signal["score"]),
+                    float(signal["confidence"]),
+                    signal["strategy_name"],
+                    signal.get("entry_price"),
+                    signal.get("sl_price"),
+                    signal.get("tp1_price"),
+                    signal.get("tp2_price"),
+                    signal.get("risk_reward"),
+                    signal["timeframe"],
+                    _to_json(signal.get("evidence", {})),
+                    signal["reason"],
+                    signal.get("mode", "DEMO"),
+                    signal.get("created_at", _utc_now_iso()),
+                ),
+            )
+
+    def get_signals(self, limit: int = 100, decision: str | None = None) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            if decision:
+                rows = conn.execute(
+                    "SELECT * FROM signals WHERE decision = ? ORDER BY created_at DESC LIMIT ?",
+                    (decision, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM signals ORDER BY created_at DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def insert_trade(self, trade: dict[str, Any]) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO trades (
+                    trade_id, signal_id, ticket, magic_number, symbol, broker_symbol, direction,
+                    volume, entry_price, sl_price, tp_price, tp2_price, current_price,
+                    open_risk_amount, open_risk_pct, status, mode, strategy_name, opened_at, metadata_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    trade["trade_id"],
+                    trade.get("signal_id"),
+                    trade.get("ticket"),
+                    int(trade["magic_number"]),
+                    trade["symbol"],
+                    trade["broker_symbol"],
+                    trade["direction"],
+                    float(trade["volume"]),
+                    float(trade["entry_price"]),
+                    float(trade["sl_price"]),
+                    float(trade["tp_price"]),
+                    trade.get("tp2_price"),
+                    trade.get("current_price", trade["entry_price"]),
+                    float(trade.get("open_risk_amount", 0.0)),
+                    float(trade.get("open_risk_pct", 0.0)),
+                    trade.get("status", "OPEN"),
+                    trade.get("mode", "DEMO"),
+                    trade["strategy_name"],
+                    trade.get("opened_at", _utc_now_iso()),
+                    _to_json(trade.get("metadata", {})),
+                ),
+            )
+
+    def update_trade_on_close(
+        self,
+        trade_id: str,
+        close_price: float,
+        profit: float,
+        commission: float,
+        swap: float,
+        r_multiple: float | None,
+        close_reason: str,
+        closed_at: str | None = None,
+    ) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                """
+                UPDATE trades
+                SET status = 'CLOSED',
+                    close_price = ?,
+                    current_price = ?,
+                    profit = ?,
+                    commission = ?,
+                    swap = ?,
+                    r_multiple = ?,
+                    close_reason = ?,
+                    closed_at = ?
+                WHERE trade_id = ?
+                """,
+                (
+                    close_price,
+                    close_price,
+                    profit,
+                    commission,
+                    swap,
+                    r_multiple,
+                    close_reason,
+                    closed_at or _utc_now_iso(),
+                    trade_id,
+                ),
+            )
+
+    def update_trade_live_state(
+        self,
+        trade_id: str,
+        current_price: float,
+        profit: float,
+        sl_price: float | None = None,
+        volume: float | None = None,
+    ) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                """
+                UPDATE trades
+                SET current_price = ?,
+                    profit = ?,
+                    sl_price = COALESCE(?, sl_price),
+                    volume = COALESCE(?, volume)
+                WHERE trade_id = ?
+                """,
+                (current_price, profit, sl_price, volume, trade_id),
+            )
+
+    def get_open_trades(self, mode: str | None = None) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            if mode:
+                rows = conn.execute(
+                    "SELECT * FROM trades WHERE status = 'OPEN' AND mode = ? ORDER BY opened_at DESC",
+                    (mode,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM trades WHERE status = 'OPEN' ORDER BY opened_at DESC"
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_trades(self, limit: int = 200, mode: str | None = None) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            if mode:
+                rows = conn.execute(
+                    "SELECT * FROM trades WHERE mode = ? ORDER BY opened_at DESC LIMIT ?",
+                    (mode, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM trades ORDER BY opened_at DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def insert_trade_execution(self, execution: dict[str, Any]) -> int:
+        with self.connection() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO trade_executions (
+                    trade_id, signal_id, ticket, order_id, deal_id, action_type, symbol, direction,
+                    requested_volume, filled_volume, requested_price, executed_price, sl_price, tp_price,
+                    slippage_points, retcode, comment, status, executed_at, raw_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    execution.get("trade_id"),
+                    execution.get("signal_id"),
+                    execution.get("ticket"),
+                    execution.get("order_id"),
+                    execution.get("deal_id"),
+                    execution["action_type"],
+                    execution["symbol"],
+                    execution["direction"],
+                    float(execution["requested_volume"]),
+                    float(execution.get("filled_volume", 0.0)),
+                    execution.get("requested_price"),
+                    execution.get("executed_price"),
+                    execution.get("sl_price"),
+                    execution.get("tp_price"),
+                    float(execution.get("slippage_points", 0.0)),
+                    int(execution["retcode"]),
+                    execution.get("comment"),
+                    execution["status"],
+                    execution.get("executed_at", _utc_now_iso()),
+                    _to_json(execution.get("raw", {})),
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def insert_screenshot(self, record: dict[str, Any]) -> int:
+        with self.connection() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO screenshots (signal_id, trade_id, symbol, stage, timeframe, file_path, created_at, metadata_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record.get("signal_id"),
+                    record.get("trade_id"),
+                    record["symbol"],
+                    record["stage"],
+                    record["timeframe"],
+                    record["file_path"],
+                    record.get("created_at", _utc_now_iso()),
+                    _to_json(record.get("metadata", {})),
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def get_screenshots(self, signal_id: str | None = None, trade_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            if signal_id:
+                rows = conn.execute(
+                    "SELECT * FROM screenshots WHERE signal_id = ? ORDER BY created_at DESC LIMIT ?",
+                    (signal_id, limit),
+                ).fetchall()
+            elif trade_id:
+                rows = conn.execute(
+                    "SELECT * FROM screenshots WHERE trade_id = ? ORDER BY created_at DESC LIMIT ?",
+                    (trade_id, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM screenshots ORDER BY created_at DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Account Snapshots, Risk Events, Strategy Performance, Logs, Config
+    # ------------------------------------------------------------------
+    def insert_account_snapshot(self, snap: dict[str, Any]) -> int:
+        with self.connection() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO account_snapshots (
+                    balance, equity, margin, free_margin, margin_level, floating_pl,
+                    daily_realized_pl, daily_drawdown_pct, max_drawdown_pct, open_positions_count, mode, captured_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    float(snap["balance"]),
+                    float(snap["equity"]),
+                    float(snap["margin"]),
+                    float(snap["free_margin"]),
+                    float(snap["margin_level"]),
+                    float(snap["floating_pl"]),
+                    float(snap.get("daily_realized_pl", 0.0)),
+                    float(snap.get("daily_drawdown_pct", 0.0)),
+                    float(snap.get("max_drawdown_pct", 0.0)),
+                    int(snap.get("open_positions_count", 0)),
+                    snap.get("mode", "DEMO"),
+                    snap.get("captured_at", _utc_now_iso()),
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def get_latest_account_snapshot(self) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            row = conn.execute("SELECT * FROM account_snapshots ORDER BY captured_at DESC, id DESC LIMIT 1").fetchone()
+        return dict(row) if row else None
+
+    def insert_risk_event(
+        self,
+        event_type: str,
+        severity: str,
+        message: str,
+        action_taken: str,
+        symbol: str | None = None,
+        details: dict[str, Any] | None = None,
+    ) -> int:
+        with self.connection() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO risk_events (event_type, severity, symbol, message, details_json, action_taken)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (event_type, severity, symbol, message, _to_json(details or {}), action_taken),
+            )
+            return int(cur.lastrowid)
+
+    def get_risk_events(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            rows = conn.execute("SELECT * FROM risk_events ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def upsert_strategy_performance(self, metrics: dict[str, Any]) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO strategy_performance (
+                    strategy_name, symbol, mode, total_trades, winning_trades, losing_trades,
+                    win_rate, profit_factor, net_profit, expectancy, avg_r_multiple,
+                    max_drawdown_pct, sharpe_ratio, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(strategy_name, symbol, mode) DO UPDATE SET
+                    total_trades = excluded.total_trades,
+                    winning_trades = excluded.winning_trades,
+                    losing_trades = excluded.losing_trades,
+                    win_rate = excluded.win_rate,
+                    profit_factor = excluded.profit_factor,
+                    net_profit = excluded.net_profit,
+                    expectancy = excluded.expectancy,
+                    avg_r_multiple = excluded.avg_r_multiple,
+                    max_drawdown_pct = excluded.max_drawdown_pct,
+                    sharpe_ratio = excluded.sharpe_ratio,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    metrics["strategy_name"],
+                    metrics["symbol"],
+                    metrics["mode"],
+                    int(metrics["total_trades"]),
+                    int(metrics["winning_trades"]),
+                    int(metrics["losing_trades"]),
+                    float(metrics["win_rate"]),
+                    float(metrics["profit_factor"]),
+                    float(metrics["net_profit"]),
+                    float(metrics["expectancy"]),
+                    float(metrics["avg_r_multiple"]),
+                    float(metrics["max_drawdown_pct"]),
+                    float(metrics["sharpe_ratio"]),
+                    _utc_now_iso(),
+                ),
+            )
+
+    def insert_system_log(
+        self,
+        level: str,
+        module: str,
+        message: str,
+        details: dict[str, Any] | None = None,
+    ) -> int:
+        with self.connection() as conn:
+            cur = conn.execute(
+                "INSERT INTO system_logs (level, module, message, details_json) VALUES (?, ?, ?, ?)",
+                (level, module, message, _to_json(details or {})),
+            )
+            return int(cur.lastrowid)
+
+    def get_system_logs(self, limit: int = 100, level: str | None = None) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            if level:
+                rows = conn.execute(
+                    "SELECT * FROM system_logs WHERE level = ? ORDER BY id DESC LIMIT ?",
+                    (level, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM system_logs ORDER BY id DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def set_config(self, key: str, value: Any, updated_by: str = "system") -> None:
+        with self.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO bot_configuration (key, value_json, updated_at, updated_by)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value_json = excluded.value_json,
+                    updated_at = excluded.updated_at,
+                    updated_by = excluded.updated_by
+                """,
+                (key, _to_json(value), _utc_now_iso(), updated_by),
+            )
+
+    def get_config(self, key: str, default: Any = None) -> Any:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT value_json FROM bot_configuration WHERE key = ?",
+                (key,),
+            ).fetchone()
+        if not row:
+            return default
+        return json.loads(row["value_json"])
