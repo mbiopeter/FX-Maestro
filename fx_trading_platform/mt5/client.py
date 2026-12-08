@@ -93,6 +93,9 @@ class RealMT5Backend:
     def copy_rates_from_pos(self, symbol: str, timeframe: int, start_pos: int, count: int) -> Any:
         return self._mt5.copy_rates_from_pos(symbol, timeframe, start_pos, count)
 
+    def copy_rates_range(self, symbol: str, timeframe: int, start: datetime, end: datetime) -> Any:
+        return self._mt5.copy_rates_range(symbol, timeframe, start, end)
+
     def copy_ticks_from(self, symbol: str, date_from: datetime, count: int, flags: int) -> Any:
         return self._mt5.copy_ticks_from(symbol, date_from, count, flags)
 
@@ -290,6 +293,18 @@ class MT5Client:
             raise ValueError(f"Unsupported timeframe: {timeframe}")
         self._backend.symbol_select(broker_symbol, True)
         rates = self._backend.copy_rates_from_pos(broker_symbol, tf_code, start_pos, count)
+        return self._rates_frame(rates)
+
+    def get_rates_range(self, broker_symbol: str, timeframe: str, start: datetime, end: datetime) -> pd.DataFrame:
+        reader = getattr(self._backend, "copy_rates_range", None)
+        if reader is None:
+            bars = self.get_rates(broker_symbol, timeframe, count=int((end - start).total_seconds() / TIMEFRAME_SECONDS[timeframe]) + 2)
+            return bars.loc[bars["timestamp"].between(start, end)]
+        self._backend.symbol_select(broker_symbol, True)
+        return self._rates_frame(reader(broker_symbol, TIMEFRAME_MAP[timeframe], start, end))
+
+    @staticmethod
+    def _rates_frame(rates: Any) -> pd.DataFrame:
         if rates is None or len(rates) == 0:
             return pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "tick_volume", "spread", "real_volume"])
         df = pd.DataFrame(rates)
