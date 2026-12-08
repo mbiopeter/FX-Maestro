@@ -1,0 +1,220 @@
+"""Centralized portfolio risk manager using actual MT5 broker specs and correlation/exposure limits."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+
+from fx_trading_platform.config.instruments import InstrumentDefinition, get_instrument_definition
+from fx_trading_platform.config.settings import RiskSettings, SessionSettings
+from fx_trading_platform.database.repository import TradingRepository
+from fx_trading_platform.mt5.models import AccountInfoData, PositionInfoData, SymbolSpec
+from fx_trading_platform.signals.signal_engine import SignalDecision, UnifiedSignal
+
+
+@dataclass(frozen=True)
+class RiskValidationResult:
+    approved: bool
+    volume: float
+    risk_amount: float
+    risk_pct: float
+    reasons: list[str] = field(default_factory=list)
+
+
+class PortfolioRiskManager:
+    """Validates every trade against equity, exposure, correlation, drawdown, margin, and session limits."""
+
+    def __init__(
+        self,
+        risk_settings: RiskSettings,
+        session_settings: SessionSettings,
+        repository: TradingRepository,
+        magic_number: int,
+    ) -> None:
+        self.risk = risk_settings
+        self.sessions = session_settings
+        self._repo = repository
+        self.magic_number = magic_number
+        self._peak_equity: float = 0.0
+        self._day_start_equity: float = 0.0
+        self._day_key: str = ""
+
+    def update_equity_baselines(self, account: AccountInfoData, now_utc: datetime | None = None) -> tuple[float, float]:
+        """Track high-water mark drawdown and daily loss drawdown."""
+        dt = now_utc or datetime.now(timezone.utc)
+        day_key = dt.strftime("%Y-%m-%d")
+        if day_key != self._day_key:
+            self._day_key = day_key
+            self._day_start_equity = account.balance
+        if account.equity > self._peak_equity:
+            self._peak_equity = account.equity
+
+        daily_dd = max(0.0, (self._day_start_equity - account.equity) / self._day_start_equity * 100.0) if self._day_start_equity > 0 else 0.0
+        max_dd = max(0.0, (self._peak_equity - account.equity) / self._peak_equity * 100.0) if self._peak_equity > 0 else 0.0
+        return round(daily_dd, 3), round(max_dd, 3)
+
+    def calculate_position_size(
+        self,
+        equity: float,
+        entry_price: float,
+        sl_price: float,
+        spec: SymbolSpec,
+        defn: InstrumentDefinition,
+        risk_pct: float | None = None,
+    ) -> tuple[float, float, str]:
+        """
+        Compute broker-accurate lot size from equity, SL distance, and broker tick_size/tick_value.
+        Never reuses Forex assumptions for XAUUSD/XAGUSD and never rounds up past risk limit.
+        """
+        eff_risk_pct = risk_pct if risk_pct is not None else self.risk.risk_per_trade_pct
+        risk_amount = equity * (eff_risk_pct / 100.0)
+        sl_dist = abs(entry_price - sl_price)
+        if sl_dist <= 0 or spec.trade_tick_size <= 0 or spec.trade_tick_value <= 0:
+            return 0.0, 0.0, "Invalid SL distance or broker tick specification"
+
+        ticks_at_risk = sl_dist / spec.trade_tick_size
+        loss_per_lot = ticks_at_risk * spec.trade_tick_value
+        if loss_per_lot <= 0:
+            return 0.0, 0.0, "Computed zero loss per lot"
+
+        raw_lots = risk_amount / loss_per_lot
+        step = spec.volume_step
+        floored_lots = math.floor(raw_lots / step + 1e-9) * step
+        precision = max(0, len(f"{step:.8f}".rstrip("0").split(".")[1]) if "." in f"{step:.8f}" else 0)
+        lots = round(floored_lots, precision)
+
+        if lots < spec.volume_min:
+            return 0.0, 0.0, (
+                f"Account equity ${equity:.2f} too small for min lot {spec.volume_min} "
+                f"at {defn.canonical} SL distance ({sl_dist:.4f}, 1-min-lot risk=${loss_per_lot * spec.volume_min:.2f} > ${risk_amount:.2f})"
+            )
+
+        lots = min(lots, spec.volume_max)
+        actual_risk = round(lots * loss_per_lot, 2)
+        return lots, actual_risk, "OK"
+
+    def validate_trade(
+        self,
+        signal: UnifiedSignal,
+        defn: InstrumentDefinition,
+        spec: SymbolSpec,
+        account: AccountInfoData,
+        open_positions: list[PositionInfoData],
+        now_utc: datetime | None = None,
+    ) -> RiskValidationResult:
+        """Centralized pre-execution risk validation."""
+        dt = now_utc or datetime.now(timezone.utc)
+        reasons: list[str] = []
+
+        if signal.decision not in (SignalDecision.BUY, SignalDecision.SELL):
+            return RiskValidationResult(False, 0.0, 0.0, 0.0, ["Signal decision is not actionable"])
+        if signal.entry_price is None or signal.sl_price is None or signal.tp1_price is None:
+            return RiskValidationResult(False, 0.0, 0.0, 0.0, ["Missing entry/SL/TP prices"])
+        if (signal.risk_reward or 0.0) + 1e-6 < self.risk.min_risk_reward:
+            reasons.append(f"R:R {signal.risk_reward} below minimum {self.risk.min_risk_reward}")
+
+        # 1. Session check
+        if self.sessions.enforce_sessions:
+            if dt.weekday() == 4 and dt.hour >= self.sessions.avoid_friday_late_utc_hour:
+                reasons.append("Late Friday session restriction active")
+            if defn.is_gold and not (self.sessions.gold_utc_start_hour <= dt.hour < self.sessions.gold_utc_end_hour):
+                reasons.append(f"Outside Gold trading hours ({self.sessions.gold_utc_start_hour}-{self.sessions.gold_utc_end_hour} UTC)")
+            elif not defn.is_gold and not (self.sessions.forex_utc_start_hour <= dt.hour <= self.sessions.forex_utc_end_hour):
+                reasons.append("Outside Forex trading session")
+
+        # 2. Drawdown & Daily loss
+        daily_dd, max_dd = self.update_equity_baselines(account, dt)
+        if daily_dd >= self.risk.daily_loss_limit_pct:
+            msg = f"Daily loss limit reached ({daily_dd:.2f}% >= {self.risk.daily_loss_limit_pct:.2f}%)"
+            reasons.append(msg)
+            self._repo.insert_risk_event("DAILY_LOSS_LIMIT", "CRITICAL", msg, "BLOCK_NEW_ENTRIES", defn.canonical)
+        if max_dd >= self.risk.max_drawdown_pct:
+            msg = f"Max drawdown limit reached ({max_dd:.2f}% >= {self.risk.max_drawdown_pct:.2f}%)"
+            reasons.append(msg)
+            self._repo.insert_risk_event("MAX_DRAWDOWN", "CRITICAL", msg, "BLOCK_NEW_ENTRIES", defn.canonical)
+
+        # 3. Consecutive losses protection
+        recent_closed = [t for t in self._repo.get_trades(limit=20, mode=signal.mode) if t["status"] == "CLOSED"]
+        consec_losses = 0
+        for t in recent_closed:
+            if float(t["profit"]) < 0:
+                consec_losses += 1
+            else:
+                break
+        if consec_losses >= self.risk.max_consecutive_losses:
+            msg = f"Consecutive loss guard active ({consec_losses} losses in a row)"
+            reasons.append(msg)
+            self._repo.insert_risk_event("CONSECUTIVE_LOSS_GUARD", "WARNING", msg, "BLOCK_NEW_ENTRIES", defn.canonical)
+
+        # 4. Margin protection
+        if account.margin > 0 and account.margin_level < self.risk.min_margin_level_pct:
+            reasons.append(f"Margin level {account.margin_level:.1f}% below min {self.risk.min_margin_level_pct:.1f}%")
+        if account.margin_free <= 0:
+            reasons.append("No free margin available")
+
+        # 5. Simultaneous positions & duplicate check
+        bot_positions = [p for p in open_positions if p.magic == self.magic_number]
+        if len(bot_positions) >= self.risk.max_simultaneous_positions:
+            reasons.append(f"Max simultaneous positions ({self.risk.max_simultaneous_positions}) reached")
+
+        for p in bot_positions:
+            if p.symbol == signal.broker_symbol:
+                reasons.append(f"Duplicate position guard: already holding {signal.broker_symbol} (ticket={p.ticket})")
+
+        # 6. Position sizing
+        lots, risk_amount, size_msg = self.calculate_position_size(
+            equity=account.equity,
+            entry_price=signal.entry_price,
+            sl_price=signal.sl_price,
+            spec=spec,
+            defn=defn,
+        )
+        if lots <= 0:
+            reasons.append(size_msg)
+
+        new_risk_pct = (risk_amount / account.equity * 100.0) if account.equity > 0 else 0.0
+
+        # 7. Aggregate open risk, currency exposure, and Gold exposure
+        open_trades_db = {t["ticket"]: t for t in self._repo.get_open_trades(mode=signal.mode) if t.get("ticket")}
+        agg_risk_pct = 0.0
+        currency_exposure: dict[str, float] = {}
+        gold_risk_pct = 0.0
+
+        for p in bot_positions:
+            db_t = open_trades_db.get(p.ticket)
+            pos_risk = float(db_t["open_risk_pct"]) if db_t else self.risk.risk_per_trade_pct
+            agg_risk_pct += pos_risk
+            p_canon = db_t["symbol"] if db_t else p.symbol[:6]
+            p_def = get_instrument_definition(p_canon)
+            if p_def:
+                if p_def.is_gold:
+                    gold_risk_pct += pos_risk
+                currency_exposure[p_def.base_currency] = currency_exposure.get(p_def.base_currency, 0.0) + pos_risk
+                currency_exposure[p_def.quote_currency] = currency_exposure.get(p_def.quote_currency, 0.0) + pos_risk
+
+        if agg_risk_pct + new_risk_pct > self.risk.max_aggregate_open_risk_pct + 1e-6:
+            reasons.append(
+                f"Aggregate open risk {agg_risk_pct + new_risk_pct:.2f}% exceeds limit {self.risk.max_aggregate_open_risk_pct:.2f}%"
+            )
+
+        if defn.is_gold and gold_risk_pct + new_risk_pct > self.risk.max_gold_exposure_pct + 1e-6:
+            reasons.append(f"Gold exposure {gold_risk_pct + new_risk_pct:.2f}% exceeds limit {self.risk.max_gold_exposure_pct:.2f}%")
+
+        for ccy in (defn.base_currency, defn.quote_currency):
+            projected = currency_exposure.get(ccy, 0.0) + new_risk_pct
+            if projected > self.risk.max_currency_exposure_pct + 1e-6:
+                reasons.append(f"Correlated {ccy} exposure {projected:.2f}% exceeds limit {self.risk.max_currency_exposure_pct:.2f}%")
+
+        if reasons:
+            self._repo.insert_risk_event(
+                "TRADE_REJECTED_BY_RISK",
+                "WARNING",
+                "; ".join(reasons),
+                "REJECT_ORDER",
+                defn.canonical,
+                {"signal_id": signal.signal_id, "score": signal.score},
+            )
+            return RiskValidationResult(False, 0.0, risk_amount, round(new_risk_pct, 3), reasons)
+
+        return RiskValidationResult(True, lots, risk_amount, round(new_risk_pct, 3), ["Risk checks passed"])
