@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 from fx_trading_platform.application.orchestrator import TradingOrchestrator
 from fx_trading_platform.config.settings import AppSettings, TradingMode
@@ -109,6 +110,10 @@ def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path):
         assert Path(s["file_path"]).exists()
 
     # Verify Restart & Recovery: new Orchestrator instance against same SQLite & broker state
+    ticket = int(gold_trade["ticket"])
+    backend.simulate_position_close(ticket, close_price=float(gold_trade["tp_price"]), reason="TP")
+    closing_deal = backend._deals.pop()
+    backend._deals.append(SimpleNamespace(**{**vars(closing_deal), "type": 2, "profit": 25_000.0}))
     orch_restarted = TradingOrchestrator(
         settings=settings,
         mt5_backend=backend,
@@ -118,14 +123,14 @@ def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path):
     assert orch_restarted.initialize() is True
     assert len(orch_restarted.repository.get_open_trades(mode="DEMO")) == len(open_trades)
 
-    # 15-17: Monitor position -> broker TP hit -> detect closure -> calculate performance -> update dashboard/journal
-    backend.simulate_position_close(int(gold_trade["ticket"]), close_price=float(gold_trade["tp_price"]), reason="TP")
-    rec = orch_restarted.position_monitor.reconcile(now_utc=now)
-    assert rec.closed_detected == 1
+    # Reconcile again when the broker makes the actual exit deal available.
+    backend._deals.append(closing_deal)
+    assert orch_restarted.initialize() is True
+    assert orch_restarted.position_monitor.reconcile(now_utc=now).closed_detected == 0
 
     closed_trades = orch_restarted.repository.get_trades(mode="DEMO")
     assert closed_trades[0]["status"] == "CLOSED"
-    assert closed_trades[0]["profit"] > 0
+    assert closed_trades[0]["profit"] == closing_deal.profit
 
     perf = PerformanceAnalytics(orch_restarted.repository).compute(mode="DEMO")
     assert perf.total_trades == 1

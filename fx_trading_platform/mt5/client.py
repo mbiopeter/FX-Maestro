@@ -106,6 +106,8 @@ class RealMT5Backend:
         return self._mt5.orders_get(**kwargs)
 
     def history_deals_get(self, date_from: datetime, date_to: datetime, **kwargs: Any) -> tuple[Any, ...] | None:
+        if "position" in kwargs:
+            return self._mt5.history_deals_get(position=kwargs["position"])
         return self._mt5.history_deals_get(date_from, date_to, **kwargs)
 
     def order_check(self, request: dict[str, Any]) -> Any:

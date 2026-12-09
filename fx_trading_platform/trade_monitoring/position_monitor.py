@@ -114,8 +114,7 @@ class PositionMonitor:
                 partial_done += int(did_ptp)
             else:
                 # Position no longer open on MT5 -> inspect history deals to compute realized P/L
-                self._finalize_closed_trade(trade, ref_now)
-                closed_count += 1
+                closed_count += int(self._finalize_closed_trade(trade, ref_now))
 
         # Also ensure any bot-magic MT5 positions opened before DB sync get tracked
         db_tickets = {int(t["ticket"]) for t in db_open if t.get("ticket")}
@@ -235,21 +234,29 @@ class PositionMonitor:
             self._repo.mark_partial_taken(trade["trade_id"])
         return filled and decision.action == "BREAKEVEN", filled and decision.action == "PARTIAL_TP"
 
-    def _finalize_closed_trade(self, trade: dict, ref_now: datetime) -> None:
+    def _finalize_closed_trade(self, trade: dict, ref_now: datetime) -> bool:
         ticket = int(trade["ticket"])
-        deals = self._mt5.get_history_deals(ref_now - timedelta(days=30), ref_now + timedelta(days=1), position_id=ticket)
+        opened_at = datetime.fromisoformat(trade["opened_at"])
+        history = self._mt5.get_history_deals(opened_at - timedelta(days=1), ref_now + timedelta(days=1), position_id=ticket)
+        deals = [
+            d for d in history
+            if d.position_id == ticket and d.symbol == trade["broker_symbol"] and d.type in (0, 1)
+        ]
         out_deals = [d for d in deals if d.entry in (1, 2, 3)]  # OUT / INOUT / OUT_BY
         total_profit = sum(d.profit for d in deals)
         total_comm = sum(d.commission for d in deals)
         total_swap = sum(d.swap for d in deals)
-        close_price = out_deals[-1].price if out_deals else float(trade.get("current_price") or trade["entry_price"])
-        close_reason = out_deals[-1].comment if (out_deals and out_deals[-1].comment) else "BROKER_CLOSED"
-        closed_at = out_deals[-1].time.strftime("%Y-%m-%dT%H:%M:%SZ") if out_deals else ref_now.strftime("%Y-%m-%dT%H:%M:%SZ")
+        if not out_deals:
+            return False
+        closing_deal = max(out_deals, key=lambda d: (d.time, d.ticket))
+        close_price = closing_deal.price
+        close_reason = closing_deal.comment or "BROKER_CLOSED"
+        closed_at = closing_deal.time.strftime("%Y-%m-%dT%H:%M:%SZ")
 
         risk_amt = float(trade.get("open_risk_amount") or 0.0)
         r_mult = round((total_profit + total_comm + total_swap) / risk_amt, 2) if risk_amt > 0 else None
 
-        self._repo.update_trade_on_close(
+        recorded = self._repo.update_trade_on_close(
             trade_id=trade["trade_id"],
             close_price=close_price,
             profit=round(total_profit, 2),
@@ -262,8 +269,11 @@ class PositionMonitor:
         logger.info("Detected closed trade %s (ticket=%s, profit=%.2f, R=%s)", trade["trade_id"], ticket, total_profit, r_mult)
         if self._on_closed:
             try:
+        if not recorded:
+            return False
                 updated = dict(trade)
                 updated.update({"close_price": close_price, "profit": total_profit, "r_multiple": r_mult, "close_reason": close_reason})
                 self._on_closed(updated)
             except Exception as exc:
                 logger.warning("on_position_closed callback failed: %s", exc)
+        return True

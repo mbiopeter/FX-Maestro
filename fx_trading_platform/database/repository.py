@@ -410,9 +410,9 @@ class TradingRepository:
         r_multiple: float | None,
         close_reason: str,
         closed_at: str | None = None,
-    ) -> None:
+    ) -> bool:
         with self.connection() as conn:
-            conn.execute(
+            result = conn.execute(
                 """
                 UPDATE trades
                 SET status = 'CLOSED',
@@ -424,7 +424,7 @@ class TradingRepository:
                     r_multiple = ?,
                     close_reason = ?,
                     closed_at = ?
-                WHERE trade_id = ?
+                WHERE trade_id = ? AND status = 'OPEN'
                 """,
                 (
                     close_price,
@@ -438,6 +438,7 @@ class TradingRepository:
                     trade_id,
                 ),
             )
+            return result.rowcount == 1
 
     def update_trade_live_state(
         self,
