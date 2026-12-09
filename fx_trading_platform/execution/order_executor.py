@@ -187,7 +187,9 @@ class OrderExecutor:
 
         # 10. order_check()
         before_check = perf_counter()
-        ok_check, check_code, check_msg = self._mt5.order_check(request)
+        ok_check, check_code, check_msg = self._mt5.order_check(
+            request, min_projected_margin_level=self.settings.risk.min_margin_level_pct,
+        )
         preflight_ms = (perf_counter() - before_check) * 1000
 
         def execution_quality(fill=None, volume=risk_res.volume, send_ms=None, verified=False):

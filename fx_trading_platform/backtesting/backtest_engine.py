@@ -456,8 +456,11 @@ class BacktestEngine:
                     )
                     approved = risk.validate_trade(filled_signal, defn, spec, account, [], now_utc=now)
                     margin_per_lot = spec.margin_initial or (entry / spec.trade_tick_size) * spec.trade_tick_value / cfg.leverage
-                    if (approved.approved and filled_signal.risk_reward + 1e-9 >= minimum
-                            and approved.volume * margin_per_lot <= account.margin_free):
+                    margin = approved.volume * margin_per_lot
+                    entry_cost = (spread + slip) / spec.trade_tick_size * spec.trade_tick_value * approved.volume
+                    projected_equity = balance - entry_cost
+                    if (approved.approved and filled_signal.risk_reward + 1e-9 >= minimum and margin < projected_equity
+                            and projected_equity * 100 >= margin * settings.risk.min_margin_level_pct):
                         analysis = analysis or director.evaluate(
                             defn, snap, mtf, sig, external.fundamentals, external.currency_strength_diff,
                             gold, blackout, now, external.macro_observations,

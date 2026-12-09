@@ -139,6 +139,10 @@ def test_distinct_forex_and_gold_lot_sizing(tmp_path: Path):
     assert abs(gold_risk - 100.0) < 1e-6
 
     fx = mapped["EURUSD"]
+    rm.risk.risk_per_trade_pct = 5.0
+    assert rm.calculate_position_size(10.0, 1.085, 1.0846, fx.spec, fx.definition)[:2] == (0.01, 0.40)
+    assert rm.calculate_position_size(10.0, 1.085, 1.0844, fx.spec, fx.definition)[:2] == (0.0, 0.0)
+    rm.risk.risk_per_trade_pct = 1.0
     for fixed_lots, expected in [(0.15, (0.15, 30.0)), (0.155, (0.0, 0.0)), (0.51, (0.0, 0.0))]:
         rm.risk.fixed_lot_size = fixed_lots
         assert rm.calculate_position_size(10_000.0, 1.085, 1.083, fx.spec, fx.definition)[:2] == expected

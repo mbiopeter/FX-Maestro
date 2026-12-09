@@ -78,11 +78,6 @@ class TradingOrchestrator:
         self.settings.ensure_directories()
 
         self.repository = TradingRepository(self.settings.resolved_db_path)
-        saved_risk = self.repository.get_config("risk_settings", {})
-        if "fixed_lot_size" in saved_risk:
-            self.settings.risk.fixed_lot_size = type(self.settings.risk).model_validate(
-                {"fixed_lot_size": saved_risk["fixed_lot_size"]}
-            ).fixed_lot_size
         self.reload_analysis_settings()
         configure_logging(self.settings.resolved_logs_dir, self.settings.log_level, self.repository)
 
@@ -396,6 +391,12 @@ class TradingOrchestrator:
     def reload_analysis_settings(self) -> None:
         """Apply persisted configuration before the next scan or historical run."""
         apply_analysis_configuration(self.settings, self.repository)
+        saved_risk = self.repository.get_config("risk_settings", {})
+        if saved_risk:
+            risk = self.settings.risk
+            validated = type(risk).model_validate({**risk.model_dump(), **saved_risk})
+            for field, value in validated.model_dump().items():
+                setattr(risk, field, value)
         if hasattr(self, "signal_engine"):
             self.signal_engine.settings = self.settings.signals
             self.position_monitor.management = self.settings.trade_management

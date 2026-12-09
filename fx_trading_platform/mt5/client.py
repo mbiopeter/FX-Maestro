@@ -426,13 +426,21 @@ class MT5Client:
             )
         return deals
 
-    def order_check(self, request: dict[str, Any]) -> tuple[bool, int, str]:
+    def order_check(self, request: dict[str, Any], *, min_projected_margin_level: float | None = None) -> tuple[bool, int, str]:
         res = self._backend.order_check(request)
         if res is None:
             code, msg = self._backend.last_error()
             return False, code, msg
         retcode = int(getattr(res, "retcode", -1))
         comment = str(getattr(res, "comment", ""))
+        if retcode == 0 and min_projected_margin_level is not None:
+            margin = getattr(res, "margin", None)
+            level = getattr(res, "margin_level", None)
+            free = getattr(res, "margin_free", None)
+            if free is not None and free <= 0:
+                return False, -1, "Projected free margin is not positive"
+            if margin is not None and margin > 0 and level is not None and level < min_projected_margin_level:
+                return False, -1, f"Projected margin level {level:.1f}% below minimum {min_projected_margin_level:.1f}%"
         return retcode == 0, retcode, comment
 
     def order_send(self, request: dict[str, Any]) -> OrderSendResultData:

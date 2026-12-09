@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 from fx_trading_platform.config.settings import MT5Settings
 from fx_trading_platform.database import TradingRepository
@@ -21,6 +22,18 @@ def test_mt5_connect_and_account_info():
     assert acct is not None
     assert acct.is_demo is True
     assert acct.balance == 15000.0
+
+
+def test_order_check_uses_projected_margin_for_new_entries(monkeypatch):
+    backend = MockMT5Backend()
+    client = MT5Client(MT5Settings(), backend=backend)
+    projection = SimpleNamespace(retcode=0, comment="Done", margin=9.45, margin_level=103.7, margin_free=.35)
+    monkeypatch.setattr(backend, "order_check", lambda request: projection)
+    ok, _, reason = client.order_check({}, min_projected_margin_level=200.0)
+    assert not ok and "103.7%" in reason
+    assert client.order_check({})[0]
+    projection.margin_level = 365.4
+    assert client.order_check({}, min_projected_margin_level=200.0)[0]
 
 
 def test_symbol_discovery_handles_suffixes_and_gold_priority():
