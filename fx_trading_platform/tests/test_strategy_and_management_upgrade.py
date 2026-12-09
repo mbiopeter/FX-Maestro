@@ -174,7 +174,7 @@ def test_position_isolation_and_live_reversal_execution(tmp_path, monkeypatch):
     tick.bid, tick.ask = 1.10122, 1.10134
     monkeypatch.setattr(monitoring, "reversal_evidence", lambda *args: STRONG)
     monitor = orch.position_monitor
-    monitor.management = TradeManagementSettings(breakeven_enabled=False)
+    monitor.management = TradeManagementSettings()
     stub_history = setup_bars("nr7")
     monkeypatch.setattr(monitor._analyzer, "analyze_timeframe", lambda *args: object())
     for offset in (0, 0, 5):
@@ -190,6 +190,11 @@ def test_position_isolation_and_live_reversal_execution(tmp_path, monkeypatch):
     assert {p.ticket for p in backend._positions} == {manual.order}
     with orch.repository.connection() as conn:
         event = conn.execute("SELECT * FROM trade_executions WHERE action_type='REVERSAL'").fetchone()
+        breakeven = conn.execute("SELECT * FROM trade_executions WHERE action_type='BREAKEVEN'").fetchone()
+    assert breakeven["ticket"] == bot.order and breakeven["status"] == "FILLED"
+    assert breakeven["requested_volume"] == breakeven["filled_volume"] == 0.0
+    assert breakeven["sl_price"] == 1.10012
+    assert breakeven["tp_price"] == 1.10212
     assert event["ticket"] == bot.order and event["status"] == "FILLED"
     audit = json.loads(event["raw_json"])
     assert audit["confidence"] == 75 and audit["confirmation_bars"] == 2
