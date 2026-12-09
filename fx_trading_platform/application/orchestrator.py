@@ -23,6 +23,7 @@ from fx_trading_platform.database import TradingRepository
 from fx_trading_platform.economic_calendar import EconomicCalendarService
 from fx_trading_platform.execution import OrderExecutor
 from fx_trading_platform.financial_engineering.director import FinancialAnalysis, FinancialEngineerIntelligenceDirector
+from fx_trading_platform.financial_engineering.reviews import review_trade
 from fx_trading_platform.financial_engineering.thesis import assess_thesis
 from fx_trading_platform.fundamental_analysis import FundamentalAnalysisEngine
 from fx_trading_platform.gold_analysis import GoldAnalysisEngine
@@ -163,6 +164,7 @@ class TradingOrchestrator:
 
         self.symbol_mapper.discover(include_exotics=self.settings.enable_exotic_pairs)
         self.position_monitor.reconcile(manage=False)
+        self._review_closed_trades(datetime.now(timezone.utc))
         self.refresh_intelligence()
         self._persist_control_state()
         return True
@@ -598,6 +600,7 @@ class TradingOrchestrator:
         managed = self.position_monitor.reconcile(
             now_utc=ref_now, manage=self.status != BotStatus.EMERGENCY_STOPPED, context=management_context
         )
+        self._review_closed_trades(ref_now)
 
         summary = CycleSummary(
             timestamp=ref_now.strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -631,6 +634,21 @@ class TradingOrchestrator:
                                        trade.get("thesis_state"))
             if assessment is not None and assessment.state != trade.get("thesis_state"):
                 self.repository.insert_thesis_transition(trade["trade_id"], as_of, assessment)
+
+    def _review_closed_trades(self, as_of: datetime) -> None:
+        mode = self.settings.trading_mode.value
+        try:
+            trades = self.repository.get_unreviewed_trades(mode, as_of)
+            for trade in trades:
+                try:
+                    executions = self.repository.get_trade_executions(mode, trade_id=trade["trade_id"])
+                    review = review_trade(trade, json.loads(trade["entry_analysis_json"] or "{}"),
+                                          executions, trade["thesis_state"])
+                    self.repository.insert_trade_review(review)
+                except Exception:
+                    logger.exception("Could not review trade %s", trade["trade_id"])
+        except Exception:
+            logger.exception("Could not load trades for advisory review")
 
     def _capture_lifecycle_chart(self, signal: UnifiedSignal, trade_id: str | None, stage: str) -> None:
         sym = signal.canonical_symbol

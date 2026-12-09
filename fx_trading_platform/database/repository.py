@@ -19,6 +19,7 @@ from fx_trading_platform.financial_engineering.quantitative import CalibrationRe
 
 if TYPE_CHECKING:
     from fx_trading_platform.financial_engineering.director import FinancialAnalysis
+    from fx_trading_platform.financial_engineering.reviews import PostTradeReview
     from fx_trading_platform.financial_engineering.thesis import ThesisAssessment
 
 
@@ -709,6 +710,35 @@ class TradingRepository:
                 (trade_id, as_of.isoformat(), assessment.state, _to_json(asdict(assessment)), trade_id, trade_id,
                  assessment.state, as_of.isoformat()),
             )
+
+    def get_unreviewed_trades(self, mode: str, as_of: datetime, limit: int = 50) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                """SELECT t.*, a.document_json AS entry_analysis_json, h.state AS thesis_state
+                   FROM trades t LEFT JOIN financial_analysis_snapshots a ON a.signal_id = t.signal_id
+                   LEFT JOIN financial_thesis_events h ON h.id = (
+                       SELECT max(e.id) FROM financial_thesis_events e WHERE e.trade_id = t.trade_id
+                       AND julianday(e.observed_at) <= julianday(t.closed_at)
+                   ) WHERE t.mode = ? AND t.status = 'CLOSED' AND julianday(t.closed_at) <= julianday(?)
+                   AND NOT EXISTS (SELECT 1 FROM financial_trade_reviews r WHERE r.trade_id = t.trade_id)
+                   ORDER BY t.closed_at DESC LIMIT ?""", (mode, as_of.isoformat(), limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def insert_trade_review(self, review: PostTradeReview) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                """INSERT OR IGNORE INTO financial_trade_reviews (trade_id, mode, closed_at, review_json)
+                   VALUES (?, ?, ?, ?)""", (review.trade_id, review.mode, review.closed_at, _to_json(asdict(review))),
+            )
+
+    def get_trade_reviews(self, mode: str, limit: int = 50) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT review_json FROM financial_trade_reviews WHERE mode = ? ORDER BY closed_at DESC LIMIT ?",
+                (mode, limit),
+            ).fetchall()
+        return [json.loads(row["review_json"]) for row in rows]
 
     def insert_risk_event(
         self,

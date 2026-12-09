@@ -140,6 +140,10 @@ def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path):
     closed_trades = orch_restarted.repository.get_trades(mode="DEMO")
     assert closed_trades[0]["status"] == "CLOSED"
     assert closed_trades[0]["profit"] == closing_deal.profit
+    reviews = orch_restarted.repository.get_trade_reviews("DEMO")
+    assert len(reviews) == 1
+    assert reviews[0]["trade_id"] == gold_trade["trade_id"]
+    assert reviews[0]["entry_thesis"] and reviews[0]["execution_quality"]["fill_verified"]
 
     perf = PerformanceAnalytics(orch_restarted.repository).compute(mode="DEMO")
     assert perf.total_trades == 1

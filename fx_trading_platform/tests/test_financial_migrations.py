@@ -15,4 +15,4 @@ def test_financial_migration_preserves_existing_configuration(tmp_path):
     assert repo.get_config("sentinel") == 42
     assert repo.get_financial_analysis("unknown") is None
     with repo.connection() as conn:
-        assert [row[0] for row in conn.execute("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2, 3, 4]
+        assert [row[0] for row in conn.execute("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2, 3, 4, 5]
