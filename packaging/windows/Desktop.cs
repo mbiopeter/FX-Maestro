@@ -1,6 +1,4 @@
-using System;
-using System.ComponentModel;
-using System.Diagnostics;
+﻿using System;
 using System.Drawing;
 using System.IO;
 using System.Net.Http;
@@ -15,15 +13,16 @@ internal sealed class Desktop : Form
     private const string ServiceName = "FXMaestro";
     private const string Dashboard = "http://127.0.0.1:18753/fx-maestro/";
     private readonly WebView2 view = new WebView2 { Dock = DockStyle.Fill, Visible = false };
-    private readonly Label status = new Label { AutoSize = true };
-    private readonly Button start = new Button { Text = "Start service", AutoSize = true };
-    private readonly Timer timer = new Timer { Interval = 2000 };
+    private readonly StartupScreen startup = new StartupScreen { Dock = DockStyle.Fill };
+    private readonly Timer timer = new Timer { Interval = 1200 };
     private readonly HttpClient client = new HttpClient(new HttpClientHandler { UseProxy = false })
     {
         Timeout = TimeSpan.FromSeconds(2)
     };
     private bool checking;
-    private bool connected;
+    private bool navigating;
+    private bool pageLoaded;
+    private DateTime navigationStarted;
 
     [STAThread]
     private static void Main()
@@ -37,17 +36,11 @@ internal sealed class Desktop : Form
     private Desktop()
     {
         Text = "FX-Maestro";
+        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Size = new Size(1440, 960);
         MinimumSize = new Size(720, 500);
-        var bar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(8) };
-        status.Text = "Opening FX-Maestro...";
-        status.Margin = new Padding(6, 8, 6, 6);
-        start.Enabled = false;
-        bar.Controls.Add(start);
-        bar.Controls.Add(status);
         Controls.Add(view);
-        Controls.Add(bar);
-        start.Click += StartService;
+        Controls.Add(startup);
         Shown += InitializeDashboard;
         timer.Tick += async (sender, args) => await CheckService();
         FormClosed += (sender, args) => { timer.Dispose(); client.Dispose(); };
@@ -60,100 +53,116 @@ internal sealed class Desktop : Form
             string profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "FX-Maestro", "WebView2");
             var environment = await CoreWebView2Environment.CreateAsync(null, profile);
+            if (IsDisposed)
+                return;
             await view.EnsureCoreWebView2Async(environment);
+            if (IsDisposed)
+                return;
             view.CoreWebView2.NavigationCompleted += (source, result) =>
             {
-                if (!result.IsSuccess)
-                    connected = false;
+                if (!navigating)
+                    return;
+                navigating = false;
+                pageLoaded = result.IsSuccess;
             };
             timer.Start();
             await CheckService();
         }
         catch (Exception ex)
         {
-            status.Text = "Unable to open the desktop dashboard. " + ex.Message;
+            if (!IsDisposed)
+                startup.ShowMessage("Unable to open the dashboard", ex.Message);
         }
     }
 
     private async Task CheckService()
     {
-        if (checking)
+        if (checking || IsDisposed)
             return;
         checking = true;
         try
         {
             using (var service = new ServiceController(ServiceName))
             {
-                var state = service.Status;
-                start.Enabled = state == ServiceControllerStatus.Stopped;
-                if (state == ServiceControllerStatus.Running)
+                if (service.Status == ServiceControllerStatus.Stopped)
                 {
-                    using (var response = await client.GetAsync(Dashboard + "_stcore/health"))
-                    {
-                        if (response.IsSuccessStatusCode && (await response.Content.ReadAsStringAsync()).Trim() == "ok")
-                        {
-                            if (!connected && !IsDisposed)
-                                view.CoreWebView2.Navigate(Dashboard);
-                            connected = true;
-                            view.Visible = true;
-                            status.Text = "Service running";
-                            return;
-                        }
-                    }
+                    ShowStartup();
+                    startup.ShowMessage("Trading service is stopped",
+                        "Open Windows Services and start FX-Maestro Trading Service.");
+                    return;
                 }
-                status.Text = state == ServiceControllerStatus.Stopped
-                    ? "Service stopped. Select Start service to run it."
-                    : "Waiting for the trading dashboard. Check ProgramData\\FX-Maestro\\logs if this persists.";
+                startup.ShowAnimation();
+                if (service.Status != ServiceControllerStatus.Running)
+                {
+                    ShowStartup();
+                    return;
+                }
             }
+
+            using (var response = await client.GetAsync(Dashboard + "_stcore/health"))
+            {
+                string health = await response.Content.ReadAsStringAsync();
+                if (!IsDisposed && response.IsSuccessStatusCode && health.Trim() == "ok")
+                {
+                    await OpenDashboard();
+                    return;
+                }
+            }
+            ShowStartup();
         }
         catch (HttpRequestException)
         {
-            status.Text = "Waiting for the trading dashboard. Check ProgramData\\FX-Maestro\\logs if this persists.";
+            ShowStartup();
         }
         catch (TaskCanceledException)
         {
-            status.Text = "Waiting for the trading dashboard.";
+            ShowStartup();
         }
         catch (InvalidOperationException)
         {
-            status.Text = "Windows could not read the FX-Maestro service status.";
+            if (IsDisposed)
+                return;
+            ShowStartup();
+            startup.ShowMessage("Windows service unavailable",
+                "Check FX-Maestro Trading Service in Windows Services.");
         }
         finally
         {
             checking = false;
         }
-        connected = false;
-        view.Visible = false;
     }
 
-    private void StartService(object sender, EventArgs args)
+    private async Task OpenDashboard()
     {
-        try
+        if (view.Visible || navigating)
+            return;
+        if (!pageLoaded)
         {
-            using (var service = new ServiceController(ServiceName))
-                service.Start();
+            navigating = true;
+            navigationStarted = DateTime.UtcNow;
+            view.CoreWebView2.Navigate(Dashboard);
+            return;
         }
-        catch (InvalidOperationException ex)
+
+        string ready = await view.CoreWebView2.ExecuteScriptAsync(
+            "Boolean(document.querySelector('.terminal-brand, [data-testid=stException]'))");
+        if (!IsDisposed && (ready == "true" || DateTime.UtcNow - navigationStarted > TimeSpan.FromSeconds(30)))
         {
-            var error = ex.InnerException as Win32Exception;
-            if (error == null || error.NativeErrorCode != 5)
-            {
-                MessageBox.Show(this, ex.Message, Text);
-                return;
-            }
-            try
-            {
-                Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "sc.exe"), "start FXMaestro")
-                {
-                    Verb = "runas",
-                    UseShellExecute = true,
-                    WindowStyle = ProcessWindowStyle.Hidden
-                }).Dispose();
-            }
-            catch (Win32Exception elevationError)
-            {
-                MessageBox.Show(this, elevationError.Message, Text);
-            }
+            view.Visible = true;
+            startup.Visible = false;
         }
+    }
+
+    private void ShowStartup()
+    {
+        if (IsDisposed)
+            return;
+        bool cancelNavigation = navigating;
+        navigating = false;
+        pageLoaded = false;
+        if (cancelNavigation)
+            view.CoreWebView2.Stop();
+        view.Visible = false;
+        startup.Visible = true;
     }
 }

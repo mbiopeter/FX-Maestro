@@ -11,6 +11,8 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputDir={#OutputPath}
 OutputBaseFilename=FX-Maestro-Setup
+SetupIconFile={#AppIcon}
+UninstallDisplayIcon={app}\FX-Maestro.exe
 Compression=lzma2/fast
 SolidCompression=yes
 

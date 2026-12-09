@@ -105,10 +105,13 @@ $core = Join-Path $assemblyDir 'Microsoft.Web.WebView2.Core.dll'
 $forms = Join-Path $assemblyDir 'Microsoft.Web.WebView2.WinForms.dll'
 Copy-Item -LiteralPath $core, $forms, (Join-Path $sdk 'runtimes\win-x64\native\WebView2Loader.dll') -Destination $desktop
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$brand = Join-Path $root 'fx_trading_platform\dashboard\assets'
+$appIcon = Join-Path $brand 'fx-maestro.ico'
+Copy-Item -LiteralPath (Join-Path $brand 'fx-maestro.png') -Destination $desktop
 Invoke-Tool $compiler @('/nologo', '/target:winexe', '/platform:x64',
-    "/out:$desktop\FX-Maestro.exe", "/reference:$core", "/reference:$forms",
+    "/out:$desktop\FX-Maestro.exe", "/win32icon:$appIcon", "/reference:$core", "/reference:$forms",
     '/reference:System.Net.Http.dll', '/reference:System.ServiceProcess.dll',
-    (Join-Path $packaging 'Desktop.cs'))
+    (Join-Path $packaging 'Desktop.cs'), (Join-Path $packaging 'StartupScreen.cs'))
 
 $wrapper = Get-BuildDownload 'https://github.com/winsw/winsw/releases/download/v2.12.0/WinSW-x64.exe' 'WinSW-2.12.0-x64.exe'
 Copy-Item -LiteralPath $wrapper -Destination (Join-Path $service 'FXMaestroService.exe')
@@ -119,6 +122,6 @@ $bootstrapper = Get-BuildDownload 'https://go.microsoft.com/fwlink/p/?LinkId=212
 Copy-Item -LiteralPath $bootstrapper -Destination $stage
 
 Write-Host 'Compiling the Windows setup executable...'
-Invoke-Tool $InnoCompiler @("/DReleaseVersion=$Version", "/DStage=$stage", "/DBuildId=$buildId",
-    "/DOutputPath=$output", (Join-Path $packaging 'setup.iss'))
+Invoke-Tool $InnoCompiler @('/Q', "/DReleaseVersion=$Version", "/DStage=$stage", "/DBuildId=$buildId",
+    "/DOutputPath=$output", "/DAppIcon=$appIcon", (Join-Path $packaging 'setup.iss'))
 Write-Host "Installer created at $output\FX-Maestro-Setup.exe"
