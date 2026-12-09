@@ -1,5 +1,6 @@
 """Local TradingView charts backed exclusively by MT5 and recorded trade data."""
 
+from contextlib import contextmanager
 from functools import lru_cache
 from datetime import timedelta
 from pathlib import Path
@@ -170,4 +171,25 @@ def render_price_chart(bars: pd.DataFrame, *, key: str, height: int, dark: bool 
                        analysis: dict | None = None, show_layers: bool = False) -> None:
     data = chart_data(bars, height=height, dark=dark, trade=trade, plan=plan,
                       analysis=analysis, show_layers=show_layers)
-    _chart_component()(data=data, key=key, height="content")
+    import streamlit as st
+
+    with chart_panel(st, key):
+        _chart_component()(data=data, key=key, height="content")
+
+
+@contextmanager
+def chart_panel(st, key):
+    """Expand a chart inside the terminal viewport, below the sticky header."""
+    state_key = "expanded_chart_key"
+    expanded = st.session_state.get(state_key) == key
+
+    def toggle():
+        st.session_state[state_key] = None if expanded else key
+
+    with st.container(key="expanded_chart" if expanded else f"chart_panel_{key}", gap="xsmall"):
+        st.button(
+            "Exit full screen" if expanded else "Full screen",
+            icon=":material/fullscreen_exit:" if expanded else ":material/fullscreen:",
+            key=f"expand_chart_{key}", on_click=toggle, type="tertiary",
+        )
+        yield expanded

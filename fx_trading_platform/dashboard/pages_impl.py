@@ -19,11 +19,19 @@ from fx_trading_platform.application.orchestrator import TradingOrchestrator
 from fx_trading_platform.config.instruments import get_instrument_definition
 from fx_trading_platform.strategies import ALL_STRATEGIES, DEFAULT_SELECTION, LEGACY_DETAILS
 from fx_trading_platform.strategies.additional import CandleStrategy
-from fx_trading_platform.dashboard.charts import BUY, PRICE_HISTORY, SELL, historical_candles, live_candles, render_price_chart
+from fx_trading_platform.dashboard.charts import (
+    BUY, PRICE_HISTORY, SELL, chart_panel, historical_candles, live_candles, render_price_chart,
+)
 from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
 from fx_trading_platform.reporting import PerformanceAnalytics
 
 logger = logging.getLogger(__name__)
+NAIROBI = ZoneInfo("Africa/Nairobi")
+
+
+def _nairobi_time(value: Any, format_string: str = "%Y-%m-%d %H:%M:%S EAT") -> str:
+    timestamp = pd.to_datetime(value, utc=True, errors="coerce")
+    return "" if pd.isna(timestamp) else timestamp.tz_convert(NAIROBI).strftime(format_string)
 
 
 def build_overview_metrics(orch: TradingOrchestrator) -> dict[str, Any]:
@@ -115,7 +123,7 @@ def build_market_monitor_rows(orch: TradingOrchestrator) -> tuple[pd.DataFrame, 
             "Spread": round(spread, 3) if spread is not None else None,
             "H1 ATR": h1.indicators.atr_14 if h1 and h1.indicators else None,
             "Quote": "Stale" if stale else "Live" if tick else "Unavailable",
-            "Tick Time (UTC)": tick.time.strftime("%H:%M:%S") if tick else None,
+            "Tick Time (EAT)": _nairobi_time(tick.time, "%H:%M:%S") if tick else None,
             "D1/H4 Trend": d1_h4,
             "H1/M30/M15": h1_m15,
             "Fundamental": orch._latest_fund_summaries.get(sym, "UNAVAILABLE")[:45],
@@ -206,7 +214,7 @@ def render_dashboard(orch: TradingOrchestrator) -> None:
             f'<span>{orch.settings.trading_mode.value} | {orch.status.value.replace("_", " ")}</span>'
             f'<span class="status-{"up" if news_ok else "muted"}">NEWS {"OK" if news_ok else "LIMITED"}</span>'
             f'<span class="status-{"up" if calendar_ok else "muted"}">CALENDAR {"OK" if calendar_ok else "LIMITED"}</span>'
-            f'<span>UTC {now:%H:%M:%S}</span>'
+            f'<span>Nairobi {now.astimezone(NAIROBI):%H:%M:%S} EAT</span>'
             f'<strong>{"SCANNING | " if orch.scan_in_progress else ""}NEXT SCAN {countdown}</strong></div>',
             unsafe_allow_html=True,
         )
@@ -226,7 +234,7 @@ def _render_ticker(st: Any, orch: TradingOrchestrator) -> None:
         f'<span><b>NEWS</b> {escape(str(item["title"]))}</span>' for item in news
     ] or ['<span><b>NEWS</b> No stored headlines</span>']
     agenda = [
-        f'<span><b>{escape(str(event["currency"]))} | {pd.to_datetime(event["scheduled_at"], utc=True):%d %b %H:%M} UTC</b> '
+        f'<span><b>{escape(str(event["currency"]))} | {_nairobi_time(event["scheduled_at"], "%d %b %H:%M EAT")}</b> '
         f'{escape(str(event["title"]))}</span>'
         for event in upcoming
     ] or ['<span><b>CALENDAR</b> No upcoming events in the feed</span>']
@@ -297,7 +305,11 @@ def _paged_table(
     page = max(0, min(st.session_state.get(state, 0), pages - 1))
     st.session_state[state] = page
     start = page * page_size
-    table = frame.iloc[start:start + page_size].style
+    visible = frame.iloc[start:start + page_size].copy()
+    for column in ("created_at", "opened_at", "closed_at"):
+        if column in visible:
+            visible[column] = visible[column].map(_nairobi_time)
+    table = visible.style
 
     def decision_style(value: str) -> str:
         color = {"BUY": BUY, "SELL": SELL, "REJECT": SELL, "WAIT": "#ff2e93"}.get(value)
@@ -372,7 +384,9 @@ def _render_gold(st: Any, orch: TradingOrchestrator, metals: pd.DataFrame) -> No
             xaxis={"showgrid": False, "nticks": 4},
             yaxis={"range": [bars["close"].min() * .999, bars["close"].max() * 1.001], "side": "right", "nticks": 4},
         )
-        st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+        with chart_panel(st, "gold_overview") as expanded:
+            st.plotly_chart(fig, width="stretch", height="stretch" if expanded else "content",
+                            config={"displayModeBar": False})
     else:
         st.caption("Hourly chart history appears after a scan.")
     c1, c2 = st.columns(2)
@@ -427,15 +441,11 @@ def _page_overview(st: Any, orch: TradingOrchestrator, ov: dict[str, Any]) -> No
     st.markdown(f'<div class="account-grid">{cards_html}</div>', unsafe_allow_html=True)
     if not ov["account_available"]:
         st.caption("MT5 account data unavailable.")
-    st.caption(
-        f'Free margin {currency}{ov["free_margin"]:,.2f} | Margin level {ov["margin_level"]:.1f}% | '
-        f'Daily drawdown {ov["daily_drawdown_pct"]:.2f}% | Profit factor {ov["profit_factor"]:.2f}'
-    )
     forex, metals = build_market_monitor_rows(orch)
     with st.container(key="overview_grid", gap="small"):
         with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center", gap="xsmall"):
             st.caption("MARKET WORKSPACE")
-            with st.popover("Workspace layout", icon=":material/view_column:"):
+            with st.popover("Workspace layout", icon=":material/view_column:", key="workspace_layout"):
                 layout = st.radio("Panel layout", ["Market Watch left", "Market Watch right", "Chart first"])
                 chart_height = st.slider("Chart height (px)", 230, 590, 330, step=20)
         if layout == "Chart first":
@@ -483,7 +493,7 @@ def _page_overview(st: Any, orch: TradingOrchestrator, ov: dict[str, Any]) -> No
                 tone = {"BUY": "up", "SELL": "down"}.get(decision, "flat")
                 _compact_row(
                     st, f'{signal["symbol"]} {decision}', str(signal["strategy_name"]),
-                    f'{signal["score"]:.1f}/100 | {signal["created_at"]}', tone=tone,
+                    f'{signal["score"]:.1f}/100 | {_nairobi_time(signal["created_at"])}', tone=tone,
                 )
             if not signals:
                 st.caption("No signals recorded yet.")
@@ -493,7 +503,7 @@ def _page_overview(st: Any, orch: TradingOrchestrator, ov: dict[str, Any]) -> No
             for event in events:
                 _compact_row(
                     st, f'{event["severity"]} {event["event_type"]}', str(event["message"]),
-                    f'{event["symbol"] or ""} {event["created_at"]}'.strip(),
+                    f'{event["symbol"] or ""} {_nairobi_time(event["created_at"])}'.strip(),
                 )
             if not events:
                 st.caption("No risk events recorded.")
@@ -587,13 +597,14 @@ def _page_signals(st: Any, orch: TradingOrchestrator) -> None:
     shots = orch.repository.get_screenshots(signal_id=selected_id)
     for sh in shots:
         if Path(sh["file_path"]).exists():
-            st.image(sh["file_path"], caption=f"{sh['stage']} | {sh['created_at']}", width="stretch")
+            with chart_panel(st, f"signal_image_{sh['file_path']}"):
+                st.image(sh["file_path"], caption=f"{sh['stage']} | {_nairobi_time(sh['created_at'])}", width="stretch")
 
 
 def _page_news_fundamental(st: Any, orch: TradingOrchestrator) -> None:
     with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
         st.subheader("News and Fundamental Intelligence")
-        refresh = st.button("Refresh News & Economic Calendar")
+        refresh = st.button("Refresh News & Economic Calendar", key="refresh_intelligence")
     if refresh:
         try:
             orch.refresh_intelligence()
@@ -630,7 +641,8 @@ def _page_news_fundamental(st: Any, orch: TradingOrchestrator) -> None:
                 _compact_row(
                     st, f'{event["currency"]} | {event["title"]}',
                     " | ".join(part for part in (event["importance"], values, event["impact_direction"]) if part),
-                    str(event["scheduled_at"]),
+                    _nairobi_time(event["scheduled_at"]),
+                    tone="high-impact" if event["importance"] == "HIGH" else "flat",
                 )
             if not rows:
                 st.caption("No economic events available.")
@@ -643,9 +655,79 @@ def _page_news_fundamental(st: Any, orch: TradingOrchestrator) -> None:
                 detail = " | ".join(filter(None, (
                     item["source"], item["importance"], item["sentiment"], item["expected_impact"], currencies,
                 )))
-                _compact_row(st, str(item["title"]), detail, str(item["published_at"]))
+                _compact_row(
+                    st, str(item["title"]), detail, _nairobi_time(item["published_at"]),
+                    tone="high-impact" if item["importance"] == "HIGH" else "flat",
+                )
             if not news:
                 st.caption("No headlines available.")
+
+    _render_high_impact_cards(st, rows, news)
+
+
+def _render_high_impact_cards(st: Any, events: list[dict], news: list[dict]) -> None:
+    st.markdown("#### High-Impact Briefing")
+    events = [event for event in events if event["importance"] == "HIGH"]
+    news = [article for article in news if article["importance"] == "HIGH"]
+    if not events and not news:
+        st.caption("No high-impact items in the current calendar or news feed.")
+        return
+
+    calendar, headlines = st.columns(2, gap="small")
+    for event in events:
+        currency = str(event["currency"])
+        actual, forecast = event.get("actual"), event.get("forecast")
+        direction = event.get("impact_direction")
+        if actual is None:
+            expectation = f" The consensus forecast is {forecast}." if forecast is not None else ""
+            impact = (
+                f"{currency} pairs may see wider spreads and faster price moves around the release."
+                f"{expectation} The actual reading and any revisions will help determine the direction."
+            )
+        elif direction in ("BULLISH", "BEARISH") and forecast is not None:
+            bias = "support" if direction == "BULLISH" else "put pressure on"
+            impact = (
+                f"The release came in at {actual} against a forecast of {forecast}. "
+                f"The platform's surprise model reads that as likely to {bias} {currency}. "
+                "Watch the price reaction for confirmation."
+            )
+        elif forecast is None:
+            impact = f"The reported reading was {actual}. A consensus forecast is unavailable to assess the surprise for {currency}."
+        else:
+            impact = f"The reported reading was {actual} against {forecast}. The platform found no clear directional surprise for {currency}."
+        with calendar.container(border=True, gap="xsmall"):
+            st.markdown(
+                f'<strong class="high-impact-title">{escape(currency)} · {escape(str(event["title"]))}</strong>',
+                unsafe_allow_html=True,
+            )
+            st.caption(_nairobi_time(event["scheduled_at"]))
+            st.text(impact)
+
+    for article in news:
+        assets = ", ".join(dict.fromkeys(
+            json.loads(article.get("currencies_json") or "[]")
+            + json.loads(article.get("instruments_json") or "[]")
+        ))
+        direction = article.get("expected_impact")
+        subject = assets or "the markets covered by the headline"
+        if direction == "BULLISH":
+            impact = f"The feed flags potential support for {subject}."
+        elif direction == "BEARISH":
+            impact = f"The feed flags potential downward pressure on {subject}."
+        elif direction == "MIXED":
+            impact = f"The feed indicates mixed effects for {subject}. Price swings may increase as traders react."
+        else:
+            impact = f"The feed provides no directional bias for {subject}. Watch for a price or volatility reaction."
+        with headlines.container(border=True, gap="xsmall"):
+            st.markdown(
+                f'<strong class="high-impact-title">{escape(str(article["title"]))}</strong>',
+                unsafe_allow_html=True,
+            )
+            st.caption(f'{article["source"]} · {_nairobi_time(article["published_at"])}')
+            summary = str(article.get("summary") or "").strip()
+            if summary and summary != article["title"]:
+                st.text(summary)
+            st.text(impact)
 
 
 def _page_open_positions(st: Any, orch: TradingOrchestrator, *, show_chart: bool = True) -> None:
@@ -751,27 +833,30 @@ def _page_performance(st: Any, orch: TradingOrchestrator) -> None:
         )
         run_backtest = action.button("Run Causal Historical Backtest", width="stretch")
     if run_backtest:
-        mapped = orch.symbol_mapper.get(bt_sym)
-        if mapped:
-            with st.spinner("Replaying closed historical candles"):
-                res = orch.backtest(bt_sym)
-            with st.container(border=True, gap="xsmall"):
-                st.subheader("Backtest Results")
-                if res.missing_timeframes:
-                    st.warning("Missing closed history for " + ", ".join(res.missing_timeframes))
-                    return
-                st.caption("MT5 bid-bar replay with modeled costs. Where sufficient archived coverage exists, replay uses macro context and calendar observations available at each decision.")
-                metrics_data = vars(res.metrics).copy()
-                breakdown = metrics_data.pop("by_strategy")
-                st.markdown(_detail_fields(metrics_data), unsafe_allow_html=True)
-                if breakdown:
-                    with st.expander("Backtest Strategy Breakdown"):
-                        st.markdown(_detail_fields(breakdown), unsafe_allow_html=True)
-            fig = go.Figure(go.Scatter(y=res.equity_curve, mode="lines", name="Backtest Equity"))
-            fig.update_layout(height=280, margin=dict(l=20, r=20, t=30, b=20))
-            st.plotly_chart(fig, width="stretch")
+        if orch.symbol_mapper.get(bt_sym):
+            with st.container(key="backtest_spinner"), st.spinner("Replaying closed historical candles"):
+                st.session_state["backtest_result"] = (bt_sym, orch.backtest(bt_sym))
         else:
             st.toast("Backtest instrument unavailable from MT5.", icon=":material/warning:")
+    saved = st.session_state.get("backtest_result")
+    if saved and saved[0] == bt_sym:
+        res = saved[1]
+        with st.container(border=True, gap="xsmall"):
+            st.subheader("Backtest Results")
+            if res.missing_timeframes:
+                st.warning("Missing closed history for " + ", ".join(res.missing_timeframes))
+                return
+            st.caption("MT5 bid-bar replay with modeled costs. Where sufficient archived coverage exists, replay uses macro context and calendar observations available at each decision.")
+            metrics_data = vars(res.metrics).copy()
+            breakdown = metrics_data.pop("by_strategy")
+            st.markdown(_detail_fields(metrics_data), unsafe_allow_html=True)
+            if breakdown:
+                with st.expander("Backtest Strategy Breakdown"):
+                    st.markdown(_detail_fields(breakdown), unsafe_allow_html=True)
+        fig = go.Figure(go.Scatter(y=res.equity_curve, mode="lines", name="Backtest Equity"))
+        fig.update_layout(height=280, margin=dict(l=20, r=20, t=30, b=20))
+        with chart_panel(st, f"backtest_equity_{bt_sym}") as expanded:
+            st.plotly_chart(fig, width="stretch", height="stretch" if expanded else "content")
 
 
 def _page_configuration(st: Any, orch: TradingOrchestrator) -> None:
@@ -830,10 +915,10 @@ def _strategy_settings(st: Any, orch: TradingOrchestrator) -> None:
         for name, enabled in values.items():
             st.session_state[prefix + name] = enabled
 
-    controls = st.columns(3, gap="small")
-    controls[0].button("Select all", on_click=select, args=({name: True for name in DEFAULT_SELECTION},))
-    controls[1].button("Deselect all", on_click=select, args=({name: False for name in DEFAULT_SELECTION},))
-    controls[2].button("Restore defaults", on_click=select, args=(DEFAULT_SELECTION,))
+    with st.container(horizontal=True, horizontal_alignment="left", gap="xsmall"):
+        st.button("Select all", on_click=select, args=({name: True for name in DEFAULT_SELECTION},))
+        st.button("Deselect all", on_click=select, args=({name: False for name in DEFAULT_SELECTION},))
+        st.button("Restore defaults", on_click=select, args=(DEFAULT_SELECTION,))
 
     selected = {}
     periods = dict(signals.strategy_periods)
@@ -951,6 +1036,95 @@ def _risk_settings(st: Any, orch: TradingOrchestrator) -> None:
                     setattr(risk, field, value)
                 st.toast("Risk limits applied and snapshot recorded.", icon=":material/check_circle:")
 
+    _portfolio_risk_guide(st)
+
+
+def _portfolio_risk_guide(st: Any) -> None:
+    st.markdown("### How Portfolio Risk settings affect trades")
+    st.caption(
+        "Entry limits work together. Break-even and partial take-profit settings apply while the bot monitors "
+        "open positions. In these examples, 1R is the distance from the entry to the initial stop."
+    )
+    cards = (
+        (
+            "Max Simultaneous Trades",
+            "Caps the number of open positions held by this bot.",
+            "With a cap of 3 and 3 positions open, the bot waits for a position to close before opening another.",
+        ),
+        (
+            "Risk per Trade (%)",
+            "Sets the maximum estimated loss at the initial stop as a share of current equity. A wider stop generally reduces the automatic lot size.",
+            "With USD 10,000 equity and a 0.5% limit, the bot can size a trade for up to USD 50 of estimated stop risk.",
+        ),
+        (
+            "Fixed lot size",
+            "Enter 0 for automatic sizing. A positive value requests an exact size that must meet broker rules, the 0.01-lot floor, and the per-trade risk limit.",
+            "If 0.02 lots would risk USD 60 with a USD 50 budget, the bot skips the trade.",
+        ),
+        (
+            "Max Aggregate Open Risk (%)",
+            "Caps the sum of the open positions’ recorded risk and the proposed trade’s risk. A move to break-even does not reduce the recorded risk used by this check.",
+            "If existing positions account for 1.8% and the new trade adds 0.4%, a 2% cap blocks it.",
+        ),
+        (
+            "Max Currency Exposure (%)",
+            "Caps the risk assigned to each currency. Both currencies in a pair count, regardless of trade direction.",
+            "EURUSD at 0.6%, GBPUSD at 0.6%, and a proposed USDJPY at 0.4% add up to 1.6% USD exposure. A 1.5% cap blocks the new trade.",
+        ),
+        (
+            "Max Gold Exposure (%)",
+            "Sets an additional cap on XAUUSD risk.",
+            "With USD 10,000 equity, a Gold trade with USD 120 of estimated stop risk exceeds a 1% Gold cap.",
+        ),
+        (
+            "Minimum Margin Level (%)",
+            "Checks the current MT5 margin level when the account is using margin. The account also needs positive free margin.",
+            "At USD 1,800 equity and USD 1,000 used margin, the margin level is 180%. A 200% minimum blocks entry.",
+        ),
+        (
+            "Daily Loss Limit (%)",
+            "Blocks new entries when equity falls enough below the balance captured at the first check of the UTC day. Floating P&L affects equity.",
+            "From a starting balance of USD 10,000, equity of USD 9,700 triggers a 3% daily limit.",
+        ),
+        (
+            "Max Drawdown Limit (%)",
+            "Blocks new entries when equity drops by this percentage from the highest equity the running bot has observed. The peak resets on restart.",
+            "From an equity peak of USD 10,000, equity of USD 9,200 triggers an 8% drawdown limit.",
+        ),
+        (
+            "Max Consecutive Losses",
+            "Blocks new entries after a streak of negative recorded trade profits in the current ledger. Zero or positive profit breaks the streak.",
+            "If the limit is 4 and the four most recent closed trades checked by the bot lost money, it blocks the next entry.",
+        ),
+        (
+            "Minimum Reward-to-Risk Ratio",
+            "Sets the minimum take-profit distance relative to the stop distance. A higher Trade Management target or Gold minimum can raise it.",
+            "A 2.0 minimum with a 20-pip stop requires a target at least 40 pips from entry.",
+        ),
+        (
+            "Break-even Trigger (R)",
+            "Sets when the bot can move the stop to the entry price. Break-even must be enabled in Trade Management, and the stop must meet broker rules.",
+            "With a 20-pip initial stop distance, a 1.0R trigger becomes eligible after a 20-pip move in your favor.",
+        ),
+        (
+            "Enable Partial Take-profit",
+            "Allows a one-time partial exit at +1.5R when the broker supports the resulting lot sizes.",
+            "With a 20-pip initial stop distance, the position becomes eligible for a partial exit after a 30-pip move in your favor.",
+        ),
+        (
+            "Partial Take-profit Close Fraction",
+            "Sets the fraction to close. The bot rounds down to the broker’s lot step and checks the minimum size for both the exit and the remainder.",
+            "A fraction of 0.50 closes 0.02 lots of a 0.04-lot position. A 0.01-lot position cannot be split at a broker with a 0.01-lot minimum and step.",
+        ),
+    )
+    for start in range(0, len(cards), 2):
+        columns = st.columns(2, gap="small")
+        for column, (title, description, example) in zip(columns, cards[start:start + 2]):
+            with column.container(border=True, gap="xsmall"):
+                st.markdown(f"#### {title}")
+                st.markdown(description)
+                st.caption(example)
+
 
 def _page_trade_journal(st: Any, orch: TradingOrchestrator) -> None:
     st.subheader("Trade Journal")
@@ -1018,7 +1192,8 @@ def _journal_chart(st: Any, orch: TradingOrchestrator, trade: dict) -> None:
         )
     elif shot_file:
         # Older trades may have only the original image. Prefer it to recreating missing analysis.
-        st.image(shot_file["file_path"], caption=f'{shot_file["stage"]} | {shot_file["created_at"]}', width="stretch")
+        with chart_panel(st, f'journal_image_{trade["trade_id"]}'):
+            st.image(shot_file["file_path"], caption=f'{shot_file["stage"]} | {_nairobi_time(shot_file["created_at"])}', width="stretch")
     elif timeframe in TIMEFRAME_SECONDS and pd.notna(anchor_time):
         bars = historical_candles(
             orch, orch.symbol_mapper.get(trade["symbol"]), trade["symbol"], timeframe, anchor_time,
@@ -1124,7 +1299,7 @@ def _page_system_health(st: Any, orch: TradingOrchestrator) -> None:
             st.caption("No scans completed yet.")
     with st.expander("Recent Errors"):
         for error in errors:
-            _compact_row(st, str(error["module"]), str(error["message"]), str(error["created_at"]), tone="down")
+            _compact_row(st, str(error["module"]), str(error["message"]), _nairobi_time(error["created_at"]), tone="down")
             details = _stored_details(error.get("details_json"))
             if details:
                 st.markdown(_detail_fields(details), unsafe_allow_html=True)

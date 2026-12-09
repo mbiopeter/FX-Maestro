@@ -1,5 +1,19 @@
 // TradingView Lightweight Charts receives only local MT5 and SQLite data.
 const chartState = Symbol.for("fx.chartState");
+const nairobiFormat = (options) => new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Africa/Nairobi", ...options,
+});
+const timeLabel = [
+    nairobiFormat({ year: "numeric" }),
+    nairobiFormat({ month: "short" }),
+    nairobiFormat({ day: "numeric" }),
+    nairobiFormat({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" }),
+    nairobiFormat({ hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }),
+];
+const crosshairTime = nairobiFormat({
+    day: "numeric", month: "short", year: "numeric",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
 const layerOrder = [
     ["position", "Long / short", "#50d49a"],
     ["zones", "ICT / SMC zones", "#73a9e2"],
@@ -45,7 +59,13 @@ function createState(node, tv, key, fallbackDark) {
     const chart = tv.createChart(node, {
         autoSize: true,
         ...appearance(dark),
-        timeScale: { timeVisible: true, secondsVisible: false, rightOffset: 8 },
+        localization: {
+            timeFormatter: (time) => crosshairTime.format(new Date(time * 1000)) + " EAT",
+        },
+        timeScale: {
+            timeVisible: true, secondsVisible: false, rightOffset: 8,
+            tickMarkFormatter: (time, type) => timeLabel[type]?.format(new Date(time * 1000)) ?? null,
+        },
     });
     const candles = chart.addSeries(tv.CandlestickSeries, {
         ...candleColors(dark), borderVisible: false,
@@ -241,7 +261,7 @@ export default function render({ parentElement, data, key }) {
     const node = parentElement.querySelector(".price-chart");
     const tv = window.LightweightCharts;
     if (!node || !data || !tv) return;
-    node.style.height = `${data.height}px`;
+    node.style.height = `var(--expanded-chart-height, ${data.height}px)`;
     let state = node[chartState];
     if (!state || state.key !== key) {
         state?.dispose();

@@ -21,6 +21,35 @@ SHELL_CSS = """
         background: var(--bg, var(--st-background-color, Canvas));
     }
     .st-key-terminal_nav { padding: .45rem .65rem; }
+    .st-key-terminal_chrome { anchor-name: --terminal-chrome; }
+    .st-key-expanded_chart {
+        position: fixed;
+        inset: 6rem 0 2.2rem;
+        top: anchor(--terminal-chrome bottom, 6rem);
+        z-index: 19;
+        box-sizing: border-box;
+        padding: .5rem .65rem;
+        background: var(--bg, var(--st-background-color, Canvas));
+        overflow: auto;
+        container-type: size;
+        --expanded-chart-height: max(8rem, calc(100cqh - 5.5rem));
+    }
+    .st-key-expanded_chart [data-testid="stPlotlyChart"] {
+        height: var(--expanded-chart-height) !important;
+    }
+    .st-key-expanded_chart [data-testid="stImage"] img {
+        max-height: var(--expanded-chart-height);
+        object-fit: contain;
+    }
+    .st-key-backtest_spinner [data-testid="stSpinner"] {
+        width: fit-content;
+        padding: .2rem .65rem;
+        border-radius: 999px !important;
+        background: var(--raise, var(--st-secondary-background-color, Canvas));
+    }
+    .st-key-backtest_spinner [data-testid="stSpinnerIcon"] {
+        border-radius: 50% !important;
+    }
     [data-testid="stToastContainer"] {
         position: fixed !important;
         top: auto !important;
@@ -29,6 +58,9 @@ SHELL_CSS = """
         bottom: max(2.3rem, env(safe-area-inset-bottom)) !important;
         z-index: 1000 !important;
         max-width: calc(100vw - 2rem);
+    }
+    .st-key-overview_grid .st-key-workspace_layout {
+        margin-top: .25rem;
     }
     .st-key-overview_grid [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
         align-self: stretch;
@@ -69,6 +101,7 @@ SHELL_CSS = """
         border-bottom: 1px solid var(--line, #a9a2b7);
     }
     .compact-row > span { color: var(--muted, CanvasText); font-size: .8rem; }
+    .compact-row > .status-high-impact, .high-impact-title { color: var(--accent, #ff2e93); }
     .compact-row > small { margin-inline-start: auto; font: .72rem var(--mono, monospace); }
     .workstation-footer {
         position: fixed; z-index: 25; left: 0; right: 0; bottom: 0;
@@ -112,6 +145,7 @@ SHELL_CSS = """
     [data-testid="stButton"] button, [data-testid="stPopover"] button {
         min-height: 1.75rem; padding: .11rem .52rem;
     }
+    .st-key-refresh_intelligence { margin-top: .25rem; }
     [data-testid="stColumn"] { min-width: 0; }
     .detail-fields {
         display: grid;
