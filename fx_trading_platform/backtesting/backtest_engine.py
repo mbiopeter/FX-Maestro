@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from typing import Any, Callable
 
@@ -16,7 +16,7 @@ from fx_trading_platform.database.repository import TradingRepository
 from fx_trading_platform.financial_engineering.director import FinancialAnalysis, FinancialEngineerIntelligenceDirector
 from fx_trading_platform.financial_engineering.macro import MacroObservation
 from fx_trading_platform.financial_engineering.quantitative import QuantitativeObservation, session_at
-from fx_trading_platform.financial_engineering.thesis import ThesisAssessment, assess_thesis
+from fx_trading_platform.financial_engineering.thesis import ThesisAssessment
 from fx_trading_platform.fundamental_analysis.fundamental_engine import InstrumentFundamentalContext
 from fx_trading_platform.gold_analysis.gold_engine import GoldAnalysisEngine, GoldIntelligenceReport
 from fx_trading_platform.market_data.data_service import MarketSnapshot
@@ -26,7 +26,10 @@ from fx_trading_platform.risk_management.risk_manager import PortfolioRiskManage
 from fx_trading_platform.signals.signal_engine import SignalDecision, SignalEngine
 from fx_trading_platform.signals.sl_tp_calculator import graded_target, target_price
 from fx_trading_platform.strategies import BaseStrategy
-from fx_trading_platform.trade_monitoring.management import ReversalState, decide_management, reversal_evidence
+from fx_trading_platform.trade_monitoring.intelligence import (
+    IntelligenceState, ManagedTrade, PositionContext, TradeManagementIntelligenceEngine, describe_market,
+)
+from fx_trading_platform.trade_monitoring.management import reversal_evidence
 from fx_trading_platform.technical_analysis.mtf_analyzer import MultiTimeframeAnalyzer
 
 
@@ -63,6 +66,7 @@ class BacktestTrade:
     analysis: FinancialAnalysis | None = field(default=None, compare=False)
     thesis: ThesisAssessment | None = field(default=None, compare=False)
     outcome_available_at: str | None = field(default=None, compare=False)
+    management_history: tuple[dict, ...] = field(default=(), compare=False)
 
 
 @dataclass(frozen=True)
@@ -141,13 +145,15 @@ class SimulatedPosition:
     volume: float
     initial_volume: float
     risk_amount: float
-    management: ReversalState = field(default_factory=ReversalState)
+    management: IntelligenceState = field(default_factory=IntelligenceState)
     partial_taken: bool = False
     gross: float = 0.0
     commission: float = 0.0
     swap: float = 0.0
     analysis: FinancialAnalysis | None = None
     thesis: ThesisAssessment | None = None
+    minimum_target_r: float = 0.0
+    management_history: list[dict] = field(default_factory=list)
 
 
 class SimulationRiskHistory:
@@ -214,6 +220,7 @@ class BacktestEngine:
         settings = self._settings_snapshot()
         signal_engine = SignalEngine(settings.signals, self._strategies)
         director = FinancialEngineerIntelligenceDirector()
+        intelligence = TradeManagementIntelligenceEngine()
         enabled_strategies = tuple(strategy.name for strategy in signal_engine.strategies)
         frames = {"H1": df} if isinstance(df, pd.DataFrame) else df
         missing = tuple(tf for tf in self.required_timeframes if tf not in frames or len(frames[tf]) < 25)
@@ -274,6 +281,7 @@ class BacktestEngine:
                     pos.analysis,
                     pos.thesis,
                     (available_at or at).isoformat(),
+                    tuple(pos.management_history),
                 ))
                 observation = _quantitative_observation(trades[-1])
                 if observation is not None:
@@ -315,10 +323,17 @@ class BacktestEngine:
                     histories[tf] = frame.iloc[max(0, end - limit):end]
             metric = spread if defn.is_metal else spread / (0.01 if spec.digits in (2, 3) else 0.0001)
             sig = None
+            mtf = None
             analysis = None
             external = context_at(now) if context_at else unavailable
             if external.available_at is not None and external.available_at > now:
                 external = unavailable
+            blackout = external.blackout
+            if any(a <= now <= b for a, b in news_blackout_windows or ()):
+                blackout = (True, "Historical calendar blackout")
+            fund = external.fundamentals
+            strong_outlook = (fund.outlook if fund.has_data and fund.news_quality_score >= 0.6
+                              and abs(fund.bias_score) >= 0.35 else None)
             if set(self.required_timeframes) <= histories.keys() and spread > 0:
                 for tf, frame in histories.items():
                     last = frame.index[-1]
@@ -337,9 +352,6 @@ class BacktestEngine:
                     if external.fundamentals.has_data:
                         gold = replace(gold, macro_bias=external.fundamentals.outlook,
                                        macro_score=external.fundamentals.bias_score)
-                blackout = external.blackout
-                if any(a <= now <= b for a, b in news_blackout_windows or ()):
-                    blackout = (True, "Historical calendar blackout")
                 sig = signal_engine.evaluate(
                     defn, snap, mtf, external.fundamentals, external.currency_strength_diff, gold, blackout,
                     min_risk_reward=settings.risk.min_risk_reward,
@@ -357,20 +369,10 @@ class BacktestEngine:
                     analysis_observer(analysis)
 
             if pos is not None:
-                if sig is not None and pos.analysis is not None:
-                    bias = "BULLISH" if pos.direction == "BUY" else "BEARISH"
-                    level = next((s.invalidation for s in pos.analysis.scenarios if s.bias == bias), None)
-                    fund = external.fundamentals
-                    strong_outlook = (fund.outlook if fund.has_data and fund.news_quality_score >= 0.6
-                                      and abs(fund.bias_score) >= 0.35 else None)
-                    assessment = assess_thesis(
-                        pos.direction, pos.entry, pos.initial_sl, level, bid if pos.direction == "BUY" else ask,
-                        mtf, sig.decision.value, strong_outlook, pos.thesis.state if pos.thesis else None,
-                    )
-                    pos.thesis = assessment or pos.thesis
                 history = histories.get("M5")
                 key, evidence, contiguous = "", None, True
-                if settings.trade_management.reversal_enabled and history is not None:
+                current_m5 = None
+                if history is not None and len(history) >= 21:
                     last = history.timestamp.iloc[-1]
                     if last >= pos.opened and last + pd.Timedelta(minutes=10) > now:
                         key = last.isoformat()
@@ -386,28 +388,52 @@ class BacktestEngine:
                         evidence = reversal_evidence(
                             pos.direction, current_m5[1], previous_m5_cache[1],
                             sig is not None and sig.decision.value in ("BUY", "SELL") and sig.direction != pos.direction,
-                            external.fundamentals.has_data and external.fundamentals.news_quality_score >= 0.6
-                            and abs(external.fundamentals.bias_score) >= 0.35
-                            and external.fundamentals.outlook == ("BEARISH" if pos.direction == "BUY" else "BULLISH"),
+                            strong_outlook == ("BEARISH" if pos.direction == "BUY" else "BULLISH"),
                         )
-                if not key:
-                    pos.management.consecutive = 0
                 buy = pos.direction == "BUY"
                 quote = bid if buy else ask
-                decision = decide_management(
-                    settings.trade_management, settings.risk, pos.management, direction=pos.direction,
-                    entry=pos.entry, initial_sl=pos.initial_sl, current_sl=pos.stop, target=pos.target,
-                    quote=quote, spec=spec, spread_ok=0 < metric <= defn.max_spread_pips_or_points,
-                    volume=pos.volume, partial_taken=pos.partial_taken, bar_key=key,
-                    evidence=evidence, contiguous=contiguous,
+                bias = "BULLISH" if buy else "BEARISH"
+                level = next((s.invalidation for s in pos.analysis.scenarios if s.bias == bias), None) if pos.analysis else None
+                context = PositionContext(mtf, strong_outlook, sig.decision.value if sig else None,
+                                          blackout[0], fund.summary, tuple(
+                    row.title for row in external.macro_observations if row.available_at <= now
+                ))
+                spread_ok = 0 < metric <= defn.max_spread_pips_or_points
+                report = intelligence.evaluate(
+                    settings.trade_management, settings.risk, pos.management,
+                    ManagedTrade(pos.direction, pos.entry, pos.initial_sl, pos.stop, pos.target, quote, pos.volume,
+                                 pos.opened, pos.partial_taken, level, pos.minimum_target_r),
+                    context, spec, now, spread_ok=spread_ok, bar=current_m5[1] if current_m5 else None,
+                    bar_key=key, evidence=evidence, contiguous=contiguous,
                 )
-                if decision.action == "BREAKEVEN":
-                    pos.stop = decision.stop
-                if decision.action in ("REVERSAL", "PARTIAL_TP"):
-                    volume = pos.volume if decision.action == "REVERSAL" else decision.close_volume
-                    realize(spec.normalize_price(quote - slip if buy else quote + slip), volume, now, decision.action,
-                            {"weights": decision.evidence.weights, "confidence": decision.evidence.confidence,
-                             "achieved_r": decision.current_r, "confirmations": decision.confirmations, "bar": key})
+                decision = report.management
+                previous_state = pos.thesis.state if pos.thesis else None
+                pos.thesis = report.thesis or pos.thesis
+                if report.thesis and report.thesis.state != previous_state:
+                    pos.management_history.append({"at": now.isoformat(), "thesis": asdict(report.thesis)})
+                if decision.action != "HOLD":
+                    modifies = decision.stop is not None or decision.target is not None
+                    volume = 0.0 if modifies else decision.close_volume if decision.action == "PARTIAL_TP" else pos.volume
+                    blocked = risk.validate_management(
+                        direction=pos.direction, quote=quote, current_stop=pos.stop, current_target=pos.target,
+                        position_volume=pos.volume, spec=spec, proposed_stop=decision.stop, proposed_target=decision.target,
+                        close_volume=volume, spread_ok=spread_ok, entry_price=pos.entry,
+                    )
+                    pos.management_history.append({
+                        "at": now.isoformat(), "decision": asdict(decision), "status": "SIMULATED" if blocked is None else "BLOCKED",
+                        "reason": blocked, "stop_before": pos.stop, "target_before": pos.target, "volume_before": pos.volume,
+                    })
+                    if blocked is None:
+                        if decision.stop is not None:
+                            pos.stop = decision.stop
+                        if decision.target is not None:
+                            pos.target = decision.target
+                            pos.management.target_adjustments += 1
+                        if not modifies:
+                            pos.partial_taken |= decision.action == "PARTIAL_TP"
+                            realize(spec.normalize_price(quote - slip if buy else quote + slip), volume, now, decision.action,
+                                    {"weights": decision.evidence.weights, "confidence": decision.evidence.confidence,
+                                     "achieved_r": decision.current_r, "confirmations": decision.confirmations, "bar": key})
 
             if (
                 not had_position and sig and sig.decision in (SignalDecision.BUY, SignalDecision.SELL)
@@ -443,7 +469,10 @@ class BacktestEngine:
                         pos = SimulatedPosition(
                             sig.direction, sig.strategy_name, tuple(sig.agreeing_strategies), now, entry,
                             stop, stop, target, approved.volume, approved.volume, approved.risk_amount,
-                            analysis=analysis,
+                            analysis=analysis, minimum_target_r=minimum,
+                            management_history=[{"at": now.isoformat(), "original_market": describe_market(
+                                PositionContext(mtf, strong_outlook, sig.direction, blackout[0], fund.summary)
+                            ), "initial_stop": stop, "initial_target": target, "entry_reason": sig.reason}],
                         )
 
             broker_exit(now, bid, float(bar.high), float(bar.low), spread, now + pd.Timedelta(minutes=5))

@@ -107,3 +107,50 @@ def test_management_risk_rejects_stop_widening_and_emergency():
     assert "improve" in PortfolioRiskManager.validate_management(**args, proposed_stop=1.099)
     assert "Emergency" in PortfolioRiskManager.validate_management(**args, close_volume=.02, emergency=True)
     assert PortfolioRiskManager.validate_management(**args, close_volume=.02) is None
+
+
+def test_replay_applies_trailing_stop_only_after_closed_evidence(monkeypatch):
+    from fx_trading_platform.backtesting.backtest_engine import BacktestConfig, BacktestEngine
+    from fx_trading_platform.config.instruments import get_instrument_definition
+    from fx_trading_platform.config.settings import AppSettings, SessionSettings
+    from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
+    from fx_trading_platform.signals.signal_engine import SignalDecision, SignalEngine, UnifiedSignal
+
+    frames = {}
+    for tf in BacktestEngine.required_timeframes:
+        times = pd.date_range(end=OPENED + (timedelta(minutes=15) if tf == "M5" else timedelta()),
+                              periods=100, freq=timedelta(seconds=TIMEFRAME_SECONDS[tf]))
+        frames[tf] = pd.DataFrame(dict(timestamp=times, open=1.1000, high=1.1002, low=1.0998, close=1.1, spread=12))
+    m5 = frames["M5"]
+    m5.loc[m5.timestamp == OPENED, ["high", "close"]] = [1.1018, 1.1017]
+    m5.loc[m5.timestamp > OPENED, ["open", "high", "low", "close"]] = [1.1018, 1.1019, 1.1003, 1.1017]
+
+    def scripted_signal(self, definition, snapshot, *args, **kwargs):
+        decision = SignalDecision.BUY if snapshot.tick.time == OPENED else SignalDecision.WAIT
+        return UnifiedSignal("graded", "EURUSD", "EURUSD", "BUY", decision, 85, .85, "smc",
+                             1.10012, 1.09912, 1.10237, None, 2.25, "H1", {}, {}, "Test setup",
+                             "DEMO", snapshot.tick.time.isoformat())
+
+    analyze = MultiTimeframeAnalyzer.analyze_timeframe
+
+    def confirmed_structure(self, timeframe, frame):
+        report = analyze(self, timeframe, frame)
+        if timeframe == "M5" and pd.Timestamp(frame.timestamp.iloc[-1]) >= OPENED:
+            swing = SwingPoint(20, OPENED.isoformat(), 1.1007, "LOW", "HL")
+            return replace(report, indicators=replace(report.indicators, atr_14=.0002),
+                           structure=replace(report.structure, swings=[swing]))
+        return report
+
+    monkeypatch.setattr(SignalEngine, "evaluate", scripted_signal)
+    monkeypatch.setattr(MultiTimeframeAnalyzer, "analyze_timeframe", confirmed_structure)
+    settings = AppSettings(sessions=SessionSettings(enforce_sessions=False), trade_management=TradeManagementSettings(
+        adaptive_management_enabled=True, breakeven_enabled=False, reversal_enabled=False,
+    ))
+    backtest = BacktestEngine(settings=settings, load_saved_settings=False)
+    result = backtest.run(frames, get_instrument_definition("EURUSD"), SPEC,
+                          BacktestConfig(warmup_bars=30, slippage_points=1))
+    trade, = result.trades
+    trail, = [event for event in trade.management_history if event.get("decision", {}).get("action") == "TRAIL_STOP"]
+    assert pd.Timestamp(trail["at"]) == OPENED + timedelta(minutes=5)
+    assert trade.exit_reason == "SL" and trade.exit_price == 1.10059
+    assert trade.sl_price == 1.09912 and trade.commission < 0
