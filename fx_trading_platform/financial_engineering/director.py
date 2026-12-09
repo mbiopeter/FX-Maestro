@@ -2,10 +2,12 @@
 
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Mapping
 
 from fx_trading_platform.config.instruments import InstrumentDefinition
 from fx_trading_platform.financial_engineering.macro import MacroAnalyst, MacroAssessment, MacroObservation
 from fx_trading_platform.financial_engineering.narrative import MarketNarrative, MarketNarrativeEngine
+from fx_trading_platform.financial_engineering.quantitative import EdgeMetrics, QuantitativeAnalyst
 from fx_trading_platform.financial_engineering.regime import MarketRegimeEngine, RegimeAssessment
 from fx_trading_platform.financial_engineering.scenarios import Scenario, ScenarioEngine
 from fx_trading_platform.fundamental_analysis.fundamental_engine import InstrumentFundamentalContext
@@ -44,6 +46,7 @@ class FinancialAnalysis:
     contradictory: tuple[str, ...]
     signal_safety_failures: tuple[str, ...]
     execution: ExecutionAssessment
+    strategy_edges: dict[str, EdgeMetrics]
     version: str = "director-v1"
 
 
@@ -89,12 +92,15 @@ class FinancialEngineerIntelligenceDirector:
         self.scenarios = ScenarioEngine()
         self.risk = PortfolioRiskAnalyst()
         self.execution = ExecutionAnalyst()
+        self.quantitative = QuantitativeAnalyst()
 
     def evaluate(
         self, defn: InstrumentDefinition, snapshot: MarketSnapshot, mtf: MTFAnalysisResult,
         signal: UnifiedSignal, fundamentals: InstrumentFundamentalContext, strength: float,
         gold: GoldIntelligenceReport | None, blackout: tuple[bool, str | None],
         as_of: datetime, observations: tuple[MacroObservation, ...] = (),
+        *, cohorts: Mapping[tuple[str, str], EdgeMetrics] | None = None,
+        enabled_strategies: tuple[str, ...] = (),
     ) -> FinancialAnalysis:
         regime, narrative = self.structure.evaluate(mtf)
         macro = self.macro.evaluate(defn, fundamentals, as_of, observations, strength, gold, blackout)
@@ -108,12 +114,26 @@ class FinancialEngineerIntelligenceDirector:
             if direction and bias in ("BULLISH", "BEARISH"):
                 (supporting if bias == direction else contradictory).append(f"{label}: {bias.lower()}")
         failures = self.risk.signal_failures(signal)
+        edges = {}
+        for strategy in enabled_strategies:
+            edge = (cohorts or {}).get(("strategy by symbol and regime", f"{strategy} · {defn.canonical} · {regime.primary}"))
+            if edge is not None:
+                edges[strategy] = edge
+        lead_edge = edges.get(signal.strategy_name)
+        if lead_edge and lead_edge.trades >= 30:
+            label = f"Historical expectancy {lead_edge.expectancy:+.2f} per trade across {lead_edge.trades} closed trades"
+            (supporting if lead_edge.expectancy > 0 else contradictory).append(label)
+        elif signal.strategy_name != "none":
+            contradictory.append("Historical edge is unverified for this strategy, instrument, and regime.")
         recommendation, reason = signal.decision.value, signal.reason
-        if signal.decision in (SignalDecision.BUY, SignalDecision.SELL) and contradictory and not supporting:
+        if signal.decision in (SignalDecision.BUY, SignalDecision.SELL) and any(
+            item.startswith(("Regime:", "Higher timeframe:", "Entry timeframe:", "Fundamental outlook:"))
+            for item in contradictory
+        ) and not supporting:
             recommendation = SignalDecision.WAIT.value
             reason = "Advisory WAIT because directional context conflicts with the approved signal."
         return FinancialAnalysis(
             signal.signal_id, defn.canonical, signal.mode, as_of, signal.decision.value, recommendation,
             reason, signal.score, signal.strategy_name, regime, narrative, macro, scenarios, tuple(supporting),
-            (*contradictory, *failures), failures, self.execution.evaluate(defn, snapshot, signal),
+            (*contradictory, *failures), failures, self.execution.evaluate(defn, snapshot, signal), edges,
         )

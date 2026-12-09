@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -14,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Iterator, Sequence
 import pandas as pd
 
 from fx_trading_platform.database.schema import initialize_database
+from fx_trading_platform.financial_engineering.quantitative import CalibrationResult, QuantitativeObservation, session_at
 
 if TYPE_CHECKING:
     from fx_trading_platform.financial_engineering.director import FinancialAnalysis
@@ -640,6 +642,36 @@ class TradingRepository:
                 "SELECT document_json FROM financial_analysis_snapshots WHERE signal_id = ?", (signal_id,)
             ).fetchone()
         return json.loads(row["document_json"]) if row else None
+
+    def get_quantitative_observations(self, mode: str, as_of: datetime) -> list[QuantitativeObservation]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                """SELECT * FROM financial_quantitative_observations
+                   WHERE mode = ? AND julianday(outcome_at) < julianday(?) ORDER BY outcome_at, trade_id""",
+                (mode, as_of.isoformat()),
+            ).fetchall()
+        observations = []
+        for row in rows:
+            decision_at = datetime.fromisoformat(row["decision_at"])
+            outcome_at = datetime.fromisoformat(row["outcome_at"])
+            if outcome_at < decision_at or outcome_at >= as_of:
+                continue
+            observations.append(QuantitativeObservation(
+                row["symbol"], row["strategy_name"], session_at(decision_at), row["regime"], row["fundamentals"],
+                decision_at, outcome_at, float(row["score"]), float(row["net_pnl"]), row["realized_r"], mode,
+            ))
+        return observations
+
+    def save_calibration(self, model: CalibrationResult) -> str:
+        report = _to_json(asdict(model))
+        model_id = hashlib.sha256(report.encode("utf-8")).hexdigest()
+        with self.connection() as conn:
+            conn.execute(
+                """INSERT OR IGNORE INTO financial_model_versions
+                   (model_id, mode, fitted_as_of, report_json) VALUES (?, ?, ?, ?)""",
+                (model_id, model.mode, model.fitted_as_of.isoformat(), report),
+            )
+        return model_id
 
     def insert_risk_event(
         self,

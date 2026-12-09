@@ -455,6 +455,14 @@ class TradingOrchestrator:
             logger.exception("Could not collect advisory macro observations")
             macro_observations = ()
         financial_analyses: dict[str, FinancialAnalysis] = {}
+        mode = self.settings.trading_mode.value
+        try:
+            quantitative_rows = self.repository.get_quantitative_observations(mode, ref_now)
+            cohorts = self.financial_director.quantitative.edge.cohorts(quantitative_rows, ref_now, mode)
+        except Exception:
+            logger.exception("Could not load advisory quantitative history")
+            cohorts = {}
+        enabled_strategies = tuple(strategy.name for strategy in self.signal_engine.strategies)
 
         # Unified Signal Generation & Execution
         signals_gen = 0
@@ -516,6 +524,7 @@ class TradingOrchestrator:
             try:
                 financial_analyses[sym] = self.financial_director.evaluate(
                     defn, snap, mtf, sig, fund_ctx, cs_diff, gold_report, blackout, ref_now, macro_observations,
+                    cohorts=cohorts, enabled_strategies=enabled_strategies,
                 )
             except Exception:
                 logger.exception("Advisory financial analysis failed for %s", sym)

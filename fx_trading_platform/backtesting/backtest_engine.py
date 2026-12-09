@@ -15,6 +15,7 @@ from fx_trading_platform.config.settings import AppSettings, apply_analysis_conf
 from fx_trading_platform.database.repository import TradingRepository
 from fx_trading_platform.financial_engineering.director import FinancialAnalysis, FinancialEngineerIntelligenceDirector
 from fx_trading_platform.financial_engineering.macro import MacroObservation
+from fx_trading_platform.financial_engineering.quantitative import QuantitativeObservation, session_at
 from fx_trading_platform.fundamental_analysis.fundamental_engine import InstrumentFundamentalContext
 from fx_trading_platform.gold_analysis.gold_engine import GoldAnalysisEngine, GoldIntelligenceReport
 from fx_trading_platform.market_data.data_service import MarketSnapshot
@@ -87,6 +88,20 @@ class BacktestResult:
     trades: list[BacktestTrade]
     equity_curve: list[float]
     missing_timeframes: tuple[str, ...] = ()
+
+    def quantitative_observations(self) -> list[QuantitativeObservation]:
+        return [row for trade in self.trades if (row := _quantitative_observation(trade)) is not None]
+
+
+def _quantitative_observation(trade: BacktestTrade) -> QuantitativeObservation | None:
+    analysis = trade.analysis
+    if analysis is None or trade.exit_reason == "END_OF_DATA":
+        return None
+    return QuantitativeObservation(
+        trade.symbol, trade.strategy_name, session_at(analysis.as_of), analysis.regime.primary, analysis.macro.outlook,
+        analysis.as_of, datetime.fromisoformat(trade.exit_time), analysis.score, trade.net_profit,
+        trade.r_multiple, "BACKTEST",
+    )
 
 
 @dataclass(frozen=True)
@@ -192,6 +207,7 @@ class BacktestEngine:
         settings = self._settings_snapshot()
         signal_engine = SignalEngine(settings.signals, self._strategies)
         director = FinancialEngineerIntelligenceDirector()
+        enabled_strategies = tuple(strategy.name for strategy in signal_engine.strategies)
         frames = {"H1": df} if isinstance(df, pd.DataFrame) else df
         missing = tuple(tf for tf in self.required_timeframes if tf not in frames or len(frames[tf]) < 25)
         if missing:
@@ -217,6 +233,7 @@ class BacktestEngine:
         balance = cfg.initial_balance
         equity = [balance]
         trades: list[BacktestTrade] = []
+        quantitative_rows: list[QuantitativeObservation] = []
         filled_opportunities: set[str] = set()
         risk = PortfolioRiskManager(settings.risk, settings.sessions, SimulationRiskHistory(trades),
                                     settings.mt5.magic_number)
@@ -249,6 +266,9 @@ class BacktestEngine:
                     round(net, 2), round(net / pos.risk_amount, 2), reason, pos.contributors, evidence or {},
                     pos.analysis,
                 ))
+                observation = _quantitative_observation(trades[-1])
+                if observation is not None:
+                    quantitative_rows.append(observation)
                 pos = None
 
         def broker_exit(at, bid_open, bid_high, bid_low, spread):
@@ -376,6 +396,8 @@ class BacktestEngine:
                         analysis = director.evaluate(
                             defn, snap, mtf, sig, external.fundamentals, external.currency_strength_diff,
                             gold, blackout, now, external.macro_observations,
+                            cohorts=director.quantitative.edge.cohorts(quantitative_rows, now, "BACKTEST"),
+                            enabled_strategies=enabled_strategies,
                         )
                         filled_opportunities.add(sig.opportunity_key)
                         pos = SimulatedPosition(

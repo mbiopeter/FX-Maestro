@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
@@ -303,6 +303,25 @@ CREATE INDEX IF NOT EXISTS idx_financial_analysis_time
     ON financial_analysis_snapshots(mode, symbol, observed_at DESC);
 """
 
+RESEARCH_MIGRATION = """
+CREATE TABLE IF NOT EXISTS financial_model_versions (
+    model_id TEXT PRIMARY KEY,
+    mode TEXT NOT NULL,
+    fitted_as_of TEXT NOT NULL,
+    report_json TEXT NOT NULL
+);
+CREATE VIEW IF NOT EXISTS financial_quantitative_observations AS
+SELECT t.trade_id, t.symbol, t.strategy_name,
+       t.mode, a.observed_at AS decision_at, t.closed_at AS outcome_at,
+       json_extract(a.document_json, '$.score') AS score,
+       json_extract(a.document_json, '$.regime.primary') AS regime,
+       json_extract(a.document_json, '$.macro.outlook') AS fundamentals,
+       t.profit + coalesce(t.commission, 0) + coalesce(t.swap, 0) AS net_pnl,
+       t.r_multiple AS realized_r
+FROM trades t JOIN financial_analysis_snapshots a ON a.signal_id = t.signal_id AND a.mode = t.mode
+WHERE t.status = 'CLOSED' AND t.closed_at IS NOT NULL;
+"""
+
 
 def initialize_database(db_path: Path) -> None:
     """Create all tables, indexes, and record schema migration version."""
@@ -310,9 +329,9 @@ def initialize_database(db_path: Path) -> None:
     conn = sqlite3.connect(str(db_path), timeout=30.0)
     try:
         conn.executescript(SCHEMA_SQL)
-        conn.executescript("BEGIN IMMEDIATE;\n" + INTELLIGENCE_MIGRATION)
+        conn.executescript("BEGIN IMMEDIATE;\n" + INTELLIGENCE_MIGRATION + RESEARCH_MIGRATION)
         conn.executemany(
-            "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)", ((1,), (SCHEMA_VERSION,)),
+            "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)", ((1,), (2,), (SCHEMA_VERSION,)),
         )
         conn.commit()
     finally:
