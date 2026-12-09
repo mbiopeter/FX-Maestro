@@ -109,6 +109,58 @@ def test_management_risk_rejects_stop_widening_and_emergency():
     assert PortfolioRiskManager.validate_management(**args, close_volume=.02) is None
 
 
+def test_trend_shadow_holds_m5_pullback_and_exits_on_h1_break(inputs):
+    initial, context, m5 = inputs
+    position = replace(initial, current_sl=1.099, quote=1.0994, setup_thesis={
+        "strategy": "trend_following", "timeframe": "H1", "level": 1.0993, "expectation": "Swing holds",
+    })
+    engine, state = TradeManagementIntelligenceEngine(), IntelligenceState()
+    m5 = replace(m5, indicators=replace(m5.indicators, close=1.0994))
+
+    def compare(minute, h1_start, h1_close):
+        now = OPENED + timedelta(minutes=minute)
+        h1 = context.mtf.timeframes["H1"]
+        h1 = replace(h1, last_bar_time=(OPENED + timedelta(minutes=h1_start)).isoformat(),
+                     indicators=replace(h1.indicators, close=h1_close))
+        market = replace(context, mtf=replace(context.mtf, timeframes={**context.mtf.timeframes, "H1": h1}))
+        return engine.compare(
+            ADAPTIVE, RISK, state, position, market, SPEC, now, spread_ok=True, shadow=True,
+            bar=m5, bar_key=(now - timedelta(minutes=5)).isoformat(), evidence=STRONG_OPPOSITION,
+        )
+
+    compare(60, 0, 1.1000)
+    pullback = compare(65, 0, 1.1000)
+    assert pullback.management.action == "THESIS_EXIT"
+    assert pullback.references["setup_thesis_shadow"]["candidate"]["action"] == "HOLD"
+    invalidated = compare(120, 60, 1.0992)
+    assert invalidated.references["setup_thesis_shadow"]["candidate"]["action"] == "THESIS_EXIT"
+
+
+@pytest.mark.parametrize(("direction", "closes"), [
+    ("BUY", (1.0999, 1.1001, 1.0999, 1.0998)),
+    ("SELL", (1.1001, 1.0999, 1.1001, 1.1002)),
+])
+def test_breakout_shadow_requires_failed_reclaim(inputs, direction, closes):
+    initial, context, bar = inputs
+    buy = direction == "BUY"
+    stop, target = (1.099, 1.102) if buy else (1.101, 1.098)
+    position = replace(initial, direction=direction, entry=1.1002 if buy else 1.0998, initial_sl=stop,
+                       current_sl=stop, target=target, thesis_level=None, setup_thesis={
+                           "strategy": "breakout_retest", "timeframe": "M5", "level": 1.1, "expectation": "Reclaim",
+                       })
+    engine, state = TradeManagementIntelligenceEngine(), IntelligenceState()
+    for index, close in enumerate(closes):
+        start = OPENED + timedelta(minutes=index * 5)
+        closed = replace(bar, last_bar_time=start.isoformat(), indicators=replace(bar.indicators, close=close))
+        result = engine.compare(
+            ADAPTIVE, RISK, state, replace(position, quote=close), context, SPEC, start + timedelta(minutes=5),
+            spread_ok=True, bar=closed, bar_key=start.isoformat(), shadow=True,
+        )
+        assert result.management.action == "HOLD"
+        expected = "THESIS_EXIT" if index == 3 else "HOLD"
+        assert result.references["setup_thesis_shadow"]["candidate"]["action"] == expected
+
+
 def test_replay_applies_trailing_stop_only_after_closed_evidence(monkeypatch):
     from fx_trading_platform.backtesting.backtest_engine import BacktestConfig, BacktestEngine
     from fx_trading_platform.config.instruments import get_instrument_definition
@@ -124,11 +176,13 @@ def test_replay_applies_trailing_stop_only_after_closed_evidence(monkeypatch):
     m5 = frames["M5"]
     m5.loc[m5.timestamp == OPENED, ["high", "close"]] = [1.1018, 1.1017]
     m5.loc[m5.timestamp > OPENED, ["open", "high", "low", "close"]] = [1.1018, 1.1019, 1.1003, 1.1017]
+    m5.loc[m5.timestamp == OPENED + timedelta(minutes=15), "high"] = 1.103
 
     def scripted_signal(self, definition, snapshot, *args, **kwargs):
         decision = SignalDecision.BUY if snapshot.tick.time == OPENED else SignalDecision.WAIT
-        return UnifiedSignal("graded", "EURUSD", "EURUSD", "BUY", decision, 85, .85, "smc",
-                             1.10012, 1.09912, 1.10237, None, 2.25, "H1", {}, {}, "Test setup",
+        thesis = {"strategy": "trend_following", "timeframe": "H1", "level": 1.0998, "expectation": "Swing holds"}
+        return UnifiedSignal("graded", "EURUSD", "EURUSD", "BUY", decision, 85, .85, "trend_following",
+                             1.10012, 1.09912, 1.10237, None, 2.25, "H1", {}, {"position_thesis": thesis}, "Test setup",
                              "DEMO", snapshot.tick.time.isoformat())
 
     analyze = MultiTimeframeAnalyzer.analyze_timeframe
@@ -154,3 +208,7 @@ def test_replay_applies_trailing_stop_only_after_closed_evidence(monkeypatch):
     assert pd.Timestamp(trail["at"]) == OPENED + timedelta(minutes=5)
     assert trade.exit_reason == "SL" and trade.exit_price == 1.10059
     assert trade.sl_price == 1.09912 and trade.commission < 0
+    comparison, = result.thesis_comparisons
+    assert comparison["Comparison"] == "Tightened stop exit"
+    assert comparison["24h original bracket outcome"] == "Original target first"
+    assert comparison["Hold minus exit (account currency)"] > 0
