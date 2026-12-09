@@ -120,6 +120,7 @@ class TradeManagementSettings(BaseModel):
     target_rr: float = Field(default=1.5, ge=1.0, le=10.0)
     max_target_rr: float = Field(default=3.0, ge=1.0, le=10.0)
     adaptive_management_enabled: bool = False
+    setup_thesis_shadow_enabled: bool = True
 
     @model_validator(mode="after")
     def validate_target_range(self) -> TradeManagementSettings:

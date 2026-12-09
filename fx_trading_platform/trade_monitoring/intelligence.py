@@ -1,10 +1,11 @@
 """One deterministic assessment and action hierarchy for live positions and replay."""
 
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
 from math import ceil, floor
 
 from fx_trading_platform.config.settings import RiskSettings, TradeManagementSettings
+from fx_trading_platform.financial_engineering.setup_thesis import SetupConfirmation
 from fx_trading_platform.financial_engineering.thesis import ThesisAssessment, ThesisState
 from fx_trading_platform.mt5.models import SymbolSpec
 from fx_trading_platform.technical_analysis.mtf_analyzer import MTFAnalysisResult, TimeframeAnalysis
@@ -24,6 +25,7 @@ class IntelligenceState(ReversalState):
     progress_at: str = ""
     target_adjustments: int = 0
     policy_key: str = ""
+    setup_confirmation: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -39,6 +41,7 @@ class ManagedTrade:
     partial_taken: bool = False
     thesis_level: float | None = None
     minimum_target_r: float = 0.0
+    setup_thesis: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -89,6 +92,45 @@ def _zone_limits(zone):
 
 
 class TradeManagementIntelligenceEngine:
+    def compare(
+        self, settings: TradeManagementSettings, risk: RiskSettings, state: IntelligenceState,
+        position: ManagedTrade, context: PositionContext, spec: SymbolSpec, now: datetime,
+        *, shadow: bool, **inputs,
+    ) -> IntelligenceDecision:
+        candidate_state = replace(state)
+        baseline = self.evaluate(settings, risk, state, position, context, spec, now, **inputs)
+        thesis = position.setup_thesis
+        if not shadow or not settings.setup_thesis_shadow_enabled or not thesis or baseline.thesis is None:
+            return baseline
+        side = 1 if position.direction == "BUY" else -1
+        if side * (position.entry - thesis["level"]) <= 0:
+            return baseline
+        timeframe = thesis["timeframe"]
+        frame = context.mtf.timeframes.get(timeframe) if context.mtf else None
+        if timeframe == "M5":
+            frame = inputs.get("bar")
+        confirmation = SetupConfirmation(**state.setup_confirmation)
+        fresh = frame is not None and confirmation.observe(thesis, frame, position.opened_at, now, side)
+        state.setup_confirmation = asdict(confirmation)
+        decision = baseline.management
+        if decision.action in {"REVERSAL", "THESIS_EXIT", "TIME_EXIT"}:
+            decision = self.evaluate(
+                settings.model_copy(update={"reversal_enabled": False}), risk, candidate_state,
+                position, context, spec, now, **inputs,
+            ).management
+            if decision.action == "HOLD":
+                decision = replace(decision, reason="Entry setup has no newly confirmed invalidation")
+        at_exit = side * (position.quote - position.current_sl) <= 0 or (
+            position.target and side * (position.target - position.quote) <= 0
+        )
+        if fresh and confirmation.invalidated and settings.reversal_enabled and inputs["spread_ok"] and not at_exit:
+            decision = replace(decision, action="THESIS_EXIT", stop=None, target=None, close_volume=0,
+                               reason="Entry setup invalidated on closed candles")
+        observation = {**thesis, "closed_bar": confirmation.bar, "adverse_close": confirmation.adverse_close,
+                       "invalidated": confirmation.invalidated, "baseline": asdict(baseline.management),
+                       "candidate": asdict(decision)}
+        return replace(baseline, references={**baseline.references, "setup_thesis_shadow": observation})
+
     def evaluate(
         self, settings: TradeManagementSettings, risk: RiskSettings, state: IntelligenceState,
         position: ManagedTrade, context: PositionContext, spec: SymbolSpec, now: datetime,
@@ -104,7 +146,8 @@ class TradeManagementIntelligenceEngine:
             reason = "Emergency control owns the position" if emergency else "Original or current protective stop unavailable"
             return IntelligenceDecision(None, replace(hold, reason=reason), bar_key, False, {})
 
-        policy_key = f"{settings.model_dump_json()}|{risk.breakeven_trigger_r:g}"
+        policy = settings.model_dump_json(exclude={"setup_thesis_shadow_enabled"})
+        policy_key = f"{policy}|{risk.breakeven_trigger_r:g}"
         if state.policy_key and state.policy_key != policy_key:
             state.last_bar, state.activated, state.consecutive, state.previous_evidence = "", False, 0, {}
             state.adverse_bars = state.breach_bars = state.supportive_bars = 0

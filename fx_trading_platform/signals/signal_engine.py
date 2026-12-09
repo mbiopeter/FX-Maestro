@@ -10,6 +10,7 @@ from typing import Any
 
 from fx_trading_platform.config.instruments import InstrumentDefinition
 from fx_trading_platform.config.settings import SignalSettings, TradingMode
+from fx_trading_platform.financial_engineering.setup_thesis import entry_thesis
 from fx_trading_platform.fundamental_analysis.fundamental_engine import InstrumentFundamentalContext
 from fx_trading_platform.gold_analysis.gold_engine import GoldIntelligenceReport
 from fx_trading_platform.market_data.data_service import MarketSnapshot
@@ -332,6 +333,7 @@ class SignalEngine:
             "agreeing_strategies": agreeing_names,
             "opposing_strategies": [r.strategy_name for r in opposing_group],
             "lead_evidence": lead.evidence,
+            "position_thesis": entry_thesis(lead, mtf),
             "candidate_evidence": {r.strategy_name: r.evidence for r in chosen_group},
             "htf_bias": mtf.htf_bias,
             "primary_bias": mtf.primary_bias,
