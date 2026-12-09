@@ -881,7 +881,10 @@ def _strategy_settings(st: Any, orch: TradingOrchestrator) -> None:
 
 def _trade_management_settings(st: Any, orch: TradingOrchestrator) -> None:
     model = orch.settings.trade_management
-    st.caption("Reversal exits require persistent evidence on closed M5 candles. The target respects portfolio and instrument minimums.")
+    st.caption(
+        "Targets use the signal score. Weak (below 80) uses the minimum, medium (80 to below 90) uses the midpoint, "
+        "and strong (90 or above) uses the maximum. Portfolio and instrument minimums still apply."
+    )
     with st.form("trade_management_settings"):
         left, right = st.columns(2)
         enabled = left.checkbox("Enable intelligent reversal exits", model.reversal_enabled)
@@ -890,11 +893,16 @@ def _trade_management_settings(st: Any, orch: TradingOrchestrator) -> None:
         minimum = right.number_input("Minimum evidence types", 2, 7, model.minimum_evidence)
         bars = right.number_input("Consecutive confirming M5 candles", 2, 5, model.confirmation_bars)
         breakeven = right.checkbox("Enable break-even protection", model.breakeven_enabled)
-        target = right.number_input("Take-profit target (R)", 1.0, 10.0, float(model.target_rr), 0.1)
+        target = right.number_input("Minimum take-profit target (R)", 1.0, 10.0, float(model.target_rr), 0.1)
+        maximum_target = right.number_input("Maximum take-profit target (R)", 1.0, 10.0, float(model.max_target_rr), 0.1)
         if st.form_submit_button("Save trade management settings", type="primary"):
+            if maximum_target < max(target, orch.settings.risk.min_risk_reward):
+                st.error("Maximum take-profit target must be at least the minimum target and the portfolio minimum.")
+                return
             updated = type(model)(
                 reversal_enabled=enabled, activation_r=activation, reversal_confidence=threshold,
                 minimum_evidence=minimum, confirmation_bars=bars, breakeven_enabled=breakeven, target_rr=target,
+                max_target_rr=maximum_target,
             )
             orch.repository.set_config("trade_management", updated.model_dump(), updated_by="dashboard")
             orch.reload_analysis_settings()

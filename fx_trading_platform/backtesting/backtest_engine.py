@@ -24,7 +24,7 @@ from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
 from fx_trading_platform.mt5.models import AccountInfoData, SymbolSpec, TickData
 from fx_trading_platform.risk_management.risk_manager import PortfolioRiskManager
 from fx_trading_platform.signals.signal_engine import SignalDecision, SignalEngine
-from fx_trading_platform.signals.sl_tp_calculator import target_price
+from fx_trading_platform.signals.sl_tp_calculator import graded_target, target_price
 from fx_trading_platform.strategies import BaseStrategy
 from fx_trading_platform.trade_monitoring.management import ReversalState, decide_management, reversal_evidence
 from fx_trading_platform.technical_analysis.mtf_analyzer import MultiTimeframeAnalyzer
@@ -343,7 +343,8 @@ class BacktestEngine:
                 sig = signal_engine.evaluate(
                     defn, snap, mtf, external.fundamentals, external.currency_strength_diff, gold, blackout,
                     min_risk_reward=settings.risk.min_risk_reward,
-                    target_rr=settings.trade_management.target_rr, now_utc=now,
+                    target_rr=settings.trade_management.target_rr,
+                    max_target_rr=settings.trade_management.max_target_rr, now_utc=now,
                 )
                 if analysis_observer is not None:
                     analysis = director.evaluate(
@@ -416,10 +417,12 @@ class BacktestEngine:
                 entry = spec.normalize_price(ask + slip if buy else bid - slip)
                 stop = sig.sl_price
                 stop_distance = (bid - stop) if buy else (stop - ask)
-                if stop > 0 and stop_distance > spec.min_stop_distance() and balance > 0:
-                    ratio = max(settings.trade_management.target_rr, settings.risk.min_risk_reward,
-                                gold.min_rr_required if gold else 0.0)
-                    target = target_price(sig.direction, entry, stop, ratio, spec)
+                minimum = max(settings.trade_management.target_rr, settings.risk.min_risk_reward,
+                              gold.min_rr_required if gold else 0.0)
+                maximum = settings.trade_management.max_target_rr
+                if stop > 0 and stop_distance > spec.min_stop_distance() and balance > 0 and minimum <= maximum:
+                    _, ratio = graded_target(sig.score, minimum, maximum)
+                    target = target_price(sig.direction, entry, stop, ratio, spec, maximum=maximum)
                     filled_signal = replace(sig, entry_price=entry, tp1_price=target,
                                             risk_reward=abs(target - entry) / abs(entry - stop))
                     account = AccountInfoData(
@@ -427,7 +430,8 @@ class BacktestEngine:
                     )
                     approved = risk.validate_trade(filled_signal, defn, spec, account, [], now_utc=now)
                     margin_per_lot = spec.margin_initial or (entry / spec.trade_tick_size) * spec.trade_tick_value / cfg.leverage
-                    if approved.approved and approved.volume * margin_per_lot <= account.margin_free:
+                    if (approved.approved and filled_signal.risk_reward + 1e-9 >= minimum
+                            and approved.volume * margin_per_lot <= account.margin_free):
                         analysis = analysis or director.evaluate(
                             defn, snap, mtf, sig, external.fundamentals, external.currency_strength_diff,
                             gold, blackout, now, external.macro_observations,

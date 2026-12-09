@@ -17,7 +17,7 @@ from fx_trading_platform.market_data.data_service import MarketDataService
 from fx_trading_platform.mt5.client import MT5Client
 from fx_trading_platform.mt5.symbol_mapper import MappedSymbol
 from fx_trading_platform.risk_management.risk_manager import PortfolioRiskManager, RiskValidationResult
-from fx_trading_platform.signals.sl_tp_calculator import target_price
+from fx_trading_platform.signals.sl_tp_calculator import graded_target, target_price
 from fx_trading_platform.signals.signal_engine import SignalDecision, UnifiedSignal
 
 logger = logging.getLogger("fx_trading_platform.execution")
@@ -121,9 +121,15 @@ class OrderExecutor:
         quote = snapshot.tick.bid if side == 1 else snapshot.tick.ask
         if sl_price <= 0 or side * (quote - sl_price) <= spec.min_stop_distance():
             return ExecutionOutcome(False, None, None, 0.0, None, -1, "Stop violates broker distance")
-        ratio = max(self.settings.trade_management.target_rr, self.settings.risk.min_risk_reward,
-                    float((signal.evidence.get("gold_report") or {}).get("min_rr_required", 0)))
-        tp_price = target_price(signal.direction, live_entry, sl_price, ratio, spec)
+        minimum = max(self.settings.trade_management.target_rr, self.settings.risk.min_risk_reward,
+                      float((signal.evidence.get("gold_report") or {}).get("min_rr_required", 0)))
+        maximum = self.settings.trade_management.max_target_rr
+        if minimum > maximum:
+            return ExecutionOutcome(False, None, None, 0.0, None, -1, "Required minimum target exceeds configured maximum")
+        grade, ratio = graded_target(signal.score, minimum, maximum)
+        tp_price = target_price(signal.direction, live_entry, sl_price, ratio, spec, maximum=maximum)
+        if side * (tp_price - live_entry) + 1e-10 < abs(live_entry - sl_price) * minimum:
+            return ExecutionOutcome(False, None, None, 0.0, None, -1, "No broker tick fits the configured target range")
         signal = replace(signal, entry_price=live_entry, sl_price=sl_price, tp1_price=tp_price,
                          risk_reward=round(abs(tp_price - live_entry) / abs(live_entry - sl_price), 6))
 
@@ -274,7 +280,7 @@ class OrderExecutor:
 
         if verified_pos and verified_pos.sl > 0:
             sl_price = verified_pos.sl
-            exact_tp = target_price(signal.direction, actual_price, sl_price, ratio, spec)
+            exact_tp = target_price(signal.direction, actual_price, sl_price, ratio, spec, maximum=maximum)
             tp_price = verified_pos.tp
             tick = self._mt5.get_tick(mapped.broker_symbol)
             min_distance = max(spec.min_stop_distance(), spec.trade_freeze_level * spec.point)
@@ -285,9 +291,10 @@ class OrderExecutor:
                 spread_ok = bool(tick and 0 < tick.spread_price <= defn.max_spread_pips_or_points * (
                     1.0 if defn.is_metal else pip
                 ) and abs((tick_time - tick.time).total_seconds()) <= self.settings.mt5.max_tick_age_seconds)
-                if spread_ok and side * (exact_tp - close_quote) > min_distance and (
+                if (spread_ok and side * (exact_tp - actual_price) + 1e-10 >= abs(actual_price - sl_price) * minimum
+                    and side * (exact_tp - close_quote) > min_distance and (
                     side * (close_quote - sl_price) > min_distance
-                ) and (not tp_price or side * (tp_price - close_quote) > min_distance):
+                ) and (not tp_price or side * (tp_price - close_quote) > min_distance)):
                     adjusted = self._mt5.order_send({
                         "action": 6, "position": actual_ticket, "symbol": mapped.broker_symbol,
                         "sl": sl_price, "tp": exact_tp, "magic": self.settings.mt5.magic_number,
@@ -322,7 +329,8 @@ class OrderExecutor:
                 "mode": signal.mode,
                 "strategy_name": signal.strategy_name,
                 "metadata": {
-                    "score": signal.score, "target_rr": ratio, "agreeing_strategies": signal.agreeing_strategies,
+                    "score": signal.score, "entry_strength": grade, "target_rr": ratio,
+                    "agreeing_strategies": signal.agreeing_strategies,
                     "opportunity_key": signal.opportunity_key,
                 },
             }

@@ -72,6 +72,12 @@ See the [fundamental engine](fundamental_analysis/fundamental_engine.py), [curre
 
 See the [signal engine](signals/signal_engine.py), [entry confirmer](signals/entry_confirmation.py), and [order executor](execution/order_executor.py).
 
+### Take-profit by entry strength
+
+Under **Settings → Trade Management**, set the minimum and maximum take-profit targets. The bot grades the unified score as weak below 80, medium from 80 to below 90, or strong at 90 and above. With the default range, the targets are 1.5R, 2.25R and 3R. Entry approval still requires the normal signal threshold and checks.
+
+The midpoint uses the effective minimum after applying portfolio and instrument floors. The bot skips an entry when its required minimum exceeds the configured maximum or broker tick sizes leave no valid target in the range. Live execution and replay both anchor the target to the fill and initial stop. The setting applies to new trades.
+
 ## Review decisions and replay behavior
 
 Use the **Signals** page and the stored signal evidence to trace the outcome. Directional records include the lead strategy, agreeing and opposing strategies, fundamental summary, score breakdown, entry reasons, and safety failures. A scan that finds no directional setup returns `WAIT` without inserting a directional signal record.

@@ -6,7 +6,7 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Optional
 
-from pydantic import BaseModel, Field, SecretStr, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 if TYPE_CHECKING:
@@ -42,7 +42,7 @@ class RiskSettings(BaseModel):
     max_simultaneous_positions: int = Field(default=5, ge=1, le=50)
     daily_loss_limit_pct: float = Field(default=3.0, ge=0.5, le=25.0)
     max_drawdown_pct: float = Field(default=8.0, ge=1.0, le=50.0)
-    min_risk_reward: float = Field(default=2.0, ge=1.0, le=10.0)
+    min_risk_reward: float = Field(default=1.5, ge=1.0, le=10.0)
     max_consecutive_losses: int = Field(default=4, ge=1, le=20)
     max_currency_exposure_pct: float = Field(default=1.5, ge=0.5, le=10.0)
     max_gold_exposure_pct: float = Field(default=1.0, ge=0.25, le=10.0)
@@ -117,7 +117,14 @@ class TradeManagementSettings(BaseModel):
     minimum_evidence: int = Field(default=3, ge=2, le=7)
     confirmation_bars: int = Field(default=2, ge=2, le=5)
     breakeven_enabled: bool = True
-    target_rr: float = Field(default=2.0, ge=1.0, le=10.0)
+    target_rr: float = Field(default=1.5, ge=1.0, le=10.0)
+    max_target_rr: float = Field(default=3.0, ge=1.0, le=10.0)
+
+    @model_validator(mode="after")
+    def validate_target_range(self) -> TradeManagementSettings:
+        if self.max_target_rr < self.target_rr:
+            raise ValueError("Maximum take-profit target must be at least the minimum target")
+        return self
 
 
 class SessionSettings(BaseModel):
@@ -232,6 +239,8 @@ def apply_analysis_configuration(settings: AppSettings, repository: TradingRepos
     if signals is not None:
         settings.signals = SignalSettings.model_validate(signals)
     if management is not None:
+        if "max_target_rr" not in management and "target_rr" in management:
+            management = {**management, "max_target_rr": max(3.0, float(management["target_rr"]))}
         settings.trade_management = TradeManagementSettings.model_validate(management)
 
 

@@ -591,6 +591,7 @@ class TradingOrchestrator:
                 min_risk_reward=self.settings.risk.min_risk_reward,
                 mode=self.settings.trading_mode,
                 target_rr=self.settings.trade_management.target_rr,
+                max_target_rr=self.settings.trade_management.max_target_rr,
                 now_utc=ref_now,
             )
             management_context[sym] = (

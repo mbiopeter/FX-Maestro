@@ -100,7 +100,7 @@ def test_default_preservation_empty_selection_and_persisted_configuration(tmp_pa
     assert live == historical.strategy_selection == [("nr7", 9)]
 
 
-@pytest.mark.parametrize("direction, stop, result", [("BUY", 1.10010, 1.10331), ("SELL", 1.10210, 1.09931)])
+@pytest.mark.parametrize("direction, stop, result", [("BUY", 1.10010, 1.10278), ("SELL", 1.10210, 1.09977)])
 def test_target_uses_actual_fill_and_initial_stop(spec, direction, stop, result):
     assert target_price(direction, 1.10117, stop, TradeManagementSettings().target_rr, spec) == result
 
@@ -235,14 +235,14 @@ def test_backtest_replays_same_reversal_policy_and_charges_costs(spec, monkeypat
     assert pd.Timestamp(trade.exit_time) == now + timedelta(minutes=10)
     assert trade.commission < 0 and trade.net_profit < trade.gross_profit
     assert trade.entry_price == 1.10013
-    assert trade.tp_price == target_price("BUY", trade.entry_price, trade.sl_price, 2, spec)
+    assert trade.tp_price == target_price("BUY", trade.entry_price, trade.sl_price, 3, spec, maximum=3)
     assert trade.exit_evidence["confidence"] == STRONG.confidence
     assert trade.exit_evidence["confirmations"] == 2
     assert trade.agreeing_strategies == ("nr7", "donchian")
 
     # An opening candle spanning both protective orders is charged the stop first.
     touched_both = m5.timestamp == now
-    m5.loc[touched_both, ["high", "low"]] = [1.103, 1.098]
+    m5.loc[touched_both, ["high", "low"]] = [1.104, 1.098]
     stopped = engine.run(frames, get_instrument_definition("EURUSD"), spec,
                          BacktestConfig(warmup_bars=30, slippage_points=1)).trades[0]
     assert stopped.exit_reason == "SL"
@@ -285,7 +285,7 @@ def test_live_target_reanchors_to_verified_fill(tmp_path, monkeypatch):
     assert result.executed_price > entry
     modification = backend.sent_requests[-1]
     assert modification["action"] == 6 and modification["position"] == result.ticket
-    assert modification["tp"] == target_price("BUY", result.executed_price, stop, 2, mapped.spec)
+    assert modification["tp"] == target_price("BUY", result.executed_price, stop, 2.25, mapped.spec, maximum=3)
 
     # Duplicate protection survives executor restart and rejects an opposite setup in the same hour.
     backend.simulate_position_close(result.ticket, modification["tp"])

@@ -22,10 +22,24 @@ class SLTPPlan:
     reason: str = ""
 
 
-def target_price(direction: str, entry: float, stop: float, ratio: float, spec: SymbolSpec) -> float:
+def graded_target(score: float, minimum: float, maximum: float) -> tuple[str, float]:
+    if score < 80.0:
+        return "WEAK", minimum
+    if score < 90.0:
+        return "MEDIUM", (minimum + maximum) / 2.0
+    return "STRONG", maximum
+
+
+def target_price(
+    direction: str, entry: float, stop: float, ratio: float, spec: SymbolSpec, *, maximum: float | None = None,
+) -> float:
     side = 1 if direction == "BUY" else -1
-    raw = entry + side * abs(entry - stop) * ratio
+    risk = abs(entry - stop)
+    raw = entry + side * risk * ratio
     ticks = math.ceil(side * raw / spec.trade_tick_size - 1e-8)
+    if maximum is not None:
+        max_ticks = math.floor((side * entry + risk * maximum) / spec.trade_tick_size + 1e-8)
+        ticks = min(ticks, max_ticks)
     return round(side * ticks * spec.trade_tick_size, spec.digits)
 
 
@@ -43,6 +57,7 @@ class SLTPCalculator:
         gold_sl_buffer: float | None = None,
         target_rr: float = 2.0,
         respect_invalidation: bool = False,
+        max_target_rr: float | None = None,
     ) -> SLTPPlan:
         ref = mtf.timeframes.get("H1") or next(iter(mtf.timeframes.values()))
         atr = max(ref.indicators.atr_14, spec.trade_tick_size * 10)
@@ -73,7 +88,8 @@ class SLTPCalculator:
             if risk_dist <= spec.min_stop_distance():
                 return SLTPPlan(False, sl_price, 0.0, 0.0, risk_dist, 0.0, 0.0, "SL violates broker stops_level (not arbitrarily widened)")
 
-            raw_tp1 = target_price(direction, entry_price, sl_price, max(target_rr, min_risk_reward), spec)
+            raw_tp1 = target_price(direction, entry_price, sl_price, max(target_rr, min_risk_reward),
+                                   spec, maximum=max_target_rr)
             raw_tp2 = max(
                 strategy.proposed_tp2 or (entry_price + risk_dist * (min_risk_reward + 1.0)),
                 raw_tp1 + risk_dist * 0.8,
@@ -105,7 +121,8 @@ class SLTPCalculator:
             if risk_dist <= spec.min_stop_distance():
                 return SLTPPlan(False, sl_price, 0.0, 0.0, risk_dist, 0.0, 0.0, "SL violates broker stops_level (not arbitrarily widened)")
 
-            raw_tp1 = target_price(direction, entry_price, sl_price, max(target_rr, min_risk_reward), spec)
+            raw_tp1 = target_price(direction, entry_price, sl_price, max(target_rr, min_risk_reward),
+                                   spec, maximum=max_target_rr)
             raw_tp2 = min(
                 strategy.proposed_tp2 or (entry_price - risk_dist * (min_risk_reward + 1.0)),
                 raw_tp1 - risk_dist * 0.8,
