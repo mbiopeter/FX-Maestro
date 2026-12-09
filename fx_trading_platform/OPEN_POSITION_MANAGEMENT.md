@@ -36,7 +36,7 @@ Each mutation has a durable intent keyed by trade, action and evaluation window.
 | Policy and centralized position risk | Shared deterministic intelligence and adaptive hierarchy. Commit `2ed2004`. |
 | Live management and persistence | Immutable entry evidence, frequent assessments, schema migration, MT5 preflight, durable intents, verification and recovery. Commit `28955f7`. |
 | Replay | Same closed-candle decision and risk rules, with simulated management history and existing costs. Commit `6aa7ad7`. |
-| Dashboard | Adaptive opt-in and evidence, thesis, and management history panels on the existing Positions route. |
+| Dashboard | Adaptive opt-in and evidence, thesis, and management history panels on the existing Positions route. Commit `7f76b67`. |
 
 - **Entry provenance.** The record contains the authoritative signal reason and votes, original prices and risk, the financial snapshot, D1/H4/H1 and lower timeframes, structure, price action, momentum, ATR, liquidity, swing levels, zones and available macro evidence. Older positions recover the signal and analysis evidence still in the ledger.
 - **Schema 9.** The additive tables are `position_intelligence` for entry evidence and checkpoints, `position_management_events` for state and decision history, and `position_management_intents` for broker requests and verification. Existing thesis history, execution records and the trade journal continue to receive results. Partial confirmation, its one-time flag and the execution audit are written in one transaction.
@@ -45,9 +45,9 @@ Each mutation has a durable intent keyed by trade, action and evaluation window.
 
 ### Validation
 
-The full working-tree release suite passed **99 Python tests** and **2 JavaScript tests**. Focused cases cover healthy holding, strengthening, normal pullbacks, deterioration, closed-bar invalidation, trailing, targets, partial profit, stagnation, emergency priority, rejected requests, lost acknowledgements, partial broker fills, and restart recovery. The controlled replay fixture applies a trailing stop only after its qualifying candle closes, then exits at the modeled slippage-adjusted stop with commission charged.
+The working-tree release suite passed **99 Python tests**. A clean export of commit `7f76b67` passed **98 Python tests** and **2 JavaScript tests**. Focused cases cover healthy holding, strengthening, normal pullbacks, deterioration, closed-bar invalidation, trailing, targets, partial profit, stagnation, emergency priority, rejected requests, lost acknowledgements, partial broker fills, and restart recovery. The controlled replay fixture applies a trailing stop only after its qualifying candle closes, then exits at the modeled slippage-adjusted stop with commission charged.
 
-The automated legacy migration test applies the migration twice while preserving old configuration and schema tables. A read-only copy of the current desk’s database passed repeat schema initialization, integrity and foreign-key checks with all 26 existing data tables unchanged.
+The automated legacy migration test applies the migration twice while preserving old configuration and schema tables. A read-only copy of a schema-8 trading ledger migrated to schema 9 with all **23 existing data tables** unchanged. A separate schema-9 copy preserved all 26 existing data tables after repeat initialization. Integrity and foreign-key checks passed on both copies.
 
 ### Limitations
 
