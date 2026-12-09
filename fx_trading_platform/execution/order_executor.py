@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import logging
 import uuid
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
+from time import perf_counter
 from typing import Callable
 
 from fx_trading_platform.config.instruments import InstrumentDefinition
 from fx_trading_platform.config.settings import AppSettings, TradingMode
 from fx_trading_platform.database.repository import TradingRepository
+from fx_trading_platform.financial_engineering.execution_quality import measure_execution
 from fx_trading_platform.market_data.data_service import MarketDataService
 from fx_trading_platform.mt5.client import MT5Client
 from fx_trading_platform.mt5.symbol_mapper import MappedSymbol
@@ -110,6 +112,7 @@ class OrderExecutor:
             )
 
         spec = snapshot.spec
+        intended_entry = signal.entry_price
         live_entry = spec.normalize_price(snapshot.tick.ask if signal.direction == "BUY" else snapshot.tick.bid)
         if signal.sl_price is None:
             return ExecutionOutcome(False, None, None, 0.0, None, -1, "Missing stop-loss")
@@ -177,7 +180,18 @@ class OrderExecutor:
         }
 
         # 10. order_check()
+        before_check = perf_counter()
         ok_check, check_code, check_msg = self._mt5.order_check(request)
+        preflight_ms = (perf_counter() - before_check) * 1000
+
+        def execution_quality(fill=None, volume=risk_res.volume, send_ms=None, verified=False):
+            report = measure_execution(
+                snapshot, buy=side == 1, desired_entry=intended_entry, request_price=live_entry, actual_fill=fill,
+                stop=sl_price, volume=volume, preflight_ms=preflight_ms, send_ms=send_ms,
+                deviation_points=request["deviation"], fill_verified=verified,
+            )
+            return asdict(report)
+
         if not ok_check:
             self._repo.insert_trade_execution(
                 {
@@ -193,13 +207,15 @@ class OrderExecutor:
                     "retcode": check_code,
                     "comment": check_msg,
                     "status": "CHECK_FAILED",
-                    "raw": request,
+                    "raw": {**request, "execution_quality": execution_quality()},
                 }
             )
             return ExecutionOutcome(False, None, None, 0.0, None, check_code, f"order_check failed ({check_code}): {check_msg}")
 
         # 11. order_send()
+        before_send = perf_counter()
         result = self._mt5.order_send(request)
+        send_ms = (perf_counter() - before_send) * 1000
         exec_ok = result.retcode in (TRADE_RETCODE_DONE, TRADE_RETCODE_DONE_PARTIAL) and result.order > 0
 
         # 12. Verify actual broker execution
@@ -240,7 +256,7 @@ class OrderExecutor:
                     "retcode": result.retcode,
                     "comment": result.comment,
                     "status": "REJECTED",
-                    "raw": result.raw,
+                    "raw": {**result.raw, "execution_quality": execution_quality(send_ms=send_ms)},
                 }
             )
             return ExecutionOutcome(
@@ -332,7 +348,9 @@ class OrderExecutor:
                 "retcode": result.retcode,
                 "comment": result.comment,
                 "status": "FILLED",
-                "raw": result.raw,
+                "raw": {**result.raw, "execution_quality": execution_quality(
+                    actual_price if verified_pos or result.price else None, actual_volume, send_ms, verified_pos is not None,
+                )},
             }
         )
 
