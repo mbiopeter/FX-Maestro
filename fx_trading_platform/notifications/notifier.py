@@ -30,6 +30,7 @@ class NotificationService:
         telegram_sender: Callable[[str, str, str], bool] | None = None,
     ) -> None:
         self.settings = settings
+        self.desktop_toasts_in_dashboard = False
         self._telegram_sender = telegram_sender or self._send_telegram_http
         self.history: list[NotificationMessage] = []
 
@@ -41,7 +42,7 @@ class NotificationService:
 
         logger.info("[%s] %s: %s", severity, title, body)
 
-        if self.settings.desktop_enabled:
+        if self.settings.desktop_enabled and not self.desktop_toasts_in_dashboard:
             self._send_desktop_toast(title, body)
 
         if self.settings.telegram_enabled:

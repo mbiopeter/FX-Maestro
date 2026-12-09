@@ -1,0 +1,16 @@
+<service>
+  <id>FXMaestro</id>
+  <name>FX-Maestro Trading Service</name>
+  <description>Runs the FX-Maestro trading engine and local desktop dashboard.</description>
+  <executable>%BASE%\payload\python\python.exe</executable>
+  <arguments>-B -u "%BASE%\payload\service.py"</arguments>
+  <workingdirectory>%ProgramData%\FX-Maestro</workingdirectory>
+  <startmode>Manual</startmode>
+  <stoptimeout>120sec</stoptimeout>
+  <logpath>%ProgramData%\FX-Maestro\logs</logpath>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>4</keepFiles>
+  </log>
+  <onfailure action="restart" delay="60 sec"/>
+</service>

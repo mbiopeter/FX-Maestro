@@ -11,13 +11,14 @@ SCAN_INTERVAL_SECONDS = 240
 active_orchestrator: TradingOrchestrator | None = None
 
 
-def launch_terminal(settings: AppSettings) -> int:
+def launch_terminal(settings: AppSettings, *, service: bool = False) -> int:
     from streamlit.web import bootstrap
 
     global active_orchestrator
     if settings.trading_mode == TradingMode.LIVE and not settings.is_live_explicitly_confirmed():
         raise RuntimeError("LIVE mode requires explicit confirmation. Use DEMO or check your configuration.")
 
+    settings.ensure_directories()
     db_path = settings.resolved_db_path
     lease = try_lease(db_path.with_suffix(db_path.suffix + ".terminal.lock"))
     if lease is None:
@@ -25,6 +26,8 @@ def launch_terminal(settings: AppSettings) -> int:
 
     with lease:
         orch = TradingOrchestrator(settings=settings)
+        if service:
+            orch.notifier.desktop_toasts_in_dashboard = True
         try:
             if not orch.repository.health_check()["ok"]:
                 raise RuntimeError(f"SQLite integrity check failed for {db_path}.")
@@ -44,6 +47,12 @@ def launch_terminal(settings: AppSettings) -> int:
                 "browser_gatherUsageStats": False,
                 **{key.replace(".", "_"): value for key, value in streamlit_theme().items()},
             }
+            if service:
+                options.update(
+                    server_headless=True,
+                    server_port=18753,
+                    server_baseUrlPath="fx-maestro",
+                )
             bootstrap.load_config_options(flag_options=options)
             bootstrap.run(str(app_path), False, [], options)
         finally:

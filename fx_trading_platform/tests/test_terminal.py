@@ -57,6 +57,25 @@ def test_combined_terminal_lifecycle_and_duplicate_engine(tmp_path, monkeypatch)
     assert not orch.mt5_client.is_connected
 
 
+def test_service_terminal_starts_with_a_fresh_data_directory(tmp_path, monkeypatch):
+    settings = AppSettings(base_dir=tmp_path / "installed")
+    monkeypatch.setattr(terminal, "TradingOrchestrator", make_orchestrator)
+    monkeypatch.setattr(bootstrap, "load_config_options", lambda **kwargs: None)
+    options = {}
+
+    def capture_server_options(path, is_hello, args, flag_options):
+        options.update(flag_options)
+        assert terminal.active_orchestrator.notifier.desktop_toasts_in_dashboard
+
+    monkeypatch.setattr(bootstrap, "run", capture_server_options)
+    assert terminal.launch_terminal(settings, service=True) == 0
+    assert settings.resolved_db_path.is_file()
+    assert options["server_headless"] is True
+    assert options["server_address"] == "127.0.0.1"
+    assert options["server_port"] == 18753
+    assert options["server_baseUrlPath"] == "fx-maestro"
+
+
 def test_manual_and_scheduled_scans_do_not_overlap(tmp_path, monkeypatch):
     settings = AppSettings(base_dir=tmp_path)
     orch = make_orchestrator(settings)

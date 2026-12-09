@@ -16,8 +16,24 @@ def get_orchestrator() -> TradingOrchestrator:
     return orch
 
 
+@st.fragment(run_every=2)
+def show_service_notifications(orch: TradingOrchestrator) -> None:
+    history = orch.notifier.history[:]
+    last = st.session_state.get("last_service_notification")
+    if last is not None:
+        for index, message in enumerate(history):
+            if message is last:
+                for new_message in history[index + 1:]:
+                    st.toast(f"{new_message.title}: {new_message.body}")
+                break
+    if history:
+        st.session_state.last_service_notification = history[-1]
+
+
 def main() -> None:
     orch = terminal.active_orchestrator or get_orchestrator()
+    if orch.notifier.desktop_toasts_in_dashboard and orch.notifier.settings.desktop_enabled:
+        show_service_notifications(orch)
     render_dashboard(orch)
 
 

@@ -58,3 +58,20 @@ See [FX_TRADING_BOT_IMPLEMENTATION_REPORT.md](FX_TRADING_BOT_IMPLEMENTATION_REPO
 See [Financial Engineering in FX-Maestro](FINANCIAL_ENGINEERING.md) for the intelligence, research, execution quality, and review workflows, and the [upgrade report](FINANCIAL_ENGINEERING_REPORT.md) for verification results and limitations.
 
 See [Open-position intelligence](OPEN_POSITION_MANAGEMENT.md) for thesis monitoring, adaptive management, broker confirmation, recovery, and validation.
+## Windows desktop installer
+
+From the repository root, with x64 Python 3.11–3.14 and Inno Setup 6.3 or later installed, run:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-Installer.ps1
+```
+
+The build creates `dist\FX-Maestro-Setup.exe`. It includes Python and the application dependencies. The installer uses the Microsoft Edge WebView2 Runtime and may need internet access to install it. Use `-Python` or `-InnoCompiler` to specify executable paths if the defaults differ on your build machine.
+
+Run the installer as an administrator. Select **Start the FX-Maestro service automatically after Windows boots** for delayed automatic startup. Leave it unchecked for manual startup, then use **Start service** in the desktop app. The Start menu and desktop shortcuts open the dashboard in its own window. The trading engine continues running when you close that window. You can stop the background process in Windows Services under **FX-Maestro Trading Service**.
+
+The installed service reads `%ProgramData%\FX-Maestro\.env` and stores its database, logs and generated output under that directory by default. The installation includes `.env.example` in the program directory. To move an existing source installation, stop both copies, then copy your `.env` and the contents of `fx_trading_platform\data` into the installed data layout. Adjust any absolute paths in your configuration and restart the service.
+
+MetaTrader 5 must be installed and able to connect under the Windows service account. The installer uses **Local Service** by default. Set an explicit terminal path and broker credentials in the installed `.env`, and check the service logs before relying on automatic startup. MT5 settings saved under your signed-in Windows profile are separate from the service profile. Desktop alerts appear inside the open FX-Maestro window. Telegram alerts still work while the window is closed. Use a Windows machine whose local users are trusted to access the loopback dashboard.
+
+After editing the source, run the same build command and install the newly generated EXE over the existing installation. Setup stops the old service and switches it to the new application files. The installed data directory is preserved, including when uninstalling.
