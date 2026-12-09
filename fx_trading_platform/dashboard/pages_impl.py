@@ -893,8 +893,9 @@ def _trade_management_settings(st: Any, orch: TradingOrchestrator) -> None:
         minimum = right.number_input("Minimum evidence types", 2, 7, model.minimum_evidence)
         bars = right.number_input("Consecutive confirming M5 candles", 2, 5, model.confirmation_bars)
         breakeven = right.checkbox("Enable break-even protection", model.breakeven_enabled)
-        target = right.number_input("Minimum take-profit target (R)", 1.0, 10.0, float(model.target_rr), 0.1)
-        maximum_target = right.number_input("Maximum take-profit target (R)", 1.0, 10.0, float(model.max_target_rr), 0.1)
+        target_left, target_right = st.columns(2)
+        target = target_left.number_input("Minimum take-profit target (R)", 1.0, 10.0, float(model.target_rr), 0.1)
+        maximum_target = target_right.number_input("Maximum take-profit target (R)", 1.0, 10.0, float(model.max_target_rr), 0.1)
         if st.form_submit_button("Save trade management settings", type="primary"):
             if maximum_target < max(target, orch.settings.risk.min_risk_reward):
                 st.error("Maximum take-profit target must be at least the minimum target and the portfolio minimum.")
