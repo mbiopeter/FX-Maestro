@@ -10,7 +10,12 @@ brand_path = Path(__file__).with_name("assets") / "fx-maestro.png"
 @lru_cache(maxsize=1)
 def brand_markup() -> str:
     encoded = b64encode(brand_path.read_bytes()).decode("ascii")
-    return f'<img class="terminal-brand" src="data:image/png;base64,{encoded}" alt="FX-Maestro">'
+    return (
+        '<div class="terminal-brand">'
+        f'<img src="data:image/png;base64,{encoded}" alt="">'
+        '<span>FX-Maestro</span>'
+        '</div>'
+    )
 
 
 def streamlit_theme() -> dict[str, str]:
@@ -123,7 +128,13 @@ SHELL_CSS = """
         font: 600 .69rem var(--mono, monospace); white-space: nowrap; overflow-x: auto;
     }
     .workstation-footer strong { margin-inline-start: auto; color: var(--accent, #ff2e93); }
-    .terminal-brand { display: block; width: 2.65rem; height: 2.65rem; object-fit: contain; }
+    .terminal-brand {
+        display: flex; align-items: center; gap: .55rem; width: max-content; white-space: nowrap;
+        margin-bottom: .5rem;
+    }
+    .terminal-brand img {
+        display: block; flex: none; width: 2.65rem; height: 2.65rem; object-fit: contain;
+    }
     [data-testid="stMainBlockContainer"] :is(h1, h2, h3, h4, h5, h6) {
         margin-block: .65rem .6rem;
         padding-block: 0;
@@ -230,6 +241,9 @@ TERMINAL_CSS = """
     [data-testid="stMainBlockContainer"] h1 { color: var(--ink); font-size: 1.25rem; letter-spacing: -.045em; }
     [data-testid="stMainBlockContainer"] h3 { color: var(--ink); font-size: .92rem; letter-spacing: -.02em; }
     [data-testid="stCaptionContainer"] { color: var(--muted); }
+    .terminal-brand span {
+        color: var(--ink); font: 750 1.05rem/1 var(--ui); letter-spacing: -.025em;
+    }
     .session-strip i {
         display: inline-block; width: .5rem; height: .5rem; margin-right: .6rem;
         background: var(--mint); box-shadow: 0 0 14px #50d49a4d;
