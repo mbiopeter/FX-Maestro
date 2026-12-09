@@ -56,3 +56,5 @@ python -m pytest -v
 See [FX_TRADING_BOT_IMPLEMENTATION_REPORT.md](FX_TRADING_BOT_IMPLEMENTATION_REPORT.md) and [FX_TRADING_BOT_OPERATIONS_MANUAL.md](FX_TRADING_BOT_OPERATIONS_MANUAL.md) for complete technical and operational documentation.
 
 See [Financial Engineering in FX Desk](FINANCIAL_ENGINEERING.md) for the intelligence, research, execution quality, and review workflows, and the [upgrade report](FINANCIAL_ENGINEERING_REPORT.md) for verification results and limitations.
+
+See [Open-position intelligence](OPEN_POSITION_MANAGEMENT.md) for thesis monitoring, adaptive management, broker confirmation, recovery, and validation.

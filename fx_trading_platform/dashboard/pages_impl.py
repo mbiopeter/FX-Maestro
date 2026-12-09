@@ -893,6 +893,7 @@ def _trade_management_settings(st: Any, orch: TradingOrchestrator) -> None:
         minimum = right.number_input("Minimum evidence types", 2, 7, model.minimum_evidence)
         bars = right.number_input("Consecutive confirming M5 candles", 2, 5, model.confirmation_bars)
         breakeven = right.checkbox("Enable break-even protection", model.breakeven_enabled)
+        adaptive = left.checkbox("Enable adaptive position management", model.adaptive_management_enabled)
         target_left, target_right = st.columns(2)
         target = target_left.number_input("Minimum take-profit target (R)", 1.0, 10.0, float(model.target_rr), 0.1)
         maximum_target = target_right.number_input("Maximum take-profit target (R)", 1.0, 10.0, float(model.max_target_rr), 0.1)
@@ -904,6 +905,7 @@ def _trade_management_settings(st: Any, orch: TradingOrchestrator) -> None:
                 reversal_enabled=enabled, activation_r=activation, reversal_confidence=threshold,
                 minimum_evidence=minimum, confirmation_bars=bars, breakeven_enabled=breakeven, target_rr=target,
                 max_target_rr=maximum_target,
+                adaptive_management_enabled=adaptive,
             )
             orch.repository.set_config("trade_management", updated.model_dump(), updated_by="dashboard")
             orch.reload_analysis_settings()

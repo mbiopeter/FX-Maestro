@@ -227,11 +227,94 @@ def _render_proposals(st: Any, orch: TradingOrchestrator) -> None:
 
 
 def render_thesis_health(st: Any, orch: TradingOrchestrator) -> None:
-    positions = [p for p in orch.repository.get_open_theses(orch.settings.trading_mode.value) if p["thesis_state"]]
-    if positions:
-        with st.expander("Open position thesis health"):
-            st.dataframe([{"Ticket": p["ticket"], "Symbol": p["symbol"], "Direction": p["direction"],
-                           "Thesis state": p["thesis_state"]} for p in positions], hide_index=True, width="stretch")
+    positions = orch.repository.get_open_theses(orch.settings.trading_mode.value)
+    if not positions:
+        return
+    with st.expander("Open position thesis and management"):
+        st.caption("Adaptive management enabled" if orch.settings.trade_management.adaptive_management_enabled
+                   else "Existing management rules active · Adaptive actions disabled")
+        st.dataframe([{"Ticket": p["ticket"], "Symbol": p["symbol"], "Direction": p["direction"],
+                       "Thesis state": p["thesis_state"] or "Awaiting assessment"}
+                      for p in positions], hide_index=True, width="stretch")
+        indexed = {p["trade_id"]: p for p in positions}
+        trade_id = st.selectbox("Inspect open position", tuple(indexed), key="position_intelligence_trade",
+                                format_func=lambda key: f'{indexed[key]["symbol"]} · {indexed[key]["ticket"]}')
+        position = orch.repository.get_position_intelligence(trade_id)
+        if position is None:
+            st.caption("Entry evidence and management assessment appear after the position is processed.")
+            return
+        entry, assessment = position["entry"], position["assessment"]
+        thesis = assessment.get("thesis") or {}
+        decision = assessment.get("management", {})
+        summary = st.columns(3)
+        summary[0].metric("Health", thesis.get("state", "Unavailable").title())
+        summary[1].metric("Evidence confidence", f'{thesis["confidence"]}/100' if thesis else "—")
+        summary[2].metric("Proposed action", decision.get("action", "Awaiting assessment").replace("_", " ").title())
+        st.caption(f'Last observation · {position["observed_at"]}')
+        if decision:
+            st.write(decision["reason"])
+            st.caption(f'Current result {decision["current_r"]:+.2f}R · SL {assessment["stop"]:g} · TP {assessment["target"]:g}')
+        for item in thesis.get("evidence", ()):
+            st.caption(item.replace("_", " ").capitalize())
+        if assessment.get("stagnating"):
+            st.caption("No material progress on closed candles during the last hour.")
+
+        entry_tab, market_tab, history_tab = st.tabs(["Original thesis", "Current market", "Management history"])
+        with entry_tab:
+            st.caption(entry["provenance"].capitalize())
+            st.write(entry.get("entry_reason") or "Original signal reason unavailable.")
+            st.caption(f'Entry {entry["entry_price"]:g} · Original stop {entry["initial_sl"]:g} · Recorded target {entry["recorded_tp"]:g}')
+            if entry.get("thesis_level") is not None:
+                st.caption(f'Original scenario boundary {entry["thesis_level"]:g}')
+            _position_market_context(st, entry.get("entry_market"))
+        with market_tab:
+            _position_market_context(st, assessment.get("market"))
+        with history_tab:
+            events, orders = orch.repository.get_position_management_history(trade_id)
+            if orders:
+                rows = []
+                for row in orders:
+                    recorded = json.loads(row["request_json"])
+                    request = recorded["request"]
+                    broker = json.loads(row["broker_json"])
+                    rows.append({
+                        "Time": row["created_at"], "Action": row["action"], "Broker status": row["status"],
+                        "Prior SL": recorded["sl_before"], "Requested SL": request.get("sl"),
+                        "Prior TP": recorded["tp_before"], "Requested TP": request.get("tp"),
+                        "Close lots": request.get("volume"), "Remaining lots": broker.get("remaining_volume"),
+                        "Reason": recorded["reason"], "Broker response": broker.get("comment"),
+                    })
+                if any(row["status"] in ("PENDING", "UNCERTAIN") for row in orders):
+                    st.warning("A broker result is awaiting verification. Additional changes for this position are held.")
+                st.dataframe(rows, hide_index=True, width="stretch")
+            else:
+                st.caption("No broker management requests recorded.")
+            if events:
+                st.dataframe([{
+                    "Observed": event["observed_at"], "Health": event["state"], "Decision": event["action"],
+                    "Explanation": json.loads(event["evidence_json"])["management"]["reason"],
+                } for event in events], hide_index=True, width="stretch")
+
+
+def _position_market_context(st: Any, market: dict | None) -> None:
+    if not market:
+        st.caption("Market context unavailable for this observation.")
+        return
+    if market.get("macro_summary"):
+        st.write(market["macro_summary"])
+    if market.get("calendar_blackout"):
+        st.caption("High-impact calendar blackout active at this observation.")
+    frames = market.get("timeframes", {})
+    if frames:
+        st.dataframe([{
+            "Frame": tf, "Closed bar": row["closed_bar"], "Bias": row["bias"], "Structure": row["structure"],
+            "Price action": row["price_action"], "RSI": row["rsi"], "MACD histogram": row["macd_histogram"],
+            "ATR ratio": row["atr_ratio"], "Support": row["swing_low"], "Resistance": row["swing_high"],
+            "Sell-side liquidity": row["sell_side_liquidity"], "Buy-side liquidity": row["buy_side_liquidity"],
+            "Demand": str(row["demand"] or ""), "Supply": str(row["supply"] or ""),
+        } for tf, row in frames.items()], hide_index=True, width="stretch")
+    for headline in market.get("headlines", ()):
+        st.caption(headline)
 
 
 def render_post_trade_reviews(st: Any, orch: TradingOrchestrator) -> None:
