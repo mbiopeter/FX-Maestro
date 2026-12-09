@@ -41,8 +41,10 @@ class SetupConfirmation:
         interval = timedelta(minutes={"M5": 5, "M30": 30, "H1": 60}[thesis["timeframe"]])
         if start < opened or not start + interval <= now < start + 2 * interval:
             return False
-        if self.bar and start <= datetime.fromisoformat(self.bar):
-            return False
+        if self.bar:
+            previous = datetime.fromisoformat(self.bar)
+            if start <= previous:
+                return start == previous
         contiguous = bool(self.bar and start - datetime.fromisoformat(self.bar) == interval)
         adverse = side * (frame.indicators.close - thesis["level"]) < 0
         self.invalidated |= adverse and (

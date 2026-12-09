@@ -246,6 +246,13 @@ def render_thesis_health(st: Any, orch: TradingOrchestrator) -> None:
         entry, assessment = position["entry"], position["assessment"]
         thesis = assessment.get("thesis") or {}
         decision = assessment.get("management", {})
+        shadow = assessment.get("references", {}).get("setup_thesis_shadow")
+        if shadow:
+            st.caption(
+                f'Shadow thesis · {shadow["timeframe"]} at {shadow["level"]:g} · '
+                f'current policy {shadow["baseline"]["action"]} · candidate {shadow["candidate"]["action"]}. '
+                f'{shadow["expectation"]}. {shadow["candidate"]["reason"]}.'
+            )
         summary = st.columns(3)
         summary[0].metric("Health", thesis.get("state", "Unavailable").title())
         summary[1].metric("Evidence confidence", f'{thesis["confidence"]}/100' if thesis else "—")

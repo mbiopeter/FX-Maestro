@@ -617,8 +617,12 @@ class TradingRepository:
             )
             if not updated.rowcount:
                 return
-            if (previous.get("bar"), previous.get("thesis"), previous.get("management", {}).get("action")) != (
-                assessment["bar"], thesis, decision,
+            previous_shadow = previous.get("references", {}).get("setup_thesis_shadow") or {}
+            current_shadow = assessment.get("references", {}).get("setup_thesis_shadow") or {}
+            if (previous.get("bar"), previous.get("thesis"), previous.get("management", {}).get("action"),
+                previous_shadow.get("closed_bar"), previous_shadow.get("candidate", {}).get("action")) != (
+                assessment["bar"], thesis, decision, current_shadow.get("closed_bar"),
+                current_shadow.get("candidate", {}).get("action"),
             ):
                 conn.execute(
                     """INSERT INTO position_management_events (trade_id, observed_at, state, action, evidence_json)

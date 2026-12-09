@@ -222,14 +222,15 @@ class PositionMonitor:
                         approved_direction in ("BUY", "SELL") and approved_direction != pos.direction,
                         fundamental_outlook == ("BEARISH" if pos.direction == "BUY" else "BULLISH"),
                     )
-        report = self._intelligence.evaluate(
+        report = self._intelligence.compare(
             self.management, self._risk, state,
             ManagedTrade(pos.direction, pos.price_open, initial_sl, pos.sl, pos.tp, quote, pos.volume, pos.time,
-                         bool(metadata.get("partial_taken")), entry.get("thesis_level"), entry.get("minimum_target_r", 0.0)),
+                         bool(metadata.get("partial_taken")), entry.get("thesis_level"), entry.get("minimum_target_r", 0.0),
+                         entry.get("signal_evidence", {}).get("position_thesis")),
             context, snap.spec, now,
             spread_ok=0 < snap.spread_pips_or_points <= mapped.definition.max_spread_pips_or_points,
             bar=current if isinstance(current, TimeframeAnalysis) else None, bar_key=key, evidence=evidence,
-            contiguous=contiguous, emergency=not self._can_manage(),
+            contiguous=contiguous, emergency=not self._can_manage(), shadow=self.mode == "DEMO",
         )
         document = {**asdict(report), "market": describe_market(context), "quote": quote,
                     "stop": pos.sl, "target": pos.tp, "volume": pos.volume}

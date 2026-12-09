@@ -853,6 +853,11 @@ def _page_performance(st: Any, orch: TradingOrchestrator) -> None:
             if breakdown:
                 with st.expander("Backtest Strategy Breakdown"):
                     st.markdown(_detail_fields(breakdown), unsafe_allow_html=True)
+            if res.thesis_comparisons:
+                with st.expander("Setup thesis exit comparison"):
+                    st.caption("Same historical entries. Each row compares the first exit disagreement or a tightened stop "
+                               "with the original stop and target over the next 24 hours.")
+                    st.dataframe(res.thesis_comparisons, hide_index=True)
         fig = go.Figure(go.Scatter(y=res.equity_curve, mode="lines", name="Backtest Equity"))
         fig.update_layout(height=280, margin=dict(l=20, r=20, t=30, b=20))
         with chart_panel(st, f"backtest_equity_{bt_sym}") as expanded:
@@ -977,6 +982,7 @@ def _trade_management_settings(st: Any, orch: TradingOrchestrator) -> None:
         bars = right.number_input("Consecutive confirming M5 candles", 2, 5, model.confirmation_bars)
         breakeven = right.checkbox("Enable break-even protection", model.breakeven_enabled)
         adaptive = left.checkbox("Enable adaptive position management", model.adaptive_management_enabled)
+        shadow = right.checkbox("Compare setup-specific exits in DEMO and replay", model.setup_thesis_shadow_enabled)
         target_left, target_right = st.columns(2)
         target = target_left.number_input("Minimum take-profit target (R)", 1.0, 10.0, float(model.target_rr), 0.1)
         maximum_target = target_right.number_input("Maximum take-profit target (R)", 1.0, 10.0, float(model.max_target_rr), 0.1)
@@ -989,6 +995,7 @@ def _trade_management_settings(st: Any, orch: TradingOrchestrator) -> None:
                 minimum_evidence=minimum, confirmation_bars=bars, breakeven_enabled=breakeven, target_rr=target,
                 max_target_rr=maximum_target,
                 adaptive_management_enabled=adaptive,
+                setup_thesis_shadow_enabled=shadow,
             )
             orch.repository.set_config("trade_management", updated.model_dump(), updated_by="dashboard")
             orch.reload_analysis_settings()
