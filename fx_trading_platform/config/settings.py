@@ -163,7 +163,7 @@ class DashboardSettings(BaseModel):
     """Streamlit dashboard preferences."""
 
     refresh_interval_seconds: int = 10
-    dark_theme: bool = True
+    dark_theme: bool = True  # Accepted for older configurations. The dashboard uses system appearance.
 
 
 class AppSettings(BaseSettings):

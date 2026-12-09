@@ -1,16 +1,9 @@
-"""Visual styles for the dashboard's dark trading terminal."""
+"""Trading terminal styles that follow the browser's operating-system appearance."""
 
 
-def streamlit_theme(dark: bool) -> dict[str, str]:
-    options = {"theme.base": "dark" if dark else "light", "client.toolbarMode": "minimal"}
-    if dark:
-        options.update({
-            "theme.primaryColor": "#ff2e93",
-            "theme.backgroundColor": "#101215",
-            "theme.secondaryBackgroundColor": "#1d2127",
-            "theme.textColor": "#ecedf0",
-        })
-    return options
+def streamlit_theme() -> dict[str, str]:
+    # Leaving Streamlit theme options unset enables its native system appearance.
+    return {"client.toolbarMode": "minimal"}
 
 
 SHELL_CSS = """
@@ -138,13 +131,13 @@ SHELL_CSS = """
     .detail-fields dd > :is(dl, ul) { margin-block: .25rem 0; }
     .detail-fields > div:has(dd > :is(dl, ul)) { grid-column: 1 / -1; }
     [data-testid="stToast"] {
-        border: 1px solid #ff2e93 !important;
+        border: 1px solid var(--accent, #ff2e93) !important;
         border-inline-start-width: 3px !important;
         max-width: calc(100vw - 2rem);
     }
     [data-testid="stToastDynamicIcon"],
     [data-testid="stToastDynamicIcon"] [data-testid="stIconMaterial"] {
-        color: #ff2e93 !important;
+        color: var(--accent, #ff2e93) !important;
     }
     [data-testid="stToastText"] { overflow-wrap: anywhere; }
     @media (max-width: 640px) {
@@ -180,18 +173,21 @@ SHELL_CSS = """
 TERMINAL_CSS = """
 <style>
     .stApp {
-        color-scheme: dark;
-        --bg: #101215;
-        --panel: #15181d;
-        --raise: #1d2127;
-        --line: #343941;
-        --ink: #ecedf0;
-        --muted: #a6aeb8;
-        --mint: #50d49a;
-        --rose: #ff6b76;
-        --accent: #ff2e93;
-        --gold: #ff2e93;
-        --cyan: #8cb9df;
+        color-scheme: light dark;
+        --bg: light-dark(#ffffff, #101215);
+        --panel: light-dark(#f7f8fa, #15181d);
+        --raise: light-dark(#ffffff, #1d2127);
+        --line: light-dark(#d1d8e0, #343941);
+        --ink: light-dark(#182331, #ecedf0);
+        --muted: light-dark(#526172, #a6aeb8);
+        --mint: light-dark(#16724e, #50d49a);
+        --rose: light-dark(#b42337, #ff6b76);
+        --accent: light-dark(#a2125a, #ff2e93);
+        --gold: var(--accent);
+        --cyan: light-dark(#245e91, #8cb9df);
+        --nav-top: light-dark(#ffffff, #252a30);
+        --nav-bottom: light-dark(#f2f5f8, #1a1d22);
+        --selected: light-dark(#f9e6f0, #321b2a);
         --ui: "Segoe UI", Tahoma, system-ui, sans-serif;
         --mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
         background: var(--bg);
@@ -212,7 +208,7 @@ TERMINAL_CSS = """
         font-weight: 650; padding-inline: .48rem; min-height: 1.58rem;
     }
     [data-testid="stSegmentedControl"] button[aria-pressed="true"] {
-        background: #321b2a; border-color: var(--accent); color: var(--ink);
+        background: var(--selected); border-color: var(--accent); color: var(--ink);
     }
     .session-strip { display: flex; flex-wrap: wrap; gap: .45rem 1rem; align-items: center; }
     .status-up { color: var(--mint); }
@@ -237,7 +233,7 @@ TERMINAL_CSS = """
         background: var(--panel);
     }
     .st-key-terminal_nav {
-        background: linear-gradient(#252a30, #1a1d22); border: 1px solid var(--line);
+        background: linear-gradient(var(--nav-top), var(--nav-bottom)); border: 1px solid var(--line);
     }
     .st-key-operator_toolbar, .st-key-position_close_panel {
         background: var(--panel); border-color: var(--line);

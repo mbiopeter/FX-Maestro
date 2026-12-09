@@ -65,7 +65,7 @@ def live_candles(orch, mapped, timeframe: str, fallback=None) -> tuple[pd.DataFr
 
 
 def chart_data(
-    bars: pd.DataFrame, *, height: int, dark: bool,
+    bars: pd.DataFrame, *, height: int, dark: bool | None = None,
     trade: dict | None = None, plan: dict | None = None,
     analysis: dict | None = None, show_layers: bool = False,
 ) -> dict:
@@ -165,7 +165,7 @@ def _chart_component():
     )
 
 
-def render_price_chart(bars: pd.DataFrame, *, key: str, height: int, dark: bool,
+def render_price_chart(bars: pd.DataFrame, *, key: str, height: int, dark: bool | None = None,
                        trade: dict | None = None, plan: dict | None = None,
                        analysis: dict | None = None, show_layers: bool = False) -> None:
     data = chart_data(bars, height=height, dark=dark, trade=trade, plan=plan,

@@ -8,10 +8,8 @@ const layerOrder = [
     ["volume", "Volume", "#87929d"],
 ];
 
-function createState(node, tv, key, dark) {
-    node.replaceChildren();
-    const chart = tv.createChart(node, {
-        autoSize: true,
+function appearance(dark) {
+    return {
         layout: {
             background: { type: "solid", color: dark ? "#101215" : "#ffffff" },
             textColor: dark ? "#b6bec8" : "#394554",
@@ -22,13 +20,52 @@ function createState(node, tv, key, dark) {
             vertLines: { color: dark ? "#252a31" : "#e8edf2" },
             horzLines: { color: dark ? "#252a31" : "#e8edf2" },
         },
+    };
+}
+
+function candleColors(dark) {
+    const upColor = dark ? "#50d49a" : "#16724e";
+    const downColor = dark ? "#ff6b76" : "#b42337";
+    return { upColor, wickUpColor: upColor, downColor, wickDownColor: downColor };
+}
+
+const lightOverlayColors = new Map([
+    ["#50d49a", "#16724e"], ["#ff6b76", "#b42337"], ["#ff2e93", "#a2125a"],
+    ["#73a9e2", "#245e91"], ["#ad9ad4", "#664d93"],
+]);
+
+function overlayColor(color, dark) {
+    return dark ? color : lightOverlayColors.get(color) ?? color;
+}
+
+function createState(node, tv, key, fallbackDark) {
+    node.replaceChildren();
+    const preference = window.matchMedia?.("(prefers-color-scheme: dark)");
+    const dark = preference?.matches ?? fallbackDark;
+    const chart = tv.createChart(node, {
+        autoSize: true,
+        ...appearance(dark),
         timeScale: { timeVisible: true, secondsVisible: false, rightOffset: 8 },
     });
     const candles = chart.addSeries(tv.CandlestickSeries, {
-        upColor: "#50d49a", wickUpColor: "#50d49a",
-        downColor: "#ff6b76", wickDownColor: "#ff6b76", borderVisible: false,
+        ...candleColors(dark), borderVisible: false,
     });
-    return { key, dark, chart, candles, bars: [], visibility: new Map(), clearLayers: [], generation: 0 };
+    const state = { key, dark, chart, candles, bars: [], visibility: new Map(), clearLayers: [], generation: 0 };
+    const onChange = event => updateAppearance(state, event.matches, tv);
+    preference?.addEventListener("change", onChange);
+    state.dispose = () => {
+        preference?.removeEventListener("change", onChange);
+        chart.remove();
+    };
+    return state;
+}
+
+function updateAppearance(state, dark, tv) {
+    if (state.dark === dark) return;
+    state.dark = dark;
+    state.chart.applyOptions(appearance(dark));
+    state.candles.applyOptions(candleColors(dark));
+    syncLayers(state, state.data, tv);
 }
 
 function syncCandles(state, bars) {
@@ -96,7 +133,7 @@ function syncLayers(state, data, tv) {
     const { chart, candles } = state;
     const visible = name => state.visibility.get(name) !== false;
     const signature = JSON.stringify([
-        data.zones, data.levels, data.position, data.markers, data.emas, data.volumes, [...state.visibility],
+        state.dark, data.zones, data.levels, data.position, data.markers, data.emas, data.volumes, [...state.visibility],
     ]);
     if (signature === state.signature) return;
     state.signature = signature;
@@ -123,7 +160,9 @@ function syncLayers(state, data, tv) {
         state.clearLayers.push(() => candles.detachPrimitive(primitive));
     }
     if (visible("position") && data.markers.length) {
-        const markers = tv.createSeriesMarkers(candles, data.markers);
+        const markers = tv.createSeriesMarkers(candles, data.markers.map(marker => ({
+            ...marker, color: overlayColor(marker.color, state.dark),
+        })));
         state.clearLayers.push(() => markers.detach());
     }
     if (visible("volume") && data.volumes.length) {
@@ -138,7 +177,7 @@ function syncLayers(state, data, tv) {
     if (visible("trend")) {
         for (const ema of data.emas) {
             const series = chart.addSeries(tv.LineSeries, {
-                title: ema.title, color: ema.color, lineWidth: 1, priceLineVisible: false,
+                title: ema.title, color: overlayColor(ema.color, state.dark), lineWidth: 1, priceLineVisible: false,
             });
             series.setData(ema.points);
             state.clearLayers.push(() => chart.removeSeries(series));
@@ -146,7 +185,9 @@ function syncLayers(state, data, tv) {
     }
     for (const { layer, ...level } of data.levels) {
         if (visible(layer ?? "structure")) {
-            const line = candles.createPriceLine({ ...level, lineStyle: tv.LineStyle.Dashed, lineWidth: 1 });
+            const line = candles.createPriceLine({
+                ...level, color: overlayColor(level.color, state.dark), lineStyle: tv.LineStyle.Dashed, lineWidth: 1,
+            });
             state.clearLayers.push(() => candles.removePriceLine(line));
         }
     }
@@ -202,9 +243,9 @@ export default function render({ parentElement, data, key }) {
     if (!node || !data || !tv) return;
     node.style.height = `${data.height}px`;
     let state = node[chartState];
-    if (!state || state.key !== key || state.dark !== data.dark) {
-        state?.chart.remove();
-        state = node[chartState] = createState(node, tv, key, data.dark);
+    if (!state || state.key !== key) {
+        state?.dispose();
+        state = node[chartState] = createState(node, tv, key, data.dark ?? false);
     }
     const generation = ++state.generation;
     state.data = data;
@@ -221,7 +262,7 @@ export default function render({ parentElement, data, key }) {
         // Streamlit also calls cleanup between data updates. Only remove a detached mount.
         setTimeout(() => {
             if (node.isConnected || node[chartState] !== state || state.generation !== generation) return;
-            state.chart.remove();
+            state.dispose();
             delete node[chartState];
         }, 0);
     };

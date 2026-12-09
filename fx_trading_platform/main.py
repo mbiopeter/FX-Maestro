@@ -57,7 +57,7 @@ def main() -> int:
 
         app_path = Path(__file__).resolve().parent / "dashboard" / "app.py"
         cmd = [sys.executable, "-m", "streamlit", "run", str(app_path)]
-        for option, value in streamlit_theme(settings.dashboard.dark_theme).items():
+        for option, value in streamlit_theme().items():
             cmd.extend([f"--{option}", value])
         return subprocess.call(cmd)
 

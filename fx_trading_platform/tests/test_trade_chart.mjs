@@ -41,6 +41,63 @@ test("live refresh updates one canvas and only unmount disposes it", async () =>
     assert.equal(disposals, 1);
 });
 
+test("the system appearance recolors the same chart and removes its listener on unmount", async () => {
+    let listener;
+    let mounts = 0;
+    let disposals = 0;
+    const layouts = [];
+    const candleOptions = [];
+    const node = { style: {}, isConnected: true, replaceChildren() {} };
+    globalThis.window = {
+        matchMedia(query) {
+            assert.equal(query, "(prefers-color-scheme: dark)");
+            return {
+                matches: false,
+                addEventListener(type, callback) {
+                    assert.equal(type, "change");
+                    listener = callback;
+                },
+                removeEventListener(type, callback) {
+                    assert.equal(type, "change");
+                    assert.equal(callback, listener);
+                    listener = undefined;
+                },
+            };
+        },
+        LightweightCharts: {
+            createChart(_, options) {
+                mounts++;
+                layouts.push(options.layout);
+                return {
+                    addSeries(_, colors) {
+                        candleOptions.push(colors);
+                        return { applyOptions: options => candleOptions.push(options), setData() {} };
+                    },
+                    applyOptions: options => layouts.push(options.layout),
+                    remove: () => disposals++,
+                };
+            },
+        },
+    };
+    const cleanup = render({
+        parentElement: { querySelector: selector => selector === ".price-chart" ? node : null },
+        key: "appearance",
+        data: { candles: [], height: 420, precision: 5, dark: true, zones: [], levels: [], markers: [], emas: [], volumes: [] },
+    });
+    assert.equal(layouts[0].background.color, "#ffffff");
+    assert.equal(candleOptions[0].upColor, "#16724e");
+    listener({ matches: true });
+    listener({ matches: false });
+    assert.deepEqual(layouts.map(layout => layout.background.color), ["#ffffff", "#101215", "#ffffff"]);
+    assert.equal(mounts, 1);
+    assert.equal(disposals, 0);
+    node.isConnected = false;
+    cleanup();
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(listener, undefined);
+    assert.equal(disposals, 1);
+});
+
 test("a short position shades reward below the fill and risk above it", () => {
     let primitive;
     const node = { style: {}, isConnected: true, replaceChildren() {} };

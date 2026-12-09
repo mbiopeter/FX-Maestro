@@ -141,8 +141,7 @@ def render_dashboard(orch: TradingOrchestrator) -> None:
 
     st.set_page_config(page_title="FX & Gold Terminal", layout="wide")
     st.markdown(SHELL_CSS, unsafe_allow_html=True)
-    if orch.settings.dashboard.dark_theme:
-        st.markdown(TERMINAL_CSS, unsafe_allow_html=True)
+    st.markdown(TERMINAL_CSS, unsafe_allow_html=True)
 
     pages = {
         "Overview": _page_overview,
@@ -370,9 +369,8 @@ def _render_gold(st: Any, orch: TradingOrchestrator, metals: pd.DataFrame) -> No
         fig.update_layout(
             height=110, margin=dict(l=0, r=0, t=6, b=20),
             paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-            font={"color": "#a5adb7"},
             xaxis={"showgrid": False, "nticks": 4},
-            yaxis={"range": [bars["close"].min() * .999, bars["close"].max() * 1.001], "side": "right", "gridcolor": "#252a31", "nticks": 4},
+            yaxis={"range": [bars["close"].min() * .999, bars["close"].max() * 1.001], "side": "right", "nticks": 4},
         )
         st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
     else:
@@ -405,7 +403,7 @@ def _market_chart(st: Any, orch: TradingOrchestrator, height: int) -> None:
         st.caption("No broker candles available for this chart.")
         return
     render_price_chart(
-        bars, key=f"workspace:{symbol}:{timeframe}", height=height, dark=orch.settings.dashboard.dark_theme,
+        bars, key=f"workspace:{symbol}:{timeframe}", height=height,
     )
 
 
@@ -707,7 +705,7 @@ def _page_open_positions(st: Any, orch: TradingOrchestrator, *, show_chart: bool
             return
         render_price_chart(
             bars, key=f"position:{selected}:{timeframe}", height=420,
-            dark=orch.settings.dashboard.dark_theme, trade=trade,
+            trade=trade,
         )
 
 
@@ -770,7 +768,7 @@ def _page_performance(st: Any, orch: TradingOrchestrator) -> None:
                     with st.expander("Backtest Strategy Breakdown"):
                         st.markdown(_detail_fields(breakdown), unsafe_allow_html=True)
             fig = go.Figure(go.Scatter(y=res.equity_curve, mode="lines", name="Backtest Equity"))
-            fig.update_layout(template="plotly_dark", height=280, margin=dict(l=20, r=20, t=30, b=20))
+            fig.update_layout(height=280, margin=dict(l=20, r=20, t=30, b=20))
             st.plotly_chart(fig, width="stretch")
         else:
             st.toast("Backtest instrument unavailable from MT5.", icon=":material/warning:")
@@ -1015,7 +1013,7 @@ def _journal_chart(st: Any, orch: TradingOrchestrator, trade: dict) -> None:
         bars = bars.loc[bars["timestamp"].between(end - PRICE_HISTORY, end)]
         st.caption(f"Recorded {timeframe} analysis | Up to 90 days before entry")
         render_price_chart(
-            bars, key=f'journal:{trade["trade_id"]}', height=475, dark=orch.settings.dashboard.dark_theme,
+            bars, key=f'journal:{trade["trade_id"]}', height=475,
             trade=trade, plan=signal or {}, analysis={**recorded, "first_timestamp": first}, show_layers=True,
         )
     elif shot_file:
@@ -1031,7 +1029,7 @@ def _journal_chart(st: Any, orch: TradingOrchestrator, trade: dict) -> None:
         else:
             st.caption("Historical candles and recorded levels | Original analysis overlays unavailable")
             render_price_chart(
-                bars, key=f'journal:{trade["trade_id"]}', height=475, dark=orch.settings.dashboard.dark_theme,
+                bars, key=f'journal:{trade["trade_id"]}', height=475,
                 trade=trade, plan=signal or {}, show_layers=True,
             )
     else:

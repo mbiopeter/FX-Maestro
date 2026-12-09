@@ -42,7 +42,7 @@ def launch_terminal(settings: AppSettings) -> int:
                 "server_address": "127.0.0.1",
                 "server_fileWatcherType": "none",
                 "browser_gatherUsageStats": False,
-                **{key.replace(".", "_"): value for key, value in streamlit_theme(settings.dashboard.dark_theme).items()},
+                **{key.replace(".", "_"): value for key, value in streamlit_theme().items()},
             }
             bootstrap.load_config_options(flag_options=options)
             bootstrap.run(str(app_path), False, [], options)
