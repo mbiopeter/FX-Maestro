@@ -40,3 +40,17 @@ def test_cohort_is_mode_and_outcome_bounded():
     assert edge.expectancy == 1
     assert edge.max_realized_drawdown == 20
     assert edge.win_interval_95[0] < edge.win_rate < edge.win_interval_95[1]
+
+
+def test_calibration_history_survives_restart_and_respects_as_of(tmp_path):
+    from fx_trading_platform.database.repository import TradingRepository
+
+    as_of, rows = _sample()
+    model = QuantitativeAnalyst().calibrate(rows, as_of, "BACKTEST")
+    path = tmp_path / "trades.db"
+    model_id = TradingRepository(path).save_calibration(model)
+    reopened = TradingRepository(path)
+    assert model.sample_size == 200
+    assert reopened.latest_calibration("BACKTEST", as_of) == (model_id, model)
+    assert reopened.latest_calibration("LIVE", as_of) is None
+    assert reopened.latest_calibration("BACKTEST", as_of - timedelta(seconds=1)) is None

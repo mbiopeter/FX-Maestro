@@ -15,7 +15,9 @@ from typing import TYPE_CHECKING, Any, Iterator, Sequence
 import pandas as pd
 
 from fx_trading_platform.database.schema import initialize_database
-from fx_trading_platform.financial_engineering.quantitative import CalibrationResult, QuantitativeObservation, session_at
+from fx_trading_platform.financial_engineering.quantitative import (
+    CalibrationFold, CalibrationResult, QuantitativeObservation, session_at,
+)
 
 if TYPE_CHECKING:
     from fx_trading_platform.backtesting.backtest_engine import BacktestResult
@@ -842,10 +844,30 @@ class TradingRepository:
             )
         return model_id
 
+    def latest_calibration(self, mode: str, as_of: datetime) -> tuple[str, CalibrationResult] | None:
+        with self.connection() as conn:
+            row = conn.execute(
+                """SELECT model_id, report_json FROM financial_model_versions
+                   WHERE mode = ? AND julianday(fitted_as_of) <= julianday(?)
+                   ORDER BY fitted_as_of DESC, rowid DESC LIMIT 1""", (mode, as_of.isoformat()),
+            ).fetchone()
+        if row is None:
+            return None
+        document = json.loads(row["report_json"])
+        document["fitted_as_of"] = datetime.fromisoformat(document["fitted_as_of"])
+        document["folds"] = tuple(CalibrationFold(
+            **{**fold, "cutoff": datetime.fromisoformat(fold["cutoff"]), "until": datetime.fromisoformat(fold["until"])}
+        ) for fold in document["folds"])
+        document["score_range"] = tuple(document["score_range"])
+        if document["brier_improvement_95"] is not None:
+            document["brier_improvement_95"] = tuple(document["brier_improvement_95"])
+        return row["model_id"], CalibrationResult(**document)
+
     def save_replay_research(self, result: BacktestResult, start: datetime, end: datetime, settings: dict) -> str:
         document = {
             "start": start.isoformat(), "end": end.isoformat(), "settings": settings,
             "metrics": asdict(result.metrics), "observations": [asdict(row) for row in result.quantitative_observations()],
+            "thesis_comparisons": result.thesis_comparisons,
         }
         report = _to_json(document)
         run_id = hashlib.sha256(report.encode("utf-8")).hexdigest()
@@ -870,6 +892,18 @@ class TradingRepository:
             for item in json.loads(row["report_json"])["observations"]
         ]
         return row["symbol"], observations
+
+    def latest_replay_thesis_comparisons(self) -> list[dict]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                """SELECT symbol, report_json FROM (
+                    SELECT symbol, report_json,
+                           row_number() OVER (PARTITION BY symbol ORDER BY recorded_at DESC, rowid DESC) AS rank
+                    FROM financial_replay_research_runs
+                ) WHERE rank = 1"""
+            ).fetchall()
+        return [{**comparison, "Symbol": row["symbol"]} for row in rows
+                for comparison in json.loads(row["report_json"]).get("thesis_comparisons", [])]
 
     def get_open_theses(self, mode: str) -> list[dict[str, Any]]:
         with self.connection() as conn:

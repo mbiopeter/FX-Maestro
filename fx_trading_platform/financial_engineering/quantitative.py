@@ -128,6 +128,7 @@ class CalibrationResult:
     validated: bool
     score_range: tuple[float, float]
     brier_improvement_95: tuple[float, float] | None
+    sample_size: int = 0
 
     def probability(self, score: float, at: datetime) -> float | None:
         if not self.validated or at < self.fitted_as_of or not self.score_range[0] <= score <= self.score_range[1]:
@@ -201,4 +202,4 @@ class QuantitativeAnalyst:
         validated = (interval is not None and interval[0] > 1e-6 and score_range[0] < score_range[1]
                      and sum(f.brier < f.baseline_brier for f in folds) >= 3)
         return CalibrationResult("logistic-score-v2", mode, as_of, float(beta[0]), float(beta[1]), tuple(folds),
-                                 validated, score_range, interval)
+                                 validated, score_range, interval, sample_size=len(data))
