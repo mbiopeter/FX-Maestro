@@ -88,6 +88,16 @@ Rebuild after editing the source and run the new EXE over the installed copy. Se
 
 The installed configuration, database, screenshots, backtests, and logs live under `%ProgramData%\FX-Maestro` by default. Updates and uninstall preserve that folder. To migrate from a source checkout, stop both copies, copy the source `.env` into the installed data directory, copy the contents of `fx_trading_platform\data` into its `data` subfolder, and review any absolute paths in the configuration before restarting.
 
+### Import closed trades from the browser
+
+To keep the desktop database and add only closed trade history from the browser, run the import from an administrator PowerShell session at the repository root.
+
+```powershell
+.\.venv\Scripts\python.exe .\packaging\windows\import_trade_history.py .\fx_trading_platform\data\trading_platform.db
+```
+
+The import backs up the installed database before adding closed trades and linked audit records. It skips trade IDs and broker tickets already present. Use `--destination` if your service uses a custom database path. Historical screenshot links retain their original file paths. Open **Journal** and select the original trading mode to view the imported records.
+
 ### Troubleshooting
 
 | Symptom | What to check |

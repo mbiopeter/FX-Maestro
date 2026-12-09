@@ -122,6 +122,8 @@ $bootstrapper = Get-BuildDownload 'https://go.microsoft.com/fwlink/p/?LinkId=212
 Copy-Item -LiteralPath $bootstrapper -Destination $stage
 
 Write-Host 'Compiling the Windows setup executable...'
+$compiled = Join-Path $stage 'installer'
 Invoke-Tool $InnoCompiler @('/Q', "/DReleaseVersion=$Version", "/DStage=$stage", "/DBuildId=$buildId",
-    "/DOutputPath=$output", "/DAppIcon=$appIcon", (Join-Path $packaging 'setup.iss'))
+    "/DOutputPath=$compiled", "/DAppIcon=$appIcon", (Join-Path $packaging 'setup.iss'))
+Copy-Item -LiteralPath (Join-Path $compiled 'FX-Maestro-Setup.exe') -Destination $output -Force
 Write-Host "Installer created at $output\FX-Maestro-Setup.exe"
