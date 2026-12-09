@@ -1,0 +1,46 @@
+# Financial engineering in FX Desk
+
+## Using the workstation
+
+| Page | New section |
+| --- | --- |
+| **Intelligence** | Select an analyzed instrument to see the regime, bullish and bearish narratives, attributable macro observations, scenario levels, strategy cohort evidence, and the Director’s recommendation beside the SignalEngine decision. |
+| **Performance** | Open **Quantitative research and execution quality** for research cohorts, walk-forward calibration, broker execution telemetry, and controlled optimization. Select the DEMO, LIVE, or BACKTEST research ledger. |
+| **Positions** | **Open position thesis health** shows the last recorded state for bot-managed positions. |
+| **Journal** | **Post-trade reviews** shows the original thesis, entry and exit evidence, realized net P&L and R, execution quality, and recorded management actions. |
+
+## Decision and execution paths
+
+The terminal schedules scans every 240 seconds. Market data, multi-timeframe technical analysis, news, economic calendars, fundamental context, currency strength, and Gold analysis continue to feed the original 19-strategy, 100-point SignalEngine. The original six strategies remain enabled by default. **Settings → Strategies** still controls the entire strategy catalog.
+
+The Financial Engineer Intelligence Director takes the same inputs and the authoritative signal. Its Technical, Market Structure, Macro, Quantitative, Portfolio Risk, and Execution analysts collect supporting and conflicting evidence. It records its advisory recommendation separately, including cases where it prefers to wait despite an approved signal. The signal still follows the existing portfolio risk, duplicate-order, DEMO/LIVE confirmation, broker preflight, MT5 execution, and emergency-stop paths. The Director has no order interface or external AI dependency.
+
+The versioned regime classifier uses existing closed-candle structure, price action, ADX, and the ATR-to-baseline ratio. A directional CHoCH or breakout takes precedence over the volatility category. A range accompanied by a sweep and directional rejection or a matching supply/demand zone can be classified as accumulation or distribution. These two categories are price-action inferences. The original technical market-condition labels and strategy rules remain in use.
+
+Directional scenarios require a structural trigger, an opposing invalidation level, a qualifying closed entry-timeframe candle, and calendar clearance. The objective is a measured extension of the structural range. The neutral scenario tracks the range and its midpoint when levels are available. Confidence describes agreement across evidence. Probability estimates come from the separate calibration method below.
+
+## Data provenance and replay
+
+News observations use the later of publication and fetch time. Calendar releases require the current stored revision to be available at the decision timestamp. Observations carry the source, category, availability time, actual and forecast when supplied, and a directional reading when the source or calendar supports one. Gold uses the existing dedicated USD, rates, yield, inflation, and safe-haven interpretation. Treasury and policy-expectations topics represent observed headlines and calendar releases. A dedicated time series for yield levels, yield changes, futures-implied policy probabilities, or geopolitical risk has not been added.
+
+A replay uses only candles closed by each decision timestamp and modeled spread, slippage, commission, and swap. It can use the most recent archived macro snapshot once it has been recorded, for up to eight minutes after its analysis timestamp. Gold technical and session checks are recalculated on the replay inputs. Archived calendar windows are clipped to the known time of the stored revision. The mutable calendar table cannot recover older revisions that have already been overwritten. Missing archive coverage yields unavailable macro context. Caller-supplied historical providers must also honor point-in-time availability.
+
+Intrabar stop and target outcomes become available for replay research at the bar close. Broker-confirmed ledger outcomes are eligible for live research after review records their availability. End-of-data forced exits remain in ordinary backtest results and are excluded from calibration cohorts.
+
+## Research and approval
+
+Historical edge reports combine realized net outcomes with the entry-time strategy, instrument, session, regime, and fundamental state. The cohort view includes expectancy, win rate, a Wilson interval, profit factor where losses exist, absolute drawdown on realized P&L, and nonannualized Sharpe and Sortino based on realized R when that coverage is complete. Cohorts reflect fills selected by the existing system and their transaction costs. The entry's lead strategy receives attribution. Sparse cohorts are displayed with their sample size, and the Director requires at least 30 comparable closed trades before treating lead-strategy expectancy as directional research evidence.
+
+The latest completed dashboard replay is archived separately with its settings, time range, metrics, and eligible observations. The BACKTEST view uses one replay at a time so overlapping runs do not duplicate evidence.
+
+Calibration fits a regularized logistic model on the ordinal signal score and predicts strictly positive net P&L. Four expanding chronological folds compare out-of-sample Brier error against each fold's training win rate. Outcomes still unknown at the training cutoff are purged. Acceptance requires improvement in at least three folds and a positive lower bound on a deterministic 95% daily-block bootstrap interval for pooled Brier improvement. The minimum dataset contains 120 distinct decision timestamps and both outcome classes. A failed model, an unsupported score, or a date before fitting suppresses probability output. The report is versioned in SQLite and has no effect on trading.
+
+Controlled optimization compares a fixed candidate with the baseline across chronological 60/20/20 replay windows using identical price data and cost assumptions. Candidates are a 2.5-point increase in the standard score threshold or a two-bar lookback increase for one enabled opt-in strategy, within its allowed range. Each baseline and candidate window needs at least 20 trades. The candidate must improve expectancy, show positive net P&L, and stay at or below baseline drawdown in every window. Proposals record their tests and baseline configuration. Only explicit operator approval can apply a passing proposal, and approval fails if the original configuration changed. Approved settings are shared across DEMO and LIVE and remain subject to every existing live-execution control.
+
+## Position thesis, execution costs, and review
+
+- **HEALTHY** indicates the thesis level holds without detected adverse evidence. **DETERIORATING** indicates opposing structure, signal, or sufficiently strong fundamentals. **INVALIDATED** indicates the liquidation quote crossed the thesis level and remains recorded for that trade. Existing broker protection and reversal-confirmation policies determine actual exits.
+- Broker preflight and send latency describe local elapsed time around the MT5 calls. Signed slippage compares the requested price with the verified position price when available and uses the broker-reported fill otherwise. Spread costs are estimates in account currency. Realized commission and swap come from broker reconciliation. MT5 slippage, modeled replay costs, and realized net P&L remain separate measurements.
+- Reviews run when the bot reconciles closed positions, including on startup. Legacy trades can be reviewed with the evidence available in the existing ledger. An absent entry thesis or missing execution telemetry is reported as unavailable.
+
+See the [implementation report](FINANCIAL_ENGINEERING_REPORT.md) and the [strategy and decision guide](STRATEGIES_AND_DECISIONS.md).

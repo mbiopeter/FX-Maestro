@@ -15,6 +15,10 @@ A modular, layered automated Forex and Gold (`XAUUSD`) trading platform built wi
 - **Local TradingView-Style Chart Screenshots & SQLite Audit Trail**: Dark-theme annotated PNG charts stored in `data/screenshots/{SYMBOL}/{YYYY}/{MM}/` and linked across 15 relational SQLite tables.
 - **Causal Backtesting & 10-Page Streamlit Workstation**: Zero-look-ahead simulator with walk-forward split and a dark-theme financial terminal dashboard.
 
+## How the bot makes trading decisions
+
+The [Strategies and Decision Guide](STRATEGIES_AND_DECISIONS.md) lists all 19 strategies and explains how the bot combines their setups with fundamentals, news, currency strength, and risk checks.
+
 ## Quick Start
 
 From the project root in Windows PowerShell, with 64-bit Python 3.11–3.14 and MetaTrader 5 installed:
@@ -50,3 +54,5 @@ python -m pytest -v
 ```
 
 See [FX_TRADING_BOT_IMPLEMENTATION_REPORT.md](FX_TRADING_BOT_IMPLEMENTATION_REPORT.md) and [FX_TRADING_BOT_OPERATIONS_MANUAL.md](FX_TRADING_BOT_OPERATIONS_MANUAL.md) for complete technical and operational documentation.
+
+See [Financial Engineering in FX Desk](FINANCIAL_ENGINEERING.md) for the intelligence, research, execution quality, and review workflows, and the [upgrade report](FINANCIAL_ENGINEERING_REPORT.md) for verification results and limitations.
