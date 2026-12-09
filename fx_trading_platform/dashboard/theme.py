@@ -170,6 +170,43 @@ TERMINAL_CSS = """
         display: inline-block; width: .5rem; height: .5rem; margin-right: .6rem;
         background: var(--mint); box-shadow: 0 0 14px #50d49a4d;
     }
+    [data-testid="stToast"] {
+        border: 1px solid #ff2e93 !important;
+        border-inline-start-width: 3px !important;
+        max-width: calc(100vw - 2rem);
+    }
+    [data-testid="stToastDynamicIcon"],
+    [data-testid="stToastDynamicIcon"] [data-testid="stIconMaterial"] {
+        color: #ff2e93 !important;
+    }
+    [data-testid="stToastText"] { overflow-wrap: anywhere; }
+    @media (max-width: 640px) {
+        [data-testid="stMainBlockContainer"] { padding-inline: .45rem; }
+        [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"]) {
+            flex-direction: column;
+            align-items: stretch;
+        }
+        [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+            flex: 0 0 auto;
+            width: 100%;
+            max-width: 100%;
+        }
+        .st-key-terminal_nav {
+            flex-direction: column;
+            align-items: stretch;
+            padding-inline: .45rem;
+        }
+        .st-key-terminal_nav [data-testid="stSegmentedControl"] { justify-self: start; }
+        [data-testid="stSegmentedControl"] button,
+        [data-testid="stButton"] button,
+        [data-testid="stPopover"] button { min-height: 2.25rem; }
+        .st-key-expanded_chart { top: anchor(--terminal-chrome bottom, 9rem); }
+        .workstation-footer {
+            bottom: env(safe-area-inset-bottom, 0px);
+            padding-inline: .45rem;
+        }
+        .account-grid > div { min-width: 0; overflow-wrap: anywhere; }
+    }
     [data-testid="stSegmentedControl"] button {
         background: var(--panel); border-color: var(--line); color: var(--muted);
         font-weight: 650; padding-inline: .48rem; min-height: 1.58rem;
@@ -189,7 +226,7 @@ TERMINAL_CSS = """
     .session-strip small { margin-left: .5rem; color: var(--muted); }
     .session-strip .quiet i { background: var(--muted); box-shadow: none; }
     .session-strip i { height: .37rem; width: .37rem; }
-    .account-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: .28rem; }
+    .account-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); gap: .28rem; }
     .account-grid > div {
         background: linear-gradient(145deg, var(--raise), var(--panel)); border: 1px solid var(--line);
         padding: .32rem .45rem;
@@ -214,8 +251,6 @@ TERMINAL_CSS = """
     [data-testid="stToast"] {
         background: var(--raise);
         color: var(--ink);
-        border: 1px solid var(--line);
-        border-left: 3px solid var(--accent);
     }
     .gold-label { font: 700 1.05rem var(--mono); color: var(--gold); }
     .gold-label span { font: 600 .68rem "Segoe UI", sans-serif; color: var(--muted); margin-left: .45rem; letter-spacing: .12em; }

@@ -873,7 +873,7 @@ def _strategy_settings(st: Any, orch: TradingOrchestrator) -> None:
         })
         orch.repository.set_config("signal_settings", updated.model_dump(), updated_by="dashboard")
         orch.reload_analysis_settings()
-        st.toast("Strategy settings saved.")
+        st.toast("Strategy settings saved.", icon=":material/check_circle:")
 
 
 def _trade_management_settings(st: Any, orch: TradingOrchestrator) -> None:
@@ -895,7 +895,7 @@ def _trade_management_settings(st: Any, orch: TradingOrchestrator) -> None:
             )
             orch.repository.set_config("trade_management", updated.model_dump(), updated_by="dashboard")
             orch.reload_analysis_settings()
-            st.toast("Trade management settings saved.")
+            st.toast("Trade management settings saved.", icon=":material/check_circle:")
 
 
 def _risk_settings(st: Any, orch: TradingOrchestrator) -> None:
@@ -1006,6 +1006,10 @@ def _journal_chart(st: Any, orch: TradingOrchestrator, trade: dict) -> None:
     elif timeframe in TIMEFRAME_SECONDS and pd.notna(anchor_time):
         bars = historical_candles(
             orch, orch.symbol_mapper.get(trade["symbol"]), trade["symbol"], timeframe, anchor_time,
+        values["fixed_lot_size"] = st.number_input(
+            "Fixed lot size", min_value=0.0, value=risk.fixed_lot_size, step=0.01, format="%.4f",
+            help="Use 0 for automatic risk-based sizing. Fixed sizes must meet broker rules and the risk per trade limit.",
+        )
         )
         bars = orch.market_data.drop_unclosed_bar(bars, timeframe, now_utc=anchor_time.to_pydatetime())
         if bars.empty:

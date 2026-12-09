@@ -68,6 +68,11 @@ class TradingOrchestrator:
         self.settings.ensure_directories()
 
         self.repository = TradingRepository(self.settings.resolved_db_path)
+        saved_risk = self.repository.get_config("risk_settings", {})
+        if "fixed_lot_size" in saved_risk:
+            self.settings.risk.fixed_lot_size = type(self.settings.risk).model_validate(
+                {"fixed_lot_size": saved_risk["fixed_lot_size"]}
+            ).fixed_lot_size
         self.reload_analysis_settings()
         configure_logging(self.settings.resolved_logs_dir, self.settings.log_level, self.repository)
 

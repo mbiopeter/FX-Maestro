@@ -138,6 +138,11 @@ def test_distinct_forex_and_gold_lot_sizing(tmp_path: Path):
     assert abs(gold_lots - 0.10) < 1e-6
     assert abs(gold_risk - 100.0) < 1e-6
 
+    fx = mapped["EURUSD"]
+    for fixed_lots, expected in [(0.15, (0.15, 30.0)), (0.155, (0.0, 0.0)), (0.51, (0.0, 0.0))]:
+        rm.risk.fixed_lot_size = fixed_lots
+        assert rm.calculate_position_size(10_000.0, 1.085, 1.083, fx.spec, fx.definition)[:2] == expected
+
 
 def test_live_account_safety_block_and_demo_execution_lifecycle(tmp_path: Path):
     # 1. Safety Block: REAL account (trade_mode=2) MUST be blocked in DEMO mode

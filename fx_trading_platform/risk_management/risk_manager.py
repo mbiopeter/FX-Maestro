@@ -80,6 +80,14 @@ class PortfolioRiskManager:
 
         raw_lots = risk_amount / loss_per_lot
         step = spec.volume_step
+        fixed_lots = self.risk.fixed_lot_size
+        if fixed_lots:
+            if (not spec.volume_min <= fixed_lots <= spec.volume_max
+                    or not math.isclose(fixed_lots / step, round(fixed_lots / step), rel_tol=0, abs_tol=1e-7)):
+                return 0.0, 0.0, f"Fixed lot size {fixed_lots:g} is invalid for {defn.canonical} (min {spec.volume_min:g}, max {spec.volume_max:g}, step {step:g})"
+            if fixed_lots > raw_lots + 1e-9:
+                return 0.0, 0.0, f"Fixed lot size {fixed_lots:g} exceeds the per-trade risk limit"
+            return fixed_lots, round(fixed_lots * loss_per_lot, 2), "OK"
         floored_lots = math.floor(raw_lots / step + 1e-9) * step
         precision = max(0, len(f"{step:.8f}".rstrip("0").split(".")[1]) if "." in f"{step:.8f}" else 0)
         lots = round(floored_lots, precision)
