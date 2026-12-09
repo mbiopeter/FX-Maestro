@@ -134,7 +134,7 @@ class EconomicCalendarService:
                 return True, reason
         return False, None
 
-    def blackout_windows(self, currencies: list[str]) -> list[tuple[datetime, datetime, str]]:
+    def blackout_windows(self, currencies: list[str], *, observed_only: bool = False) -> list[tuple[datetime, datetime, str]]:
         """Return blackout windows using the shared currency and impact filters."""
         target_ccys = set(c.upper() for c in currencies)
         if "XAU" in target_ccys:
@@ -156,7 +156,16 @@ class EconomicCalendarService:
             if ev_time.tzinfo is None:
                 ev_time = ev_time.replace(tzinfo=timezone.utc)
             reason = f"High-impact event blackout: {ev['currency']} {ev['title']} at {ev['scheduled_at']}"
-            windows.append((ev_time - before, ev_time + after, reason))
+            start, end = ev_time - before, ev_time + after
+            if observed_only:
+                try:
+                    available = datetime.fromisoformat(str(ev["updated_at"]).replace("Z", "+00:00"))
+                except (KeyError, ValueError):
+                    continue
+                if available.utcoffset() is None or available > end:
+                    continue
+                start = max(start, available)
+            windows.append((start, end, reason))
         return windows
 
     def _parse_row(self, row: dict, source: str) -> EconomicEventItem | None:

@@ -41,6 +41,9 @@ class MacroAssessment:
     gold_drivers: tuple[str, ...]
     currency_strength_difference: float
     blackout: str | None
+    has_data: bool = False
+    bias_score: float = 0.0
+    news_quality_score: float = 0.0
 
 
 def _timestamp(value: object) -> datetime | None:
@@ -110,4 +113,5 @@ class MacroAnalyst:
             (gold.usd_context, gold.yield_rate_context, gold.safe_haven_demand, gold.inflation_context,
              *gold.notes) if gold is not None else (), strength,
             (blackout[1] or "Economic calendar blackout") if blackout[0] else None,
+            context.has_data, context.bias_score, context.news_quality_score,
         )

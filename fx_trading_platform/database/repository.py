@@ -19,6 +19,7 @@ from fx_trading_platform.financial_engineering.quantitative import CalibrationRe
 
 if TYPE_CHECKING:
     from fx_trading_platform.financial_engineering.director import FinancialAnalysis
+    from fx_trading_platform.financial_engineering.optimization import ConfigurationProposal
     from fx_trading_platform.financial_engineering.reviews import PostTradeReview
     from fx_trading_platform.financial_engineering.thesis import ThesisAssessment
 
@@ -643,11 +644,16 @@ class TradingRepository:
 
     def insert_financial_analyses(self, analyses: Sequence[FinancialAnalysis]) -> None:
         if analyses:
+            recorded_at = datetime.now(timezone.utc)
             with self.connection() as conn:
                 conn.executemany(
                     """INSERT OR IGNORE INTO financial_analysis_snapshots
                     (signal_id, symbol, mode, observed_at, document_json) VALUES (?, ?, ?, ?, ?)""",
                     [(r.signal_id, r.symbol, r.mode, r.as_of.isoformat(), _to_json(asdict(r))) for r in analyses],
+                )
+                conn.executemany(
+                    """INSERT OR IGNORE INTO financial_snapshot_availability (signal_id, available_at)
+                       VALUES (?, ?)""", [(r.signal_id, max(r.as_of, recorded_at).isoformat()) for r in analyses],
                 )
 
     def get_financial_analysis(self, signal_id: str) -> dict[str, Any] | None:
@@ -660,14 +666,15 @@ class TradingRepository:
     def get_quantitative_observations(self, mode: str, as_of: datetime) -> list[QuantitativeObservation]:
         with self.connection() as conn:
             rows = conn.execute(
-                """SELECT * FROM financial_quantitative_observations
-                   WHERE mode = ? AND julianday(outcome_at) < julianday(?) ORDER BY outcome_at, trade_id""",
-                (mode, as_of.isoformat()),
+                """SELECT o.*, v.available_at FROM financial_quantitative_observations o
+                   JOIN financial_outcome_availability v ON v.trade_id = o.trade_id
+                   WHERE o.mode = ? AND julianday(o.outcome_at) < julianday(?) AND julianday(v.available_at) < julianday(?)
+                   ORDER BY o.outcome_at, o.trade_id""", (mode, as_of.isoformat(), as_of.isoformat()),
             ).fetchall()
         observations = []
         for row in rows:
             decision_at = datetime.fromisoformat(row["decision_at"])
-            outcome_at = datetime.fromisoformat(row["outcome_at"])
+            outcome_at = max(datetime.fromisoformat(row["outcome_at"]), datetime.fromisoformat(row["available_at"]))
             if outcome_at < decision_at or outcome_at >= as_of:
                 continue
             observations.append(QuantitativeObservation(
@@ -675,6 +682,16 @@ class TradingRepository:
                 decision_at, outcome_at, float(row["score"]), float(row["net_pnl"]), row["realized_r"], mode,
             ))
         return observations
+
+    def get_financial_archive(self, mode: str, symbol: str, start: datetime, end: datetime) -> list[tuple[datetime, dict]]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                """SELECT v.available_at, a.document_json FROM financial_analysis_snapshots a
+                   JOIN financial_snapshot_availability v ON v.signal_id = a.signal_id
+                   WHERE a.mode = ? AND a.symbol = ? AND julianday(v.available_at) BETWEEN julianday(?) AND julianday(?)
+                   ORDER BY v.available_at, a.observed_at, a.signal_id""", (mode, symbol, start.isoformat(), end.isoformat()),
+            ).fetchall()
+        return [(datetime.fromisoformat(row["available_at"]), json.loads(row["document_json"])) for row in rows]
 
     def save_calibration(self, model: CalibrationResult) -> str:
         report = _to_json(asdict(model))
@@ -727,10 +744,15 @@ class TradingRepository:
 
     def insert_trade_review(self, review: PostTradeReview) -> None:
         with self.connection() as conn:
-            conn.execute(
+            inserted = conn.execute(
                 """INSERT OR IGNORE INTO financial_trade_reviews (trade_id, mode, closed_at, review_json)
                    VALUES (?, ?, ?, ?)""", (review.trade_id, review.mode, review.closed_at, _to_json(asdict(review))),
             )
+            if inserted.rowcount == 1:
+                conn.execute(
+                    "INSERT INTO financial_outcome_availability (trade_id, available_at) VALUES (?, ?)",
+                    (review.trade_id, datetime.now(timezone.utc).isoformat()),
+                )
 
     def get_trade_reviews(self, mode: str, limit: int = 50) -> list[dict[str, Any]]:
         with self.connection() as conn:
@@ -739,6 +761,57 @@ class TradingRepository:
                 (mode, limit),
             ).fetchall()
         return [json.loads(row["review_json"]) for row in rows]
+
+    def save_configuration_proposal(self, proposal: ConfigurationProposal) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                """INSERT OR IGNORE INTO financial_configuration_proposals
+                   (proposal_id, created_at, status, proposal_json) VALUES (?, ?, ?, ?)""",
+                (proposal.proposal_id, _utc_now_iso(), "PENDING" if proposal.eligible else "INSUFFICIENT_EVIDENCE",
+                 _to_json(asdict(proposal))),
+            )
+
+    def get_configuration_proposals(self, limit: int = 10) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                """SELECT status, proposal_json FROM financial_configuration_proposals
+                   ORDER BY created_at DESC, rowid DESC LIMIT ?""", (limit,),
+            ).fetchall()
+        return [{**json.loads(row["proposal_json"]), "status": row["status"]} for row in rows]
+
+    def approve_configuration_proposal(self, proposal_id: str, current: dict, *, confirmed: bool) -> None:
+        if confirmed is not True:
+            raise ValueError("Explicit approval is required.")
+        with self.connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT proposal_json FROM financial_configuration_proposals WHERE proposal_id = ? AND status = 'PENDING'",
+                (proposal_id,),
+            ).fetchone()
+            if row is None:
+                raise ValueError("The proposal is unavailable for approval.")
+            proposal = json.loads(row["proposal_json"])
+            if current != proposal["settings_before"]:
+                raise ValueError("Settings changed since this proposal was researched. Run fresh research.")
+            for key, expected in proposal["stored_configuration"].items():
+                saved = conn.execute("SELECT value_json FROM bot_configuration WHERE key = ?", (key,)).fetchone()
+                if (json.loads(saved["value_json"]) if saved else None) != expected:
+                    raise ValueError("Saved settings changed since this proposal was researched.")
+            score = proposal["proposed_minimum_score"]
+            if not proposal["eligible"] or not current["signals"]["min_signal_score"] < score <= 100:
+                raise ValueError("The proposal does not meet the research requirements.")
+            revised = {**current["signals"], "min_signal_score": score}
+            stamp = _utc_now_iso()
+            conn.execute(
+                """INSERT INTO bot_configuration (key, value_json, updated_at, updated_by) VALUES (?, ?, ?, ?)
+                   ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json,
+                   updated_at = excluded.updated_at, updated_by = excluded.updated_by""",
+                ("signal_settings", _to_json(revised), stamp, f"approved_research:{proposal_id}"),
+            )
+            conn.execute(
+                "UPDATE financial_configuration_proposals SET status = 'APPLIED', approved_at = ? WHERE proposal_id = ?",
+                (stamp, proposal_id),
+            )
 
     def insert_risk_event(
         self,

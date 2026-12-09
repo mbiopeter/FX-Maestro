@@ -62,6 +62,7 @@ class BacktestTrade:
     exit_evidence: dict[str, Any] = field(default_factory=dict)
     analysis: FinancialAnalysis | None = field(default=None, compare=False)
     thesis: ThesisAssessment | None = field(default=None, compare=False)
+    outcome_available_at: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -101,7 +102,7 @@ def _quantitative_observation(trade: BacktestTrade) -> QuantitativeObservation |
         return None
     return QuantitativeObservation(
         trade.symbol, trade.strategy_name, session_at(analysis.as_of), analysis.regime.primary, analysis.macro.outlook,
-        analysis.as_of, datetime.fromisoformat(trade.exit_time), analysis.score, trade.net_profit,
+        analysis.as_of, datetime.fromisoformat(trade.outcome_available_at or trade.exit_time), analysis.score, trade.net_profit,
         trade.r_multiple, "BACKTEST",
     )
 
@@ -124,6 +125,7 @@ class HistoricalContext:
     gold_report: GoldIntelligenceReport | None = None
     blackout: tuple[bool, str | None] = (False, None)
     macro_observations: tuple[MacroObservation, ...] = ()
+    available_at: datetime | None = None
 
 
 @dataclass
@@ -170,10 +172,11 @@ class BacktestEngine:
     required_timeframes = ("D1", "H4", "H1", "M30", "M15", "M5")
 
     def __init__(self, strategies: list[BaseStrategy] | None = None, *,
-                 settings: AppSettings | None = None, repository: TradingRepository | None = None) -> None:
+                 settings: AppSettings | None = None, repository: TradingRepository | None = None,
+                 load_saved_settings: bool = True) -> None:
         self.settings = settings or load_settings()
         self._repository = repository
-        if repository is None and self.settings.resolved_db_path.is_file():
+        if repository is None and load_saved_settings and self.settings.resolved_db_path.is_file():
             self._repository = TradingRepository(self.settings.resolved_db_path)
         self._strategies = strategies
         self._mtf = MultiTimeframeAnalyzer()
@@ -201,6 +204,7 @@ class BacktestEngine:
         *,
         trade_from: datetime | None = None,
         trade_until: datetime | None = None,
+        analysis_observer: Callable[[FinancialAnalysis], None] | None = None,
     ) -> BacktestResult:
         cfg = config or BacktestConfig()
         if min(cfg.warmup_bars, cfg.initial_balance, cfg.leverage) <= 0 or min(
@@ -248,7 +252,7 @@ class BacktestEngine:
         analysis_cache = {}
         previous_m5_cache = None
 
-        def realize(price, volume, at, reason="", evidence=None):
+        def realize(price, volume, at, reason="", evidence=None, available_at=None):
             nonlocal pos, balance
             direction = 1 if pos.direction == "BUY" else -1
             gross = direction * (price - pos.entry) / spec.trade_tick_size * spec.trade_tick_value * volume
@@ -269,13 +273,14 @@ class BacktestEngine:
                     round(net, 2), round(net / pos.risk_amount, 2), reason, pos.contributors, evidence or {},
                     pos.analysis,
                     pos.thesis,
+                    (available_at or at).isoformat(),
                 ))
                 observation = _quantitative_observation(trades[-1])
                 if observation is not None:
                     quantitative_rows.append(observation)
                 pos = None
 
-        def broker_exit(at, bid_open, bid_high, bid_low, spread):
+        def broker_exit(at, bid_open, bid_high, bid_low, spread, available_at=None):
             if pos is None:
                 return
             buy = pos.direction == "BUY"
@@ -285,9 +290,9 @@ class BacktestEngine:
             # Stop first if the OHLC bar touched both. Gaps through stops get the worse open.
             if (low <= pos.stop if buy else high >= pos.stop):
                 price = min(quote, pos.stop) - slip if buy else max(quote, pos.stop) + slip
-                realize(spec.normalize_price(price), pos.volume, at, "SL")
+                realize(spec.normalize_price(price), pos.volume, at, "SL", available_at=available_at)
             elif (high >= pos.target if buy else low <= pos.target):
-                realize(pos.target, pos.volume, at, "TP")
+                realize(pos.target, pos.volume, at, "TP", available_at=available_at)
 
         for i in range(cfg.warmup_bars, len(work)):
             bar = work.iloc[i]
@@ -310,7 +315,10 @@ class BacktestEngine:
                     histories[tf] = frame.iloc[max(0, end - limit):end]
             metric = spread if defn.is_metal else spread / (0.01 if spec.digits in (2, 3) else 0.0001)
             sig = None
+            analysis = None
             external = context_at(now) if context_at else unavailable
+            if external.available_at is not None and external.available_at > now:
+                external = unavailable
             if set(self.required_timeframes) <= histories.keys() and spread > 0:
                 for tf, frame in histories.items():
                     last = frame.index[-1]
@@ -326,6 +334,9 @@ class BacktestEngine:
                 gold = external.gold_report
                 if defn.is_gold and gold is None:
                     gold = self._gold.analyze(mtf, metric, now_utc=now)
+                    if external.fundamentals.has_data:
+                        gold = replace(gold, macro_bias=external.fundamentals.outlook,
+                                       macro_score=external.fundamentals.bias_score)
                 blackout = external.blackout
                 if any(a <= now <= b for a, b in news_blackout_windows or ()):
                     blackout = (True, "Historical calendar blackout")
@@ -334,6 +345,15 @@ class BacktestEngine:
                     min_risk_reward=settings.risk.min_risk_reward,
                     target_rr=settings.trade_management.target_rr, now_utc=now,
                 )
+                if analysis_observer is not None:
+                    analysis = director.evaluate(
+                        defn, snap, mtf, sig, external.fundamentals, external.currency_strength_diff,
+                        gold, blackout, now, external.macro_observations,
+                        cohorts=director.quantitative.edge.cohorts(quantitative_rows, now, "BACKTEST"),
+                        enabled_strategies=enabled_strategies,
+                        analysis_mode="BACKTEST",
+                    )
+                    analysis_observer(analysis)
 
             if pos is not None:
                 if sig is not None and pos.analysis is not None:
@@ -408,11 +428,12 @@ class BacktestEngine:
                     approved = risk.validate_trade(filled_signal, defn, spec, account, [], now_utc=now)
                     margin_per_lot = spec.margin_initial or (entry / spec.trade_tick_size) * spec.trade_tick_value / cfg.leverage
                     if approved.approved and approved.volume * margin_per_lot <= account.margin_free:
-                        analysis = director.evaluate(
+                        analysis = analysis or director.evaluate(
                             defn, snap, mtf, sig, external.fundamentals, external.currency_strength_diff,
                             gold, blackout, now, external.macro_observations,
                             cohorts=director.quantitative.edge.cohorts(quantitative_rows, now, "BACKTEST"),
                             enabled_strategies=enabled_strategies,
+                            analysis_mode="BACKTEST",
                         )
                         filled_opportunities.add(sig.opportunity_key)
                         pos = SimulatedPosition(
@@ -421,7 +442,7 @@ class BacktestEngine:
                             analysis=analysis,
                         )
 
-            broker_exit(now, bid, float(bar.high), float(bar.low), spread)
+            broker_exit(now, bid, float(bar.high), float(bar.low), spread, now + pd.Timedelta(minutes=5))
             if pos and i == len(work) - 1:
                 quote = float(bar.close) - slip if pos.direction == "BUY" else float(bar.close) + spread + slip
                 realize(spec.normalize_price(quote), pos.volume, now + pd.Timedelta(minutes=5), "END_OF_DATA")
@@ -455,8 +476,7 @@ class BacktestEngine:
         train_end = timestamps.iloc[int(len(timestamps) * 0.6)]
         validation_end = timestamps.iloc[int(len(timestamps) * 0.8)]
         # Keep one configuration across all three segments even if settings are saved during replay.
-        engine = BacktestEngine(strategies=self._strategies, settings=self._settings_snapshot())
-        engine._repository = None
+        engine = BacktestEngine(strategies=self._strategies, settings=self._settings_snapshot(), load_saved_settings=False)
         args = (df, defn, spec, config, news_blackout_windows, context_at)
         train = engine.run(*args, trade_until=train_end)
         validation = engine.run(*args, trade_from=train_end, trade_until=validation_end)

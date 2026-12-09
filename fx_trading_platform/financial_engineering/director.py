@@ -102,6 +102,7 @@ class FinancialEngineerIntelligenceDirector:
         as_of: datetime, observations: tuple[MacroObservation, ...] = (),
         *, cohorts: Mapping[tuple[str, str], EdgeMetrics] | None = None,
         enabled_strategies: tuple[str, ...] = (),
+        analysis_mode: str | None = None,
     ) -> FinancialAnalysis:
         regime, narrative = self.structure.evaluate(mtf)
         macro = self.macro.evaluate(defn, fundamentals, as_of, observations, strength, gold, blackout)
@@ -134,7 +135,7 @@ class FinancialEngineerIntelligenceDirector:
             recommendation = SignalDecision.WAIT.value
             reason = "Advisory WAIT because directional context conflicts with the approved signal."
         return FinancialAnalysis(
-            signal.signal_id, defn.canonical, signal.mode, as_of, signal.decision.value, recommendation,
+            signal.signal_id, defn.canonical, analysis_mode or signal.mode, as_of, signal.decision.value, recommendation,
             reason, signal.score, signal.strategy_name, regime, narrative, macro, scenarios, tuple(supporting),
             (*contradictory, *failures), failures, self.execution.evaluate(defn, snapshot, signal), edges,
         )
