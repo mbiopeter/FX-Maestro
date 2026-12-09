@@ -21,6 +21,7 @@ from fx_trading_platform.currency_strength import CurrencyStrengthEngine
 from fx_trading_platform.database import TradingRepository
 from fx_trading_platform.economic_calendar import EconomicCalendarService
 from fx_trading_platform.execution import OrderExecutor
+from fx_trading_platform.financial_engineering.director import FinancialAnalysis, FinancialEngineerIntelligenceDirector
 from fx_trading_platform.fundamental_analysis import FundamentalAnalysisEngine
 from fx_trading_platform.gold_analysis import GoldAnalysisEngine
 from fx_trading_platform.market_data import MarketDataService, MarketSnapshot
@@ -103,6 +104,7 @@ class TradingOrchestrator:
         self.fundamental_engine = FundamentalAnalysisEngine(self.repository)
         self.strength_engine = CurrencyStrengthEngine(self.repository)
         self.signal_engine = SignalEngine(self.settings.signals)
+        self.financial_director = FinancialEngineerIntelligenceDirector()
         self.risk_manager = PortfolioRiskManager(
             self.settings.risk,
             self.settings.sessions,
@@ -146,6 +148,7 @@ class TradingOrchestrator:
         self._latest_mtf: dict[str, MTFAnalysisResult] = {}
         self._latest_dfs: dict[str, dict[str, Any]] = {}
         self._latest_signals: dict[str, UnifiedSignal] = {}
+        self.latest_financial_analyses: dict[str, FinancialAnalysis] = {}
         self._latest_fund_summaries: dict[str, str] = {}
         self._latest_news_headlines: list[str] = []
 
@@ -446,6 +449,12 @@ class TradingOrchestrator:
         econ_events = self.repository.get_economic_events(limit=200)
         fund_outlooks = self.fundamental_engine.analyze_currencies(active_news, econ_events, has_news_coverage=has_news, persist=True)
         strength_map = self.strength_engine.compute(self._latest_mtf, fund_outlooks, persist=True)
+        try:
+            macro_observations = self.financial_director.macro.collect(active_news, econ_events, ref_now)
+        except Exception:
+            logger.exception("Could not collect advisory macro observations")
+            macro_observations = ()
+        financial_analyses: dict[str, FinancialAnalysis] = {}
 
         # Unified Signal Generation & Execution
         signals_gen = 0
@@ -504,6 +513,12 @@ class TradingOrchestrator:
             )
             self._latest_signals[sym] = sig
             signals_gen += 1
+            try:
+                financial_analyses[sym] = self.financial_director.evaluate(
+                    defn, snap, mtf, sig, fund_ctx, cs_diff, gold_report, blackout, ref_now, macro_observations,
+                )
+            except Exception:
+                logger.exception("Advisory financial analysis failed for %s", sym)
 
             # Persist signals that produced directional setups or rejections
             if sig.direction in ("BUY", "SELL"):
@@ -560,6 +575,11 @@ class TradingOrchestrator:
                 else:
                     logger.info("Signal %s not executed: %s", sig.signal_id, outcome.message)
 
+        self.latest_financial_analyses = financial_analyses
+        try:
+            self.repository.insert_financial_analyses(list(financial_analyses.values()))
+        except Exception:
+            logger.exception("Could not persist advisory financial analysis")
         managed = self.position_monitor.reconcile(
             now_utc=ref_now, manage=self.status != BotStatus.EMERGENCY_STOPPED, context=management_context
         )

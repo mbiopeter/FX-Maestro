@@ -100,6 +100,10 @@ def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path):
     gold_trade = next(t for t in open_trades if t["symbol"] == "XAUUSD")
     assert gold_trade["direction"] == "BUY"
     assert gold_trade["volume"] >= 0.01
+    analysis = orch.repository.get_financial_analysis(gold_trade["signal_id"])
+    assert analysis["authoritative_decision"] == "BUY"
+    assert len(analysis["scenarios"]) == 3
+    assert analysis["score"] > 0
 
     # Verify screenshots captured (SIGNAL_DETECTION, PRE_EXECUTION, POST_EXECUTION)
     shots = orch.repository.get_screenshots(signal_id=gold_trade["signal_id"])

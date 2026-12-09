@@ -6,13 +6,17 @@ import json
 import sqlite3
 import threading
 from contextlib import contextmanager
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import TYPE_CHECKING, Any, Iterator, Sequence
 
 import pandas as pd
 
 from fx_trading_platform.database.schema import initialize_database
+
+if TYPE_CHECKING:
+    from fx_trading_platform.financial_engineering.director import FinancialAnalysis
 
 
 def _utc_now_iso() -> str:
@@ -620,6 +624,22 @@ class TradingRepository:
         with self.connection() as conn:
             row = conn.execute("SELECT * FROM account_snapshots ORDER BY captured_at DESC, id DESC LIMIT 1").fetchone()
         return dict(row) if row else None
+
+    def insert_financial_analyses(self, analyses: Sequence[FinancialAnalysis]) -> None:
+        if analyses:
+            with self.connection() as conn:
+                conn.executemany(
+                    """INSERT OR IGNORE INTO financial_analysis_snapshots
+                    (signal_id, symbol, mode, observed_at, document_json) VALUES (?, ?, ?, ?, ?)""",
+                    [(r.signal_id, r.symbol, r.mode, r.as_of.isoformat(), _to_json(asdict(r))) for r in analyses],
+                )
+
+    def get_financial_analysis(self, signal_id: str) -> dict[str, Any] | None:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT document_json FROM financial_analysis_snapshots WHERE signal_id = ?", (signal_id,)
+            ).fetchone()
+        return json.loads(row["document_json"]) if row else None
 
     def insert_risk_event(
         self,

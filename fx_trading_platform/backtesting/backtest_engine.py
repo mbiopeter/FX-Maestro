@@ -13,6 +13,8 @@ import pandas as pd
 from fx_trading_platform.config.instruments import InstrumentDefinition
 from fx_trading_platform.config.settings import AppSettings, apply_analysis_configuration, load_settings
 from fx_trading_platform.database.repository import TradingRepository
+from fx_trading_platform.financial_engineering.director import FinancialAnalysis, FinancialEngineerIntelligenceDirector
+from fx_trading_platform.financial_engineering.macro import MacroObservation
 from fx_trading_platform.fundamental_analysis.fundamental_engine import InstrumentFundamentalContext
 from fx_trading_platform.gold_analysis.gold_engine import GoldAnalysisEngine, GoldIntelligenceReport
 from fx_trading_platform.market_data.data_service import MarketSnapshot
@@ -56,6 +58,7 @@ class BacktestTrade:
     exit_reason: str
     agreeing_strategies: tuple[str, ...] = ()
     exit_evidence: dict[str, Any] = field(default_factory=dict)
+    analysis: FinancialAnalysis | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -103,6 +106,7 @@ class HistoricalContext:
     currency_strength_diff: float = 0.0
     gold_report: GoldIntelligenceReport | None = None
     blackout: tuple[bool, str | None] = (False, None)
+    macro_observations: tuple[MacroObservation, ...] = ()
 
 
 @dataclass
@@ -123,6 +127,7 @@ class SimulatedPosition:
     gross: float = 0.0
     commission: float = 0.0
     swap: float = 0.0
+    analysis: FinancialAnalysis | None = None
 
 
 class SimulationRiskHistory:
@@ -186,6 +191,7 @@ class BacktestEngine:
             raise ValueError("Backtest balance, leverage and warmup must be positive, and execution costs nonnegative")
         settings = self._settings_snapshot()
         signal_engine = SignalEngine(settings.signals, self._strategies)
+        director = FinancialEngineerIntelligenceDirector()
         frames = {"H1": df} if isinstance(df, pd.DataFrame) else df
         missing = tuple(tf for tf in self.required_timeframes if tf not in frames or len(frames[tf]) < 25)
         if missing:
@@ -241,6 +247,7 @@ class BacktestEngine:
                     pos.entry, price, pos.initial_sl, pos.target, pos.initial_volume,
                     round(pos.gross, 2), round(pos.commission, 2), round(pos.swap, 2),
                     round(net, 2), round(net / pos.risk_amount, 2), reason, pos.contributors, evidence or {},
+                    pos.analysis,
                 ))
                 pos = None
 
@@ -366,10 +373,15 @@ class BacktestEngine:
                     approved = risk.validate_trade(filled_signal, defn, spec, account, [], now_utc=now)
                     margin_per_lot = spec.margin_initial or (entry / spec.trade_tick_size) * spec.trade_tick_value / cfg.leverage
                     if approved.approved and approved.volume * margin_per_lot <= account.margin_free:
+                        analysis = director.evaluate(
+                            defn, snap, mtf, sig, external.fundamentals, external.currency_strength_diff,
+                            gold, blackout, now, external.macro_observations,
+                        )
                         filled_opportunities.add(sig.opportunity_key)
                         pos = SimulatedPosition(
                             sig.direction, sig.strategy_name, tuple(sig.agreeing_strategies), now, entry,
                             stop, stop, target, approved.volume, approved.volume, approved.risk_amount,
+                            analysis=analysis,
                         )
 
             broker_exit(now, bid, float(bar.high), float(bar.low), spread)

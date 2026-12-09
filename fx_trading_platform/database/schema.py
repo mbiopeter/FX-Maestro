@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
@@ -291,6 +291,18 @@ CREATE TABLE IF NOT EXISTS bot_configuration (
 );
 """
 
+INTELLIGENCE_MIGRATION = """
+CREATE TABLE IF NOT EXISTS financial_analysis_snapshots (
+    signal_id TEXT PRIMARY KEY,
+    symbol TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    observed_at TEXT NOT NULL,
+    document_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_financial_analysis_time
+    ON financial_analysis_snapshots(mode, symbol, observed_at DESC);
+"""
+
 
 def initialize_database(db_path: Path) -> None:
     """Create all tables, indexes, and record schema migration version."""
@@ -298,9 +310,9 @@ def initialize_database(db_path: Path) -> None:
     conn = sqlite3.connect(str(db_path), timeout=30.0)
     try:
         conn.executescript(SCHEMA_SQL)
-        conn.execute(
-            "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)",
-            (SCHEMA_VERSION,),
+        conn.executescript("BEGIN IMMEDIATE;\n" + INTELLIGENCE_MIGRATION)
+        conn.executemany(
+            "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)", ((1,), (SCHEMA_VERSION,)),
         )
         conn.commit()
     finally:
