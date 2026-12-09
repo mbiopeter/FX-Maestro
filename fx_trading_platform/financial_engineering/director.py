@@ -14,6 +14,7 @@ from fx_trading_platform.fundamental_analysis.fundamental_engine import Instrume
 from fx_trading_platform.gold_analysis.gold_engine import GoldIntelligenceReport
 from fx_trading_platform.market_data.data_service import MarketSnapshot
 from fx_trading_platform.signals.signal_engine import SignalDecision, UnifiedSignal
+from fx_trading_platform.strategies import ALL_STRATEGIES
 from fx_trading_platform.technical_analysis.mtf_analyzer import MTFAnalysisResult
 
 
@@ -47,6 +48,7 @@ class FinancialAnalysis:
     signal_safety_failures: tuple[str, ...]
     execution: ExecutionAssessment
     strategy_edges: dict[str, EdgeMetrics]
+    enabled_strategies: tuple[str, ...]
     execution_outcome: str | None = None
     version: str = "director-v1"
 
@@ -117,7 +119,8 @@ class FinancialEngineerIntelligenceDirector:
                 (supporting if bias == direction else contradictory).append(f"{label}: {bias.lower()}")
         failures = self.risk.signal_failures(signal)
         edges = {}
-        for strategy in enabled_strategies:
+        for strategy_class in ALL_STRATEGIES:
+            strategy = strategy_class.name
             edge = (cohorts or {}).get(("strategy by symbol and regime", f"{strategy} · {defn.canonical} · {regime.primary}"))
             if edge is not None:
                 edges[strategy] = edge
@@ -137,5 +140,5 @@ class FinancialEngineerIntelligenceDirector:
         return FinancialAnalysis(
             signal.signal_id, defn.canonical, analysis_mode or signal.mode, as_of, signal.decision.value, recommendation,
             reason, signal.score, signal.strategy_name, regime, narrative, macro, scenarios, tuple(supporting),
-            (*contradictory, *failures), failures, self.execution.evaluate(defn, snapshot, signal), edges,
+            (*contradictory, *failures), failures, self.execution.evaluate(defn, snapshot, signal), edges, enabled_strategies,
         )

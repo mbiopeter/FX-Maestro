@@ -7,7 +7,7 @@ from fx_trading_platform.backtesting.archived_context import archived_context_pr
 from fx_trading_platform.backtesting.backtest_engine import BacktestMetrics, WalkForwardReport
 from fx_trading_platform.config.settings import AppSettings
 from fx_trading_platform.database.repository import TradingRepository
-from fx_trading_platform.financial_engineering.optimization import assess_proposal, configuration_baseline
+from fx_trading_platform.financial_engineering.optimization import StrategyPeriodChange, assess_proposal, configuration_baseline
 
 
 def test_archived_context_cannot_be_used_before_capture_or_after_expiry():
@@ -44,3 +44,14 @@ def test_proposal_requires_approval_and_cannot_overwrite_changed_configuration(t
     assert settings_after == {**baseline["signals"], "min_signal_score": 77.5}
     assert repo.get_configuration_proposals()[0]["status"] == "APPLIED"
     assert not assess_proposal("EURUSD", at, at + timedelta(days=7), baseline, {}, report, report).eligible
+
+    settings.signals.enabled_strategies["donchian"] = True
+    settings.signals.min_signal_score = 77.5
+    saved = settings.signals.model_dump(mode="json")
+    repo.set_config("signal_settings", saved)
+    baseline = configuration_baseline(settings)
+    lookback = assess_proposal("EURUSD", at, at + timedelta(days=7), baseline, {"signal_settings": saved},
+                               report, candidate, period_change=StrategyPeriodChange("donchian", 20, 22))
+    repo.save_configuration_proposal(lookback)
+    repo.approve_configuration_proposal(lookback.proposal_id, baseline, confirmed=True)
+    assert repo.get_config("signal_settings") == {**saved, "strategy_periods": {"donchian": 22}}

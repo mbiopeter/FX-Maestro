@@ -12,6 +12,13 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True)
+class StrategyPeriodChange:
+    strategy: str
+    current: int
+    proposed: int
+
+
+@dataclass(frozen=True)
 class ConfigurationProposal:
     proposal_id: str
     symbol: str
@@ -24,6 +31,7 @@ class ConfigurationProposal:
     eligible: bool
     reason: str
     version: str = "score-threshold-research-v1"
+    strategy_period_change: StrategyPeriodChange | None = None
 
 
 def configuration_baseline(settings: AppSettings) -> dict:
@@ -35,8 +43,10 @@ def configuration_baseline(settings: AppSettings) -> dict:
 def assess_proposal(
     symbol: str, start: datetime, end: datetime, baseline_settings: dict, stored_configuration: dict,
     baseline: WalkForwardReport, candidate: WalkForwardReport,
+    *, period_change: StrategyPeriodChange | None = None,
 ) -> ConfigurationProposal:
-    candidate_score = min(100.0, baseline_settings["signals"]["min_signal_score"] + 2.5)
+    baseline_score = baseline_settings["signals"]["min_signal_score"]
+    candidate_score = baseline_score if period_change else min(100.0, baseline_score + 2.5)
     evidence = []
     sufficient = True
     improved = True
@@ -47,14 +57,17 @@ def assess_proposal(
         improved &= (proposed.expectancy > original.expectancy and proposed.net_profit > 0
                      and proposed.max_drawdown_pct <= original.max_drawdown_pct)
         evidence.append({"window": name, "baseline": asdict(original), "candidate": asdict(proposed)})
-    eligible = bool(not baseline.missing_timeframes and not candidate.missing_timeframes and sufficient and improved
-                    and candidate_score > baseline_settings["signals"]["min_signal_score"])
+    changed = period_change.proposed > period_change.current if period_change else candidate_score > baseline_score
+    eligible = bool(not baseline.missing_timeframes and not candidate.missing_timeframes and sufficient and improved and changed)
     reason = (
         "Candidate passed the preregistered sample, expectancy, net P&L, and drawdown conditions."
         if eligible else "Candidate lacked coverage or failed at least one preregistered sample, expectancy, P&L, or drawdown condition."
     )
     fingerprint = sha256(json.dumps(
-        [symbol, start.isoformat(), end.isoformat(), baseline_settings, candidate_score, evidence], sort_keys=True,
+        [symbol, start.isoformat(), end.isoformat(), baseline_settings, stored_configuration, candidate_score,
+         asdict(period_change) if period_change else None, evidence], sort_keys=True,
     ).encode("utf-8")).hexdigest()
     return ConfigurationProposal(fingerprint, symbol, start.isoformat(), end.isoformat(), baseline_settings,
-                                 stored_configuration, candidate_score, tuple(evidence), eligible, reason)
+                                 stored_configuration, candidate_score, tuple(evidence), eligible, reason,
+                                 "strategy-period-research-v1" if period_change else "score-threshold-research-v1",
+                                 period_change)

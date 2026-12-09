@@ -39,7 +39,7 @@ class SymbolMapper:
     def mapped_symbols(self) -> dict[str, MappedSymbol]:
         return dict(self._mapped)
 
-    def discover(self, include_exotics: bool = False) -> dict[str, MappedSymbol]:
+    def discover(self, include_exotics: bool = False, *, select_symbols: bool = True) -> dict[str, MappedSymbol]:
         """Discover and cache broker symbols and their specifications."""
         broker_symbols = self._client.list_broker_symbols()
         if not broker_symbols:
@@ -55,7 +55,7 @@ class SymbolMapper:
             if not matched:
                 logger.debug("Instrument %s not available on broker.", defn.canonical)
                 continue
-            spec = self._client.get_symbol_spec(matched, canonical_symbol=defn.canonical)
+            spec = self._client.get_symbol_spec(matched, canonical_symbol=defn.canonical, select_symbol=select_symbols)
             if spec is None or not spec.is_valid():
                 logger.warning("Invalid or unavailable specification for %s (%s).", defn.canonical, matched)
                 continue

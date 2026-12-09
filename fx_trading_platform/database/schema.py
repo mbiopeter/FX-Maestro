@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
@@ -364,6 +364,16 @@ CREATE TABLE IF NOT EXISTS financial_configuration_proposals (
 );
 """
 
+REPLAY_RESEARCH_MIGRATION = """
+CREATE TABLE IF NOT EXISTS financial_replay_research_runs (
+    run_id TEXT PRIMARY KEY,
+    symbol TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    report_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_financial_replay_recorded ON financial_replay_research_runs(recorded_at DESC);
+"""
+
 
 def initialize_database(db_path: Path) -> None:
     """Create all tables, indexes, and record schema migration version."""
@@ -373,7 +383,7 @@ def initialize_database(db_path: Path) -> None:
         conn.executescript(SCHEMA_SQL)
         conn.executescript(
             "BEGIN IMMEDIATE;\n" + INTELLIGENCE_MIGRATION + RESEARCH_MIGRATION + THESIS_MIGRATION + REVIEW_MIGRATION
-            + AVAILABILITY_MIGRATION + OPTIMIZATION_MIGRATION
+            + AVAILABILITY_MIGRATION + OPTIMIZATION_MIGRATION + REPLAY_RESEARCH_MIGRATION
         )
         conn.executemany(
             "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)", ((v,) for v in range(1, SCHEMA_VERSION + 1)),

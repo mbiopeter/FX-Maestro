@@ -7,6 +7,7 @@ from typing import Any
 
 from fx_trading_platform.application.orchestrator import TradingOrchestrator
 from fx_trading_platform.backtesting.backtest_engine import BacktestResult
+from fx_trading_platform.strategies.additional import ADDITIONAL_STRATEGIES
 
 
 def render_financial_section(st: Any, orch: TradingOrchestrator, page: str) -> None:
@@ -53,11 +54,11 @@ def render_market_intelligence(st: Any, orch: TradingOrchestrator) -> None:
         _evidence_columns(st, "Supporting evidence", report["supporting"], "Contradictory evidence", report["contradictory"])
         edges = report.get("strategy_edges", {})
         if edges:
-            st.dataframe([{"Strategy": key, "Trades": value["trades"],
+            st.dataframe([{"Strategy": key, "Enabled": key in report.get("enabled_strategies", ()), "Trades": value["trades"],
                            "Net expectancy": f'{value["expectancy"]:+.2f}', "Win rate": f'{value["win_rate"]:.1%}'}
                           for key, value in edges.items()], hide_index=True, width="stretch")
         else:
-            st.caption("No closed observations for enabled strategies in this instrument and regime.")
+            st.caption("No closed observations for this instrument and regime.")
     with narrative_tab:
         st.write(narrative["summary"])
         st.caption(narrative["continuation"])
@@ -82,7 +83,10 @@ def render_market_intelligence(st: Any, orch: TradingOrchestrator) -> None:
                 st.markdown(f'#### {scenario["role"].title()} · {scenario["bias"].title()}')
                 st.caption(f'{scenario["state"].title()} · {scenario["confidence"].title()} evidence confidence')
                 st.write(scenario["activation"])
-                if scenario["objective"] is not None:
+                if scenario.get("range_bounds") is not None:
+                    low, high = scenario["range_bounds"]
+                    st.caption(f'Range {low:g}–{high:g} · Midpoint objective {scenario["objective"]:g}')
+                elif scenario["objective"] is not None:
                     st.caption(f'Trigger {scenario["trigger"]:g} · Measured objective {scenario["objective"]:g}'
                                f' · Invalidation {scenario["invalidation"]:g}')
 
@@ -106,7 +110,13 @@ def render_quantitative_research(st: Any, orch: TradingOrchestrator) -> None:
             if mode == "BACKTEST":
                 cached = st.session_state.get("backtest_result")
                 replay = cached[1] if cached and isinstance(cached[1], BacktestResult) else None
-                observations = replay.quantitative_observations() if replay else []
+                if replay:
+                    observations = replay.quantitative_observations()
+                else:
+                    stored_replay = orch.repository.get_latest_replay_research()
+                    observations = stored_replay[1] if stored_replay else []
+                    if stored_replay:
+                        st.caption(f"Latest archived replay · {stored_replay[0]}")
             else:
                 observations = orch.repository.get_quantitative_observations(mode, now)
             analyst = orch.financial_director.quantitative
@@ -165,17 +175,22 @@ def render_quantitative_research(st: Any, orch: TradingOrchestrator) -> None:
 
 
 def _render_proposals(st: Any, orch: TradingOrchestrator) -> None:
-    st.caption("Research compares the current standard score threshold with a 2.5-point increase using the same broker history.")
+    st.caption("Research compares the current configuration with a 2.5-point score increase or a two-bar lookback increase.")
     symbols = sorted(orch.symbol_mapper.mapped_symbols)
     if symbols:
         with st.form("financial_research_proposal"):
             symbol = st.selectbox("Research instrument", symbols)
+            parameters = {None: "Standard signal score", **{
+                cls.name: f"{cls.title} lookback" for cls in ADDITIONAL_STRATEGIES
+                if orch.settings.signals.enabled_strategies.get(cls.name)
+            }}
+            strategy = st.selectbox("Research parameter", list(parameters), format_func=parameters.__getitem__)
             bars = st.number_input("M5 lookback bars", 500, 10000, 3500, 500)
-            submit = st.form_submit_button("Research threshold proposal")
+            submit = st.form_submit_button("Research configuration proposal")
         if submit:
             with st.spinner("Replaying baseline and candidate across chronological windows"):
                 try:
-                    orch.research_score_threshold(symbol, bars)
+                    orch.research_configuration(symbol, bars, strategy=strategy)
                 except ValueError as exc:
                     st.error(str(exc))
     proposals = orch.repository.get_configuration_proposals()
@@ -188,8 +203,10 @@ def _render_proposals(st: Any, orch: TradingOrchestrator) -> None:
     proposal = indexed[key]
     st.write(proposal["reason"])
     previous = proposal["settings_before"]["signals"]["min_signal_score"]
-    st.caption(f'Standard score threshold {previous:g} → {proposal["proposed_minimum_score"]:g}'
-               f' · {proposal["tested_from"]} to {proposal["tested_until"]}')
+    period = proposal.get("strategy_period_change")
+    change = (f'{period["strategy"]} lookback {period["current"]} → {period["proposed"]} bars' if period
+              else f'Standard score threshold {previous:g} → {proposal["proposed_minimum_score"]:g}')
+    st.caption(f'{change} · {proposal["tested_from"]} to {proposal["tested_until"]}')
     st.dataframe([{"Window": row["window"], "Baseline trades": row["baseline"]["total_trades"],
                    "Candidate trades": row["candidate"]["total_trades"], "Baseline expectancy": row["baseline"]["expectancy"],
                    "Candidate expectancy": row["candidate"]["expectancy"],
@@ -198,8 +215,8 @@ def _render_proposals(st: Any, orch: TradingOrchestrator) -> None:
                  hide_index=True, width="stretch")
     if proposal["status"] == "PENDING":
         with st.form(f"approve_financial_{key}"):
-            confirm = st.checkbox("I approve this threshold for the shared DEMO and LIVE signal configuration")
-            apply = st.form_submit_button("Approve and apply threshold")
+            confirm = st.checkbox("I approve this change for the shared DEMO and LIVE signal configuration")
+            apply = st.form_submit_button("Approve and apply proposal")
         if apply:
             try:
                 orch.approve_research_proposal(key, confirmed=confirm)

@@ -244,8 +244,11 @@ class MT5Client:
     def select_symbol(self, broker_symbol: str) -> bool:
         return self._backend.symbol_select(broker_symbol, True)
 
-    def get_symbol_spec(self, broker_symbol: str, canonical_symbol: str | None = None) -> SymbolSpec | None:
-        self._backend.symbol_select(broker_symbol, True)
+    def get_symbol_spec(
+        self, broker_symbol: str, canonical_symbol: str | None = None, *, select_symbol: bool = True,
+    ) -> SymbolSpec | None:
+        if select_symbol:
+            self._backend.symbol_select(broker_symbol, True)
         raw = self._backend.symbol_info(broker_symbol)
         if raw is None:
             return None

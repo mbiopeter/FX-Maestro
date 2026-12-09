@@ -25,7 +25,9 @@ from fx_trading_platform.database import TradingRepository
 from fx_trading_platform.economic_calendar import EconomicCalendarService
 from fx_trading_platform.execution import OrderExecutor
 from fx_trading_platform.financial_engineering.director import FinancialAnalysis, FinancialEngineerIntelligenceDirector
-from fx_trading_platform.financial_engineering.optimization import ConfigurationProposal, assess_proposal, configuration_baseline
+from fx_trading_platform.financial_engineering.optimization import (
+    ConfigurationProposal, StrategyPeriodChange, assess_proposal, configuration_baseline,
+)
 from fx_trading_platform.financial_engineering.reviews import review_trade
 from fx_trading_platform.financial_engineering.thesis import assess_thesis
 from fx_trading_platform.fundamental_analysis import FundamentalAnalysisEngine
@@ -36,6 +38,7 @@ from fx_trading_platform.news_intelligence import NewsIntelligenceService
 from fx_trading_platform.notifications import NotificationService
 from fx_trading_platform.risk_management import PortfolioRiskManager
 from fx_trading_platform.signals import SignalDecision, SignalEngine, UnifiedSignal
+from fx_trading_platform.strategies.additional import ADDITIONAL_STRATEGIES
 from fx_trading_platform.technical_analysis import MultiTimeframeAnalyzer, MTFAnalysisResult
 from fx_trading_platform.trade_monitoring import PositionMonitor
 
@@ -301,10 +304,21 @@ class TradingOrchestrator:
         """Run the historical pipeline with the current saved settings and archived calendar."""
         self.reload_analysis_settings()
         frames, mapped, windows, context_at = self._replay_inputs(symbol)
-        engine = BacktestEngine(settings=self.settings, repository=self.repository)
+        frozen = self.settings.model_copy(deep=True)
+        engine = BacktestEngine(settings=frozen, load_saved_settings=False)
         if walk_forward:
             return engine.walk_forward(frames, mapped.definition, mapped.spec, BacktestConfig(), windows, context_at)
-        return engine.run(frames, mapped.definition, mapped.spec, BacktestConfig(), windows, context_at)
+        result = engine.run(frames, mapped.definition, mapped.spec, BacktestConfig(), windows, context_at)
+        if not result.missing_timeframes and not frames["M5"].empty:
+            candles = frames["M5"]
+            try:
+                self.repository.save_replay_research(
+                    result, pd.Timestamp(candles.timestamp.min()).to_pydatetime(),
+                    pd.Timestamp(candles.timestamp.max()).to_pydatetime(), configuration_baseline(frozen),
+                )
+            except Exception:
+                logger.exception("Could not archive replay research for %s", symbol)
+        return result
 
     def _replay_inputs(self, symbol: str, *, research_bars: int = 0):
         mapped = self.symbol_mapper.get(symbol)
@@ -312,7 +326,8 @@ class TradingOrchestrator:
             raise ValueError(f"Symbol {symbol} unavailable on connected broker")
         counts = {"D1": 265, "H4": 275, "H1": 310, "M30": 270, "M15": 360, "M5": 500, "M1": 2700}
         if research_bars:
-            for timeframe, minutes in (("H4", 240), ("H1", 60), ("M30", 30), ("M15", 15), ("M5", 5), ("M1", 1)):
+            counts["M5"] = research_bars
+            for timeframe, minutes in (("H4", 240), ("H1", 60), ("M30", 30), ("M15", 15), ("M1", 1)):
                 counts[timeframe] = max(counts[timeframe], (research_bars * 5 + minutes - 1) // minutes + 260)
         now = datetime.now(timezone.utc)
         frames = {
@@ -330,36 +345,50 @@ class TradingOrchestrator:
             archive = self.repository.get_financial_archive(self.settings.trading_mode.value, definition.canonical, start, now)
         return frames, mapped, windows, archived_context_provider(definition.canonical, archive)
 
-    def research_score_threshold(self, symbol: str, research_bars: int = 3500) -> ConfigurationProposal:
+    def research_configuration(self, symbol: str, research_bars: int = 3500, *, strategy: str | None = None) -> ConfigurationProposal:
         if not 500 <= research_bars <= 10000:
             raise ValueError("Research lookback must be between 500 and 10,000 M5 bars.")
         self.reload_analysis_settings()
         base = self.settings.model_copy(deep=True)
         baseline = configuration_baseline(base)
+        modified = base.model_copy(deep=True)
+        period_change = None
+        if strategy is None:
+            modified.signals.min_signal_score = min(100.0, base.signals.min_signal_score + 2.5)
+        else:
+            strategy_class = next((cls for cls in ADDITIONAL_STRATEGIES if cls.name == strategy), None)
+            if strategy_class is None or not base.signals.enabled_strategies.get(strategy):
+                raise ValueError("Select an enabled opt-in strategy with a configurable lookback.")
+            original = base.signals.strategy_periods.get(strategy, strategy_class.default_period)
+            upper = 19 if strategy == "sessionbreak" else 120
+            period_change = StrategyPeriodChange(strategy, original, min(upper, original + 2))
+            if period_change.current == period_change.proposed:
+                raise ValueError("The strategy is already at its maximum lookback.")
+            modified.signals.strategy_periods = {**modified.signals.strategy_periods, strategy: period_change.proposed}
         keys = ("signal_settings", "trade_management", "risk_settings", "news_session_settings")
         stored = {key: self.repository.get_config(key) for key in keys}
         frames, mapped, windows, context_at = self._replay_inputs(symbol, research_bars=research_bars)
         candles = frames.get("M5")
         if candles is None or candles.empty:
             raise ValueError("M5 closed history is unavailable for research.")
-        modified = base.model_copy(deep=True)
-        modified.signals.min_signal_score = min(100.0, base.signals.min_signal_score + 2.5)
         inputs = (frames, mapped.definition, mapped.spec, BacktestConfig(), windows, context_at)
         reference = BacktestEngine(settings=base, load_saved_settings=False).walk_forward(*inputs)
         candidate = BacktestEngine(settings=modified, load_saved_settings=False).walk_forward(*inputs)
         proposal = assess_proposal(
             mapped.definition.canonical, pd.Timestamp(candles.timestamp.min()).to_pydatetime(),
             pd.Timestamp(candles.timestamp.max()).to_pydatetime(), baseline, stored, reference, candidate,
+            period_change=period_change,
         )
         self.repository.save_configuration_proposal(proposal)
         return proposal
 
     def approve_research_proposal(self, proposal_id: str, *, confirmed: bool) -> None:
-        self.reload_analysis_settings()
-        self.repository.approve_configuration_proposal(
-            proposal_id, configuration_baseline(self.settings), confirmed=confirmed,
-        )
-        self.reload_analysis_settings()
+        with self._cycle_lock:
+            self.reload_analysis_settings()
+            self.repository.approve_configuration_proposal(
+                proposal_id, configuration_baseline(self.settings), confirmed=confirmed,
+            )
+            self.reload_analysis_settings()
 
     def reload_analysis_settings(self) -> None:
         """Apply persisted configuration before the next scan or historical run."""

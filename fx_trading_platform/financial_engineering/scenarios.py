@@ -18,6 +18,7 @@ class Scenario:
     objective: float | None
     invalidation: float | None
     evidence: tuple[str, ...]
+    range_bounds: tuple[float, float] | None = None
 
 
 class ScenarioEngine:
@@ -28,10 +29,15 @@ class ScenarioEngine:
         preferred = regime.direction if regime.direction in ("BULLISH", "BEARISH") else htf_bias
         neutral_first = preferred not in ("BULLISH", "BEARISH") or regime.primary in (Regime.RANGING, Regime.COMPRESSION)
         high, low = narrative.upside_level, narrative.downside_level
+        has_range = high is not None and low is not None
+        neutral_state = "UNAVAILABLE"
+        if has_range and entry_close is not None:
+            neutral_state = "ACTIVE" if neutral_first and low <= entry_close <= high else "MONITORING"
         neutral = Scenario(
-            "PRIMARY" if neutral_first else "NEUTRAL", "NEUTRAL", "MONITORING", "CONDITIONAL",
-            "Monitor the range while directional evidence remains unresolved. Reassess on a confirmed breakout.",
-            None, None, None, (narrative.summary,),
+            "PRIMARY" if neutral_first else "NEUTRAL", "NEUTRAL", neutral_state, "CONDITIONAL",
+            "Remain in the range while directional evidence is unresolved. A confirmed close outside invalidates the range thesis.",
+            None, (low + high) / 2 if has_range else None, None, (narrative.summary,),
+            (low, high) if has_range else None,
         )
         directional = []
         for bias, side, trigger, stop, evidence in (

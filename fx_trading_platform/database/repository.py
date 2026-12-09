@@ -18,6 +18,7 @@ from fx_trading_platform.database.schema import initialize_database
 from fx_trading_platform.financial_engineering.quantitative import CalibrationResult, QuantitativeObservation, session_at
 
 if TYPE_CHECKING:
+    from fx_trading_platform.backtesting.backtest_engine import BacktestResult
     from fx_trading_platform.financial_engineering.director import FinancialAnalysis
     from fx_trading_platform.financial_engineering.optimization import ConfigurationProposal
     from fx_trading_platform.financial_engineering.reviews import PostTradeReview
@@ -715,6 +716,35 @@ class TradingRepository:
             )
         return model_id
 
+    def save_replay_research(self, result: BacktestResult, start: datetime, end: datetime, settings: dict) -> str:
+        document = {
+            "start": start.isoformat(), "end": end.isoformat(), "settings": settings,
+            "metrics": asdict(result.metrics), "observations": [asdict(row) for row in result.quantitative_observations()],
+        }
+        report = _to_json(document)
+        run_id = hashlib.sha256(report.encode("utf-8")).hexdigest()
+        with self.connection() as conn:
+            conn.execute(
+                """INSERT OR IGNORE INTO financial_replay_research_runs (run_id, symbol, recorded_at, report_json)
+                   VALUES (?, ?, ?, ?)""", (run_id, result.metrics.symbol, _utc_now_iso(), report),
+            )
+        return run_id
+
+    def get_latest_replay_research(self) -> tuple[str, list[QuantitativeObservation]] | None:
+        with self.connection() as conn:
+            row = conn.execute(
+                """SELECT symbol, report_json FROM financial_replay_research_runs
+                   ORDER BY recorded_at DESC, rowid DESC LIMIT 1"""
+            ).fetchone()
+        if row is None:
+            return None
+        observations = [
+            QuantitativeObservation(**{**item, "decision_at": datetime.fromisoformat(item["decision_at"]),
+                                       "outcome_at": datetime.fromisoformat(item["outcome_at"])})
+            for item in json.loads(row["report_json"])["observations"]
+        ]
+        return row["symbol"], observations
+
     def get_open_theses(self, mode: str) -> list[dict[str, Any]]:
         with self.connection() as conn:
             rows = conn.execute(
@@ -791,6 +821,9 @@ class TradingRepository:
         return [{**json.loads(row["proposal_json"]), "status": row["status"]} for row in rows]
 
     def approve_configuration_proposal(self, proposal_id: str, current: dict, *, confirmed: bool) -> None:
+        from fx_trading_platform.config.settings import SignalSettings
+        from fx_trading_platform.strategies.additional import ADDITIONAL_STRATEGIES
+
         if confirmed is not True:
             raise ValueError("Explicit approval is required.")
         with self.connection() as conn:
@@ -809,9 +842,26 @@ class TradingRepository:
                 if (json.loads(saved["value_json"]) if saved else None) != expected:
                     raise ValueError("Saved settings changed since this proposal was researched.")
             score = proposal["proposed_minimum_score"]
-            if not proposal["eligible"] or not current["signals"]["min_signal_score"] < score <= 100:
+            if not proposal["eligible"]:
                 raise ValueError("The proposal does not meet the research requirements.")
-            revised = {**current["signals"], "min_signal_score": score}
+            revised = dict(current["signals"])
+            period = proposal.get("strategy_period_change")
+            if period is None:
+                if not revised["min_signal_score"] < score <= 100:
+                    raise ValueError("The threshold proposal is invalid.")
+                revised["min_signal_score"] = score
+            else:
+                name = period["strategy"]
+                strategy = next((cls for cls in ADDITIONAL_STRATEGIES if cls.name == name), None)
+                if strategy is None or not revised["enabled_strategies"].get(name):
+                    raise ValueError("The strategy is unavailable for period optimization.")
+                periods = revised["strategy_periods"]
+                current_period = periods.get(name, strategy.default_period)
+                expected = min(19 if name == "sessionbreak" else 120, current_period + 2)
+                if period["current"] != current_period or period["proposed"] != expected or expected <= current_period:
+                    raise ValueError("The lookback proposal is invalid.")
+                revised["strategy_periods"] = {**periods, name: expected}
+            revised = SignalSettings.model_validate(revised).model_dump(mode="json")
             stamp = _utc_now_iso()
             conn.execute(
                 """INSERT INTO bot_configuration (key, value_json, updated_at, updated_by) VALUES (?, ?, ?, ?)
