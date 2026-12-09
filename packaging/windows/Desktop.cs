@@ -2,6 +2,7 @@
 using System.Drawing;
 using System.IO;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.ServiceProcess;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -12,6 +13,8 @@ internal sealed class Desktop : Form
 {
     private const string ServiceName = "FXMaestro";
     private const string Dashboard = "http://127.0.0.1:18753/fx-maestro/";
+    private const int UseImmersiveDarkMode = 20;
+    private const int LegacyUseImmersiveDarkMode = 19;
     private readonly WebView2 view = new WebView2 { Dock = DockStyle.Fill, Visible = false };
     private readonly StartupScreen startup = new StartupScreen { Dock = DockStyle.Fill };
     private readonly Timer timer = new Timer { Interval = 1200 };
@@ -23,6 +26,17 @@ internal sealed class Desktop : Form
     private bool navigating;
     private bool pageLoaded;
     private DateTime navigationStarted;
+
+    [DllImport("dwmapi.dll", ExactSpelling = true)]
+    private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+
+    protected override void OnHandleCreated(EventArgs args)
+    {
+        base.OnHandleCreated(args);
+        int followWindowsTheme = 1;
+        if (DwmSetWindowAttribute(Handle, UseImmersiveDarkMode, ref followWindowsTheme, sizeof(int)) != 0)
+            DwmSetWindowAttribute(Handle, LegacyUseImmersiveDarkMode, ref followWindowsTheme, sizeof(int));
+    }
 
     [STAThread]
     private static void Main()
