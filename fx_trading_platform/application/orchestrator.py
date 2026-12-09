@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+import json
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from threading import Lock
@@ -22,6 +23,7 @@ from fx_trading_platform.database import TradingRepository
 from fx_trading_platform.economic_calendar import EconomicCalendarService
 from fx_trading_platform.execution import OrderExecutor
 from fx_trading_platform.financial_engineering.director import FinancialAnalysis, FinancialEngineerIntelligenceDirector
+from fx_trading_platform.financial_engineering.thesis import assess_thesis
 from fx_trading_platform.fundamental_analysis import FundamentalAnalysisEngine
 from fx_trading_platform.gold_analysis import GoldAnalysisEngine
 from fx_trading_platform.market_data import MarketDataService, MarketSnapshot
@@ -574,6 +576,9 @@ class TradingOrchestrator:
                     emergency_stop=(self.status == BotStatus.EMERGENCY_STOPPED),
                     now_utc=ref_now,
                 )
+                analysis = financial_analyses.get(sym)
+                if analysis is not None:
+                    financial_analyses[sym] = replace(analysis, execution_outcome=outcome.message)
                 if outcome.executed:
                     executed += 1
                     self.notifier.notify(
@@ -587,8 +592,9 @@ class TradingOrchestrator:
         self.latest_financial_analyses = financial_analyses
         try:
             self.repository.insert_financial_analyses(list(financial_analyses.values()))
+            self._record_open_theses(ref_now, management_context, fresh_analysis)
         except Exception:
-            logger.exception("Could not persist advisory financial analysis")
+            logger.exception("Could not persist advisory financial analysis or thesis state")
         managed = self.position_monitor.reconcile(
             now_utc=ref_now, manage=self.status != BotStatus.EMERGENCY_STOPPED, context=management_context
         )
@@ -605,6 +611,26 @@ class TradingOrchestrator:
         )
         self._last_cycle = summary
         return summary
+
+    def _record_open_theses(self, as_of, context, fresh_analysis) -> None:
+        for trade in self.repository.get_open_theses(self.settings.trading_mode.value):
+            symbol = trade["symbol"]
+            if symbol not in fresh_analysis or trade["magic_number"] != self.settings.mt5.magic_number:
+                continue
+            snapshot = self._latest_snapshots[symbol]
+            if snapshot.is_stale or not snapshot.market_open:
+                continue
+            direction = trade["direction"]
+            entry = json.loads(trade["entry_analysis_json"] or "{}")
+            bias = "BULLISH" if direction == "BUY" else "BEARISH"
+            level = next((s["invalidation"] for s in entry.get("scenarios", ()) if s["bias"] == bias), None)
+            quote = snapshot.tick.bid if direction == "BUY" else snapshot.tick.ask
+            initial_stop = json.loads(trade["metadata_json"] or "{}").get("initial_sl", trade["sl_price"])
+            assessment = assess_thesis(direction, trade["entry_price"], initial_stop, level, quote,
+                                       self._latest_mtf[symbol], *context.get(symbol, (None, None)),
+                                       trade.get("thesis_state"))
+            if assessment is not None and assessment.state != trade.get("thesis_state"):
+                self.repository.insert_thesis_transition(trade["trade_id"], as_of, assessment)
 
     def _capture_lifecycle_chart(self, signal: UnifiedSignal, trade_id: str | None, stage: str) -> None:
         sym = signal.canonical_symbol

@@ -47,6 +47,7 @@ class FinancialAnalysis:
     signal_safety_failures: tuple[str, ...]
     execution: ExecutionAssessment
     strategy_edges: dict[str, EdgeMetrics]
+    execution_outcome: str | None = None
     version: str = "director-v1"
 
 

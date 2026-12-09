@@ -104,6 +104,11 @@ def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path):
     assert analysis["authoritative_decision"] == "BUY"
     assert len(analysis["scenarios"]) == 3
     assert analysis["score"] > 0
+    assert analysis["execution_outcome"].startswith("Executed ticket")
+    executions = orch.repository.get_trade_executions("DEMO", trade_id=gold_trade["trade_id"])
+    execution = next(row for row in executions if row["action_type"] == "OPEN_DEAL")
+    quality = json.loads(execution["raw_json"])["execution_quality"]
+    assert quality["spread_points"] > 0 and quality["send_ms"] >= 0 and quality["fill_verified"]
 
     # Verify screenshots captured (SIGNAL_DETECTION, PRE_EXECUTION, POST_EXECUTION)
     shots = orch.repository.get_screenshots(signal_id=gold_trade["signal_id"])

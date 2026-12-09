@@ -16,6 +16,7 @@ from fx_trading_platform.database.repository import TradingRepository
 from fx_trading_platform.financial_engineering.director import FinancialAnalysis, FinancialEngineerIntelligenceDirector
 from fx_trading_platform.financial_engineering.macro import MacroObservation
 from fx_trading_platform.financial_engineering.quantitative import QuantitativeObservation, session_at
+from fx_trading_platform.financial_engineering.thesis import ThesisAssessment, assess_thesis
 from fx_trading_platform.fundamental_analysis.fundamental_engine import InstrumentFundamentalContext
 from fx_trading_platform.gold_analysis.gold_engine import GoldAnalysisEngine, GoldIntelligenceReport
 from fx_trading_platform.market_data.data_service import MarketSnapshot
@@ -60,6 +61,7 @@ class BacktestTrade:
     agreeing_strategies: tuple[str, ...] = ()
     exit_evidence: dict[str, Any] = field(default_factory=dict)
     analysis: FinancialAnalysis | None = field(default=None, compare=False)
+    thesis: ThesisAssessment | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -143,6 +145,7 @@ class SimulatedPosition:
     commission: float = 0.0
     swap: float = 0.0
     analysis: FinancialAnalysis | None = None
+    thesis: ThesisAssessment | None = None
 
 
 class SimulationRiskHistory:
@@ -265,6 +268,7 @@ class BacktestEngine:
                     round(pos.gross, 2), round(pos.commission, 2), round(pos.swap, 2),
                     round(net, 2), round(net / pos.risk_amount, 2), reason, pos.contributors, evidence or {},
                     pos.analysis,
+                    pos.thesis,
                 ))
                 observation = _quantitative_observation(trades[-1])
                 if observation is not None:
@@ -332,6 +336,17 @@ class BacktestEngine:
                 )
 
             if pos is not None:
+                if sig is not None and pos.analysis is not None:
+                    bias = "BULLISH" if pos.direction == "BUY" else "BEARISH"
+                    level = next((s.invalidation for s in pos.analysis.scenarios if s.bias == bias), None)
+                    fund = external.fundamentals
+                    strong_outlook = (fund.outlook if fund.has_data and fund.news_quality_score >= 0.6
+                                      and abs(fund.bias_score) >= 0.35 else None)
+                    assessment = assess_thesis(
+                        pos.direction, pos.entry, pos.initial_sl, level, bid if pos.direction == "BUY" else ask,
+                        mtf, sig.decision.value, strong_outlook, pos.thesis.state if pos.thesis else None,
+                    )
+                    pos.thesis = assessment or pos.thesis
                 history = histories.get("M5")
                 key, evidence, contiguous = "", None, True
                 if settings.trade_management.reversal_enabled and history is not None:

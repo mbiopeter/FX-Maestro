@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
@@ -322,6 +322,17 @@ FROM trades t JOIN financial_analysis_snapshots a ON a.signal_id = t.signal_id A
 WHERE t.status = 'CLOSED' AND t.closed_at IS NOT NULL;
 """
 
+THESIS_MIGRATION = """
+CREATE TABLE IF NOT EXISTS financial_thesis_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trade_id TEXT NOT NULL REFERENCES trades(trade_id),
+    observed_at TEXT NOT NULL,
+    state TEXT NOT NULL,
+    thesis_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_financial_thesis_trade ON financial_thesis_events(trade_id, id DESC);
+"""
+
 
 def initialize_database(db_path: Path) -> None:
     """Create all tables, indexes, and record schema migration version."""
@@ -329,9 +340,9 @@ def initialize_database(db_path: Path) -> None:
     conn = sqlite3.connect(str(db_path), timeout=30.0)
     try:
         conn.executescript(SCHEMA_SQL)
-        conn.executescript("BEGIN IMMEDIATE;\n" + INTELLIGENCE_MIGRATION + RESEARCH_MIGRATION)
+        conn.executescript("BEGIN IMMEDIATE;\n" + INTELLIGENCE_MIGRATION + RESEARCH_MIGRATION + THESIS_MIGRATION)
         conn.executemany(
-            "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)", ((1,), (2,), (SCHEMA_VERSION,)),
+            "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)", ((v,) for v in range(1, SCHEMA_VERSION + 1)),
         )
         conn.commit()
     finally:

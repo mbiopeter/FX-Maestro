@@ -19,6 +19,7 @@ from fx_trading_platform.financial_engineering.quantitative import CalibrationRe
 
 if TYPE_CHECKING:
     from fx_trading_platform.financial_engineering.director import FinancialAnalysis
+    from fx_trading_platform.financial_engineering.thesis import ThesisAssessment
 
 
 def _utc_now_iso() -> str:
@@ -554,6 +555,18 @@ class TradingRepository:
             )
             return int(cur.lastrowid)
 
+    def get_trade_executions(self, mode: str, limit: int = 100, *, trade_id: str | None = None) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                """SELECT e.* FROM trade_executions e
+                   LEFT JOIN trades t ON t.trade_id = e.trade_id
+                   LEFT JOIN signals s ON s.signal_id = e.signal_id
+                   WHERE coalesce(t.mode, s.mode) = ? AND (? IS NULL OR e.trade_id = ?)
+                   ORDER BY e.executed_at DESC, e.id DESC LIMIT ?""",
+                (mode, trade_id, trade_id, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def insert_screenshot(self, record: dict[str, Any]) -> int:
         with self.connection() as conn:
             cur = conn.execute(
@@ -672,6 +685,30 @@ class TradingRepository:
                 (model_id, model.mode, model.fitted_as_of.isoformat(), report),
             )
         return model_id
+
+    def get_open_theses(self, mode: str) -> list[dict[str, Any]]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                """SELECT t.*, a.document_json AS entry_analysis_json, h.state AS thesis_state
+                   FROM trades t LEFT JOIN financial_analysis_snapshots a ON a.signal_id = t.signal_id
+                   LEFT JOIN financial_thesis_events h ON h.id = (
+                       SELECT max(e.id) FROM financial_thesis_events e WHERE e.trade_id = t.trade_id
+                   ) WHERE t.mode = ? AND t.status = 'OPEN'""", (mode,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def insert_thesis_transition(self, trade_id: str, as_of: datetime, assessment: ThesisAssessment) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                """INSERT INTO financial_thesis_events (trade_id, observed_at, state, thesis_json)
+                   SELECT ?, ?, ?, ? WHERE NOT EXISTS (
+                       SELECT 1 FROM financial_thesis_events WHERE trade_id = ? AND
+                       id = (SELECT max(id) FROM financial_thesis_events WHERE trade_id = ?)
+                       AND (state = ? OR julianday(observed_at) >= julianday(?))
+                   )""",
+                (trade_id, as_of.isoformat(), assessment.state, _to_json(asdict(assessment)), trade_id, trade_id,
+                 assessment.state, as_of.isoformat()),
+            )
 
     def insert_risk_event(
         self,
