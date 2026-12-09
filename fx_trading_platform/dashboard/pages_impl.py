@@ -136,6 +136,7 @@ def render_dashboard(orch: TradingOrchestrator) -> None:
     """Render the terminal and keep read-only market panels current."""
     import streamlit as st
 
+    from fx_trading_platform.dashboard.financial_views import render_financial_section
     from fx_trading_platform.dashboard.theme import SHELL_CSS, TERMINAL_CSS
 
     st.set_page_config(page_title="FX & Gold Terminal", layout="wide")
@@ -177,10 +178,12 @@ def render_dashboard(orch: TradingOrchestrator) -> None:
                 render(st, orch, build_overview_metrics(orch))
             else:
                 render(st, orch)
+                render_financial_section(st, orch, page)
 
         live_page()
     else:
         render(st, orch)
+        render_financial_section(st, orch, page)
 
     @st.fragment(run_every=1)
     def status_bar() -> None:
@@ -759,7 +762,7 @@ def _page_performance(st: Any, orch: TradingOrchestrator) -> None:
                 if res.missing_timeframes:
                     st.warning("Missing closed history for " + ", ".join(res.missing_timeframes))
                     return
-                st.caption("MT5 bid-bar replay with trading costs and archived calendar windows. Point-in-time fundamental and currency-strength inputs were unavailable for this run.")
+                st.caption("MT5 bid-bar replay with modeled costs. Where sufficient archived coverage exists, replay uses macro context and calendar observations available at each decision.")
                 metrics_data = vars(res.metrics).copy()
                 breakdown = metrics_data.pop("by_strategy")
                 st.markdown(_detail_fields(metrics_data), unsafe_allow_html=True)

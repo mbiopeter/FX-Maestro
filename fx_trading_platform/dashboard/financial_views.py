@@ -1,0 +1,246 @@
+"""Financial engineering panels rendered inside the existing terminal routes."""
+
+import json
+from dataclasses import asdict
+from datetime import datetime, timezone
+from typing import Any
+
+from fx_trading_platform.application.orchestrator import TradingOrchestrator
+from fx_trading_platform.backtesting.backtest_engine import BacktestResult
+
+
+def render_financial_section(st: Any, orch: TradingOrchestrator, page: str) -> None:
+    panels = {
+        "Intelligence": render_market_intelligence,
+        "Performance": render_quantitative_research,
+        "Positions": render_thesis_health,
+        "Journal": render_post_trade_reviews,
+    }
+    panel = panels.get(page)
+    if panel is not None:
+        panel(st, orch)
+
+
+def render_market_intelligence(st: Any, orch: TradingOrchestrator) -> None:
+    st.markdown("### Financial engineering intelligence")
+    mode = orch.settings.trading_mode.value
+    reports = orch.repository.get_latest_financial_analyses(mode)
+    reports.update({symbol: asdict(report) for symbol, report in orch.latest_financial_analyses.items()})
+    if not reports:
+        st.caption("Financial analysis appears after a market scan.")
+        return
+    symbol = st.selectbox("Analyzed instrument", sorted(reports), key="financial_intelligence_symbol")
+    report = reports[symbol]
+    regime, narrative, macro = (report[key] for key in ("regime", "narrative", "macro"))
+    with st.container(border=True, gap="small"):
+        columns = st.columns(4)
+        for column, label, value in zip(
+            columns, ("Regime", "Advisory recommendation", "SignalEngine decision", "Signal score"),
+            (regime["primary"].title(), report["recommendation"], report["authoritative_decision"], f'{report["score"]:.1f}/100'),
+        ):
+            column.metric(label, value)
+        st.caption(f'{mode} · Analyzed at {report["as_of"]} · {report["version"]}')
+        st.write(report["reason"])
+        if report.get("execution_outcome"):
+            st.caption(report["execution_outcome"])
+    regime_tab, narrative_tab, macro_tab, scenarios_tab = st.tabs(
+        ["Regime analysis", "Market narrative", "Macro research", "Scenarios"]
+    )
+    with regime_tab:
+        st.write(f'{regime["direction"].title()} direction · {regime["volatility"].title()} volatility')
+        for item in regime["evidence"]:
+            st.caption(item)
+        _evidence_columns(st, "Supporting evidence", report["supporting"], "Contradictory evidence", report["contradictory"])
+        edges = report.get("strategy_edges", {})
+        if edges:
+            st.dataframe([{"Strategy": key, "Trades": value["trades"],
+                           "Net expectancy": f'{value["expectancy"]:+.2f}', "Win rate": f'{value["win_rate"]:.1%}'}
+                          for key, value in edges.items()], hide_index=True, width="stretch")
+        else:
+            st.caption("No closed observations for enabled strategies in this instrument and regime.")
+    with narrative_tab:
+        st.write(narrative["summary"])
+        st.caption(narrative["continuation"])
+        st.caption(narrative["reversal"])
+        _evidence_columns(st, "Bullish evidence", narrative["bullish"], "Bearish evidence", narrative["bearish"])
+    with macro_tab:
+        st.write(macro["summary"])
+        if macro["blackout"]:
+            st.warning(macro["blackout"])
+        for item in macro["gold_drivers"]:
+            st.caption(item)
+        if macro["observations"]:
+            st.dataframe([{"Observation": item["title"], "Source": item["source"], "Available at": str(item["available_at"]),
+                           "Topics": " · ".join(item["topics"]), "Actual": item["actual"], "Forecast": item["forecast"],
+                           "Direction": item["direction"]} for item in macro["observations"]],
+                         hide_index=True, width="stretch")
+        if macro["missing_topics"]:
+            st.caption("Topics without current observations · " + ", ".join(macro["missing_topics"]))
+    with scenarios_tab:
+        for scenario in report["scenarios"]:
+            with st.container(border=True, gap="xsmall"):
+                st.markdown(f'#### {scenario["role"].title()} · {scenario["bias"].title()}')
+                st.caption(f'{scenario["state"].title()} · {scenario["confidence"].title()} evidence confidence')
+                st.write(scenario["activation"])
+                if scenario["objective"] is not None:
+                    st.caption(f'Trigger {scenario["trigger"]:g} · Measured objective {scenario["objective"]:g}'
+                               f' · Invalidation {scenario["invalidation"]:g}')
+
+
+def _evidence_columns(st: Any, left_label: str, left_items, right_label: str, right_items) -> None:
+    for column, title, items in zip(st.columns(2), (left_label, right_label), (left_items, right_items)):
+        with column.container(border=True, gap="xsmall"):
+            st.markdown(f"#### {title}")
+            for item in items:
+                st.caption(item)
+            if not items:
+                st.caption("No evidence recorded.")
+
+
+def render_quantitative_research(st: Any, orch: TradingOrchestrator) -> None:
+    with st.expander("Quantitative research and execution quality", expanded=False):
+        research_tab, execution_tab, proposal_tab = st.tabs(["Historical edge", "Execution quality", "Controlled optimization"])
+        mode = st.selectbox("Research ledger", ["DEMO", "LIVE", "BACKTEST"], key="financial_research_mode")
+        now = datetime.now(timezone.utc)
+        with research_tab:
+            if mode == "BACKTEST":
+                cached = st.session_state.get("backtest_result")
+                replay = cached[1] if cached and isinstance(cached[1], BacktestResult) else None
+                observations = replay.quantitative_observations() if replay else []
+            else:
+                observations = orch.repository.get_quantitative_observations(mode, now)
+            analyst = orch.financial_director.quantitative
+            cohorts = analyst.edge.cohorts(observations, now, mode)
+            if cohorts:
+                st.dataframe([{
+                    "Group": dimension.title(), "Cohort": name, "Trades": edge.trades,
+                    "Win rate": f"{edge.win_rate:.1%}",
+                    "95% win interval": f"{edge.win_interval_95[0]:.1%}–{edge.win_interval_95[1]:.1%}",
+                    "Net expectancy": edge.expectancy, "Profit factor": edge.profit_factor,
+                    "Realized drawdown": edge.max_realized_drawdown, "Mean R": edge.mean_r,
+                    "Sharpe per trade": edge.sharpe_per_trade, "Sortino per trade": edge.sortino_per_trade,
+                } for (dimension, name), edge in sorted(cohorts.items())], width="stretch", hide_index=True)
+            else:
+                st.caption("No closed trades with usable decision-time evidence for this ledger.")
+            st.caption("Calibration uses four chronological test windows and compares Brier error with the training win rate.")
+            if st.button("Run walk-forward calibration", key="financial_calibration", disabled=not observations):
+                model = analyst.calibrate(observations, now, mode)
+                model_id = orch.repository.save_calibration(model) if model else None
+                st.session_state["financial_calibration_result"] = (mode, model_id, model)
+            saved = st.session_state.get("financial_calibration_result")
+            if saved and saved[0] == mode:
+                _, model_id, model = saved
+                if model is None:
+                    st.info("There is insufficient chronological evidence for calibration.")
+                else:
+                    st.caption(f'Model {model_id[:12]} · {model.version} · {"Passed" if model.validated else "Failed"} Brier acceptance criteria')
+                    st.dataframe([asdict(fold) for fold in model.folds], hide_index=True, width="stretch")
+                    if model.brier_improvement_95 is not None:
+                        lower, upper = model.brier_improvement_95
+                        st.caption(f"95% daily-block bootstrap interval for Brier improvement · {lower:+.4f} to {upper:+.4f}")
+                    if model.validated and model.score_range[0] < model.score_range[1]:
+                        score = st.slider("Evaluate score within training range", model.score_range[0], model.score_range[1],
+                                          key=f"financial_score_{model_id}")
+                        probability = model.probability(score, now)
+                        if probability is not None:
+                            st.caption(f"Calibrated estimate of positive net P&L at this score · {probability:.1%}")
+        with execution_tab:
+            rows = []
+            for execution in orch.repository.get_trade_executions(mode):
+                quality = json.loads(execution["raw_json"] or "{}").get("execution_quality")
+                if quality:
+                    rows.append({
+                        "At": execution["executed_at"], "Symbol": execution["symbol"], "Status": execution["status"],
+                        "Spread points": quality["spread_points"], "Estimated spread cost": quality["spread_cost_estimate"],
+                        "Signed slippage points": quality["adverse_slippage_points"], "Slippage cost": quality["adverse_slippage_cost"],
+                        "Quote age (s)": quality["quote_age_seconds"], "Check (ms)": quality["preflight_ms"],
+                        "Send (ms)": quality["send_ms"], "Position verified": quality["fill_verified"],
+                    })
+            if rows:
+                st.dataframe(rows, hide_index=True, width="stretch")
+            else:
+                st.caption("Execution telemetry appears after broker order checks and sends.")
+        with proposal_tab:
+            _render_proposals(st, orch)
+
+
+def _render_proposals(st: Any, orch: TradingOrchestrator) -> None:
+    st.caption("Research compares the current standard score threshold with a 2.5-point increase using the same broker history.")
+    symbols = sorted(orch.symbol_mapper.mapped_symbols)
+    if symbols:
+        with st.form("financial_research_proposal"):
+            symbol = st.selectbox("Research instrument", symbols)
+            bars = st.number_input("M5 lookback bars", 500, 10000, 3500, 500)
+            submit = st.form_submit_button("Research threshold proposal")
+        if submit:
+            with st.spinner("Replaying baseline and candidate across chronological windows"):
+                try:
+                    orch.research_score_threshold(symbol, bars)
+                except ValueError as exc:
+                    st.error(str(exc))
+    proposals = orch.repository.get_configuration_proposals()
+    if not proposals:
+        st.caption("No research proposals have been recorded.")
+        return
+    indexed = {row["proposal_id"]: row for row in proposals}
+    key = st.selectbox("Recorded proposals", tuple(indexed), key="financial_proposal_choice",
+                       format_func=lambda item: f'{indexed[item]["symbol"]} · {indexed[item]["status"]} · {item[:8]}')
+    proposal = indexed[key]
+    st.write(proposal["reason"])
+    previous = proposal["settings_before"]["signals"]["min_signal_score"]
+    st.caption(f'Standard score threshold {previous:g} → {proposal["proposed_minimum_score"]:g}'
+               f' · {proposal["tested_from"]} to {proposal["tested_until"]}')
+    st.dataframe([{"Window": row["window"], "Baseline trades": row["baseline"]["total_trades"],
+                   "Candidate trades": row["candidate"]["total_trades"], "Baseline expectancy": row["baseline"]["expectancy"],
+                   "Candidate expectancy": row["candidate"]["expectancy"],
+                   "Baseline drawdown %": row["baseline"]["max_drawdown_pct"],
+                   "Candidate drawdown %": row["candidate"]["max_drawdown_pct"]} for row in proposal["evidence"]],
+                 hide_index=True, width="stretch")
+    if proposal["status"] == "PENDING":
+        with st.form(f"approve_financial_{key}"):
+            confirm = st.checkbox("I approve this threshold for the shared DEMO and LIVE signal configuration")
+            apply = st.form_submit_button("Approve and apply threshold")
+        if apply:
+            try:
+                orch.approve_research_proposal(key, confirmed=confirm)
+            except ValueError as exc:
+                st.error(str(exc))
+            else:
+                st.rerun()
+
+
+def render_thesis_health(st: Any, orch: TradingOrchestrator) -> None:
+    positions = [p for p in orch.repository.get_open_theses(orch.settings.trading_mode.value) if p["thesis_state"]]
+    if positions:
+        with st.expander("Open position thesis health"):
+            st.dataframe([{"Ticket": p["ticket"], "Symbol": p["symbol"], "Direction": p["direction"],
+                           "Thesis state": p["thesis_state"]} for p in positions], hide_index=True, width="stretch")
+
+
+def render_post_trade_reviews(st: Any, orch: TradingOrchestrator) -> None:
+    with st.expander("Post-trade reviews"):
+        mode = st.selectbox("Review ledger", ["DEMO", "LIVE"], key="financial_review_mode")
+        rows = orch.repository.get_trade_reviews(mode)
+        if not rows:
+            st.caption("Reviews appear when closed trades have been reconciled.")
+            return
+        keyed = {review["trade_id"]: review for review in rows}
+        trade_id = st.selectbox("Reviewed trade", tuple(keyed), key="financial_review_trade",
+                                format_func=lambda key: f'{keyed[key]["symbol"]} · {keyed[key]["closed_at"]} · {keyed[key]["outcome"]}')
+        review = keyed[trade_id]
+        st.write(f'{review["direction"]} via {review["strategy"].replace("_", " ")} · Net P&L {review["net_pnl"]:+.2f}'
+                 f' · Exit {review["exit_reason"]}')
+        if review["realized_r"] is not None:
+            st.caption(f'Realized R {review["realized_r"]:+.2f} · Commission {review["commission"]:+.2f} · Swap {review["swap"]:+.2f}')
+        if review["entry_thesis"]:
+            st.write(review["entry_thesis"])
+        if review["thesis_state"]:
+            st.caption(f'Last observed thesis state · {review["thesis_state"]}')
+        for item in (*review["notes"], *review["entry_evidence"]):
+            st.caption(item)
+        if review["execution_quality"]:
+            quality = review["execution_quality"]
+            st.caption(f'Entry spread {quality["spread_points"]:g} points · Estimated spread cost {quality["spread_cost_estimate"]:.2f}')
+        if review["management_actions"]:
+            st.dataframe(review["management_actions"], hide_index=True, width="stretch",
+                         column_order=["at", "action", "status", "reason"])

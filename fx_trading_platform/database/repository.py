@@ -663,6 +663,17 @@ class TradingRepository:
             ).fetchone()
         return json.loads(row["document_json"]) if row else None
 
+    def get_latest_financial_analyses(self, mode: str) -> dict[str, dict[str, Any]]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                """SELECT symbol, document_json FROM (
+                    SELECT symbol, document_json,
+                           row_number() OVER (PARTITION BY symbol ORDER BY observed_at DESC, rowid DESC) AS rank
+                    FROM financial_analysis_snapshots WHERE mode = ?
+                ) WHERE rank = 1""", (mode,),
+            ).fetchall()
+        return {row["symbol"]: json.loads(row["document_json"]) for row in rows}
+
     def get_quantitative_observations(self, mode: str, as_of: datetime) -> list[QuantitativeObservation]:
         with self.connection() as conn:
             rows = conn.execute(

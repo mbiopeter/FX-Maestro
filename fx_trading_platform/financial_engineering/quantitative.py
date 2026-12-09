@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from math import exp, isfinite, sqrt
 from statistics import mean, pstdev
 from typing import Iterable
@@ -49,8 +49,6 @@ class EdgeMetrics:
 
 
 def session_at(at: datetime) -> str:
-    from datetime import timezone
-
     hour = at.astimezone(timezone.utc).hour
     if 12 <= hour < 16:
         return "LONDON_NY_OVERLAP"
@@ -129,6 +127,7 @@ class CalibrationResult:
     folds: tuple[CalibrationFold, ...]
     validated: bool
     score_range: tuple[float, float]
+    brier_improvement_95: tuple[float, float] | None
 
     def probability(self, score: float, at: datetime) -> float | None:
         if not self.validated or at < self.fitted_as_of or not self.score_range[0] <= score <= self.score_range[1]:
@@ -173,6 +172,7 @@ class QuantitativeAnalyst:
         if len(times) < 120 or min(sum(r.net_pnl > 0 for r in data), sum(r.net_pnl <= 0 for r in data)) < 20:
             return None
         folds = []
+        daily_deltas = defaultdict(list)
         for start, end in ((.4, .55), (.55, .7), (.7, .85), (.85, 1.0)):
             cutoff = times[int(len(times) * start)]
             until = times[int(len(times) * end)] if end < 1.0 else as_of
@@ -184,11 +184,21 @@ class QuantitativeAnalyst:
             beta = self._fit(train)
             p = 1 / (1 + np.exp(-np.clip(x @ beta, -40, 40)))
             baseline = mean(r.net_pnl > 0 for r in train)
+            for row, delta in zip(test, (y - baseline) ** 2 - (y - p) ** 2):
+                daily_deltas[row.decision_at.astimezone(timezone.utc).date()].append(float(delta))
             folds.append(CalibrationFold(cutoff, until, len(train), len(test), float(np.mean((y - p) ** 2)),
                                          float(np.mean((y - baseline) ** 2))))
         beta = self._fit(data)
-        # Require a strictly lower pooled OOS Brier score and improvements in at least three folds.
-        validated = (sum((f.baseline_brier - f.brier) * f.test_rows for f in folds) > 0
+        interval = None
+        if len(daily_deltas) >= 5:
+            block_sums = np.asarray([sum(xs) for xs in daily_deltas.values()])
+            block_sizes = np.asarray([len(xs) for xs in daily_deltas.values()])
+            samples = np.random.default_rng(20261209).integers(0, len(block_sums), size=(1000, len(block_sums)))
+            pooled = block_sums[samples].sum(axis=1) / block_sizes[samples].sum(axis=1)
+            lower, upper = np.quantile(pooled, (.025, .975))
+            interval = (float(lower), float(upper))
+        score_range = (min(r.score for r in data), max(r.score for r in data))
+        validated = (interval is not None and interval[0] > 1e-6 and score_range[0] < score_range[1]
                      and sum(f.brier < f.baseline_brier for f in folds) >= 3)
-        return CalibrationResult("logistic-score-v1", mode, as_of, float(beta[0]), float(beta[1]), tuple(folds),
-                                 validated, (min(r.score for r in data), max(r.score for r in data)))
+        return CalibrationResult("logistic-score-v2", mode, as_of, float(beta[0]), float(beta[1]), tuple(folds),
+                                 validated, score_range, interval)
