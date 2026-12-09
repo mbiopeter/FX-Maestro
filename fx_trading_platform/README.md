@@ -1,6 +1,10 @@
 # FX-Maestro
 
+<img src="dashboard/assets/fx-maestro.png" alt="FX-Maestro logo" width="96">
+
 A modular, layered automated Forex and Gold (`XAUUSD`) trading platform built with Python 3.14, MetaTrader 5 (`MetaTrader5`), SQLite, Pandas, NumPy, Pydantic, Streamlit, Plotly, `mplfinance`, Matplotlib, APScheduler, and Pytest.
+
+[Install and update](#windows-desktop-installer) · [Dashboard walkthrough](#dashboard-walkthrough) · [Run from source](#quick-start) · [Troubleshooting](#troubleshooting)
 
 ## Key Capabilities
 
@@ -13,7 +17,7 @@ A modular, layered automated Forex and Gold (`XAUUSD`) trading platform built wi
 - **Centralized Portfolio Risk & Safe Execution**: Equity-based broker-spec lot sizing, aggregate open risk cap, currency/Gold exposure limits, drawdown & consecutive-loss guards, duplicate prevention, magic-number isolation, **DEMO-by-default** mode, and a mandatory safety block preventing real-money execution without explicit confirmation.
 - **Trade Management**. New targets use the signal score and the actual distance between the fill and initial stop. Defaults are 1.5R for weak setups, 2.25R for medium setups, and 3R for strong setups, subject to portfolio and instrument minimums. At 1R the bot can protect break-even and evaluate confirmed reversal evidence. Live monitoring and replay share the decision policy.
 - **Local TradingView-Style Chart Screenshots & SQLite Audit Trail**: Dark-theme annotated PNG charts stored in `data/screenshots/{SYMBOL}/{YYYY}/{MM}/` and linked across 15 relational SQLite tables.
-- **Causal Backtesting & 10-Page Streamlit Workstation**: Zero-look-ahead simulator with walk-forward split and a dark-theme financial terminal dashboard.
+- **Causal Backtesting & Trading Workstation**. Run a walk-forward simulator and inspect results alongside the live dashboard, operational controls, and trade journal.
 
 ## How the bot makes trading decisions
 
@@ -58,20 +62,97 @@ See [FX_TRADING_BOT_IMPLEMENTATION_REPORT.md](FX_TRADING_BOT_IMPLEMENTATION_REPO
 See [Financial Engineering in FX-Maestro](FINANCIAL_ENGINEERING.md) for the intelligence, research, execution quality, and review workflows, and the [upgrade report](FINANCIAL_ENGINEERING_REPORT.md) for verification results and limitations.
 
 See [Open-position intelligence](OPEN_POSITION_MANAGEMENT.md) for thesis monitoring, adaptive management, broker confirmation, recovery, and validation.
+
 ## Windows desktop installer
 
-From the repository root, with x64 Python 3.11–3.14 and Inno Setup 6.3 or later installed, run:
+![FX-Maestro desktop startup animation showing a simulated candlestick chart](docs/screenshots/startup.webp)
+
+### Build and install
+
+From the repository root, run the following command with x64 Python 3.11–3.14 and Inno Setup 6.3 or later available on the build machine.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-Installer.ps1
 ```
 
-The build creates `dist\FX-Maestro-Setup.exe`. It includes Python and the application dependencies. The installer uses the Microsoft Edge WebView2 Runtime and may need internet access to install it. Use `-Python` or `-InnoCompiler` to specify executable paths if the defaults differ on your build machine.
+The build creates `dist\FX-Maestro-Setup.exe` with Python and the application dependencies bundled. Setup installs the Microsoft Edge WebView2 Runtime if needed and may require internet access for that step. Use `-Python` or `-InnoCompiler` to specify executable paths on your build machine.
 
-Run the installer as an administrator. Select **Start the FX-Maestro service automatically after Windows boots** for delayed automatic startup. Leave it unchecked for manual startup, then use **Start service** in the desktop app. The Start menu and desktop shortcuts open the dashboard in its own window. The trading engine continues running when you close that window. You can stop the background process in Windows Services under **FX-Maestro Trading Service**.
+1. Run Setup as an administrator. Select **Start the FX-Maestro service automatically after Windows boots** for delayed automatic startup. Leave it unchecked to control the service manually.
+2. Create `%ProgramData%\FX-Maestro\.env` using the `.env.example` shipped in the program directory. Set the MT5 terminal path and broker account settings. The service uses the **Local Service** Windows account, which has its own MT5 profile.
+3. Start or restart **FX-Maestro Trading Service** in Windows Services after configuring the account. For manual startup you can also run `Start-Service FXMaestro` in an administrator PowerShell session.
+4. Open FX-Maestro from Start or the desktop. While the dashboard connects, the startup window illustrates how market data flows through signal analysis, risk checks, and trade monitoring. When the dashboard opens, it fills the app window. The engine continues running when you close it.
 
-The installed service reads `%ProgramData%\FX-Maestro\.env` and stores its database, logs and generated output under that directory by default. The installation includes `.env.example` in the program directory. To move an existing source installation, stop both copies, then copy your `.env` and the contents of `fx_trading_platform\data` into the installed data layout. Adjust any absolute paths in your configuration and restart the service.
+### Update, migrate, and uninstall
 
-MetaTrader 5 must be installed and able to connect under the Windows service account. The installer uses **Local Service** by default. Set an explicit terminal path and broker credentials in the installed `.env`, and check the service logs before relying on automatic startup. MT5 settings saved under your signed-in Windows profile are separate from the service profile. Desktop alerts appear inside the open FX-Maestro window. Telegram alerts still work while the window is closed. Use a Windows machine whose local users are trusted to access the loopback dashboard.
+Rebuild after editing the source and run the new EXE over the installed copy. Setup stops the service and points it at the new release. For manual startup, start the service again after updating. For either startup mode, confirm that the desktop opens and **Controls** shows the expected account and trading mode.
 
-After editing the source, run the same build command and install the newly generated EXE over the existing installation. Setup stops the old service and switches it to the new application files. The installed data directory is preserved, including when uninstalling.
+The installed configuration, database, screenshots, backtests, and logs live under `%ProgramData%\FX-Maestro` by default. Updates and uninstall preserve that folder. To migrate from a source checkout, stop both copies, copy the source `.env` into the installed data directory, copy the contents of `fx_trading_platform\data` into its `data` subfolder, and review any absolute paths in the configuration before restarting.
+
+### Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| The startup screen reports that the service is stopped | Open `services.msc`, select **FX-Maestro Trading Service**, and start it. Review its startup type if it should start at boot. |
+| The startup animation persists | Inspect `%ProgramData%\FX-Maestro\logs`. Verify that MetaTrader 5 can initialize from the service account and that the installed `.env` points to the intended terminal and broker. |
+| The desktop window reports a WebView2 error | Check that the Microsoft Edge WebView2 Runtime is installed, then reopen FX-Maestro. |
+| The trading engine appears paused or stopped inside the dashboard | Open **Controls** and inspect the bot state. Windows service state and bot scanning state are independent. |
+
+Desktop alerts appear inside the open FX-Maestro window. Telegram delivery continues while the window is closed if you configured it. Run the service on a machine whose local users are trusted to access the loopback dashboard.
+
+## Dashboard walkthrough
+
+The screenshots use a mock MetaTrader account and synthetic market data.
+
+### Overview
+
+![Overview showing the price workspace and account summary](docs/screenshots/overview.webp)
+
+Check account and portfolio metrics, select an instrument and chart interval, and read the status strip for MT5 connectivity and the next scheduled scan.
+
+### Markets
+
+![Markets showing Forex and gold instruments](docs/screenshots/markets.webp)
+
+Compare broker symbols, bids and asks, quote freshness, spreads, trends across time frames, and the last signal for each instrument.
+
+### Signals
+
+![Signals showing filters and the signal feed](docs/screenshots/signals.webp)
+
+Filter the recorded decisions and open a signal to inspect the score, strategy, entry reasons, and risk evidence.
+
+### Intelligence
+
+![Intelligence showing market context and calendar views](docs/screenshots/intelligence.webp)
+
+Review the news and economic calendar, currency strength, and financial research. Check availability before interpreting an empty feed.
+
+### Positions
+
+![Positions showing the open-position workspace](docs/screenshots/positions.webp)
+
+Review tracked exposure, position charts, current stops and targets, and management decisions for open positions.
+
+### Performance
+
+![Performance showing the historical backtest controls](docs/screenshots/performance.webp)
+
+Review execution and performance metrics. Select an instrument and run a causal historical backtest to inspect training, validation, and test results.
+
+### Journal
+
+![Journal showing trade history and audit controls](docs/screenshots/journal.webp)
+
+Inspect saved trades and the associated signal, execution, management history, and screenshots where available.
+
+### Settings
+
+![Settings showing strategy and risk configuration](docs/screenshots/settings.webp)
+
+Review the enabled strategies, signal thresholds, position management, and portfolio risk limits. Apply changes from the relevant panel.
+
+### Controls
+
+![Controls showing trading engine actions and system diagnostics](docs/screenshots/controls.webp)
+
+Start, pause, resume, or stop scheduled scans and review diagnostics. The emergency stop blocks new entries. Closing positions is a separate action that requires confirmation.
