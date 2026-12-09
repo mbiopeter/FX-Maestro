@@ -957,10 +957,13 @@ def _strategy_settings(st: Any, orch: TradingOrchestrator) -> None:
         standard = st.number_input("Minimum signal score", 0.0, 100.0, float(signals.min_signal_score), 1.0)
         counter = st.number_input("Minimum countertrend score", 50.0, 100.0, float(signals.countertrend_min_score), 1.0)
         allow = st.checkbox("Allow confirmed countertrend setups", signals.allow_countertrend)
+        demo_filter = st.checkbox("Use recent setup experience to defer marginal DEMO entries",
+                                  signals.demo_experience_filter)
     if st.button("Save strategy settings", type="primary"):
         updated = type(signals).model_validate({
             **signals.model_dump(), "enabled_strategies": selected, "strategy_periods": periods,
             "min_signal_score": standard, "countertrend_min_score": counter, "allow_countertrend": allow,
+            "demo_experience_filter": demo_filter,
         })
         orch.repository.set_config("signal_settings", updated.model_dump(), updated_by="dashboard")
         orch.reload_analysis_settings()

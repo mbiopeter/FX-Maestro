@@ -25,6 +25,7 @@ from fx_trading_platform.database import TradingRepository
 from fx_trading_platform.economic_calendar import EconomicCalendarService
 from fx_trading_platform.execution import OrderExecutor
 from fx_trading_platform.financial_engineering.director import FinancialAnalysis, FinancialEngineerIntelligenceDirector
+from fx_trading_platform.financial_engineering.experience import entry_experience, learn_setups
 from fx_trading_platform.financial_engineering.optimization import (
     ConfigurationProposal, StrategyPeriodChange, assess_proposal, configuration_baseline,
 )
@@ -109,6 +110,7 @@ class TradingOrchestrator:
         self.strength_engine = CurrencyStrengthEngine(self.repository)
         self.signal_engine = SignalEngine(self.settings.signals)
         self.financial_director = FinancialEngineerIntelligenceDirector()
+        self._calibration_attempts: dict[str, int] = {}
         self.risk_manager = PortfolioRiskManager(
             self.settings.risk,
             self.settings.sessions,
@@ -540,12 +542,20 @@ class TradingOrchestrator:
             macro_observations = ()
         financial_analyses: dict[str, FinancialAnalysis] = {}
         mode = self.settings.trading_mode.value
+        experiences = {}
+        calibration = None
         try:
             quantitative_rows = self.repository.get_quantitative_observations(mode, ref_now)
             cohorts = self.financial_director.quantitative.edge.cohorts(quantitative_rows, ref_now, mode)
+            experiences = learn_setups(quantitative_rows, ref_now, mode)
         except Exception:
             logger.exception("Could not load advisory quantitative history")
             cohorts = {}
+        else:
+            try:
+                calibration = self._refresh_calibration(quantitative_rows, ref_now, mode)
+            except Exception:
+                logger.exception("Could not refresh trade score calibration")
         enabled_strategies = tuple(strategy.name for strategy in self.signal_engine.strategies)
 
         # Unified Signal Generation & Execution
@@ -616,10 +626,23 @@ class TradingOrchestrator:
             except Exception:
                 logger.exception("Advisory financial analysis failed for %s", sym)
             analysis_for_position = financial_analyses.get(sym)
+            learning = None
             if analysis_for_position is not None:
                 position_context[sym] = replace(position_context[sym], headlines=tuple(
                     observation.title for observation in analysis_for_position.macro.observations
                 ))
+                if sig.decision in (SignalDecision.BUY, SignalDecision.SELL):
+                    lesson = experiences.get((sig.strategy_name, sym, analysis_for_position.regime.primary))
+                    threshold = sig.evidence.get("approval_threshold", self.settings.signals.min_signal_score)
+                    learning = entry_experience(lesson, mode, self.settings.signals.demo_experience_filter,
+                                                sig.score, threshold)
+                    if calibration is not None:
+                        model_id, model = calibration
+                        learning["calibration_model"] = model_id
+                        learning["estimated_win_probability"] = model.probability(sig.score, ref_now)
+                    sig = replace(sig, evidence={**sig.evidence, "historical_learning": learning})
+                    self._latest_signals[sym] = sig
+                    financial_analyses[sym] = replace(analysis_for_position, experience=learning)
 
             # Persist signals that produced directional setups or rejections
             if sig.direction in ("BUY", "SELL"):
@@ -647,6 +670,11 @@ class TradingOrchestrator:
                 )
 
             if sig.decision in (SignalDecision.BUY, SignalDecision.SELL):
+                if learning and learning["defer"]:
+                    financial_analyses[sym] = replace(
+                        financial_analyses[sym], execution_outcome="DEMO entry deferred by recent setup experience."
+                    )
+                    continue
                 actionable += 1
                 self.notifier.notify(
                     f"Signal: {sig.canonical_symbol} {sig.decision.value}",
@@ -709,6 +737,20 @@ class TradingOrchestrator:
         )
         self._last_cycle = summary
         return summary
+
+    def _refresh_calibration(self, observations, as_of: datetime, mode: str):
+        stored = self.repository.latest_calibration(mode, as_of)
+        sample_size = stored[1].sample_size if stored else 0
+        attempted = self._calibration_attempts.get(mode, 0)
+        count = len(observations)
+        if count >= max(120, sample_size + 20, attempted + 20):
+            model = self.financial_director.quantitative.calibrate(observations, as_of, mode)
+            if model is not None:
+                stored = (self.repository.save_calibration(model), model)
+            self._calibration_attempts[mode] = count
+        if stored and as_of - stored[1].fitted_as_of <= timedelta(days=90):
+            return stored
+        return None
 
     def _review_closed_trades(self, as_of: datetime) -> None:
         mode = self.settings.trading_mode.value

@@ -51,6 +51,7 @@ class FinancialAnalysis:
     enabled_strategies: tuple[str, ...]
     execution_outcome: str | None = None
     version: str = "director-v1"
+    experience: dict | None = None
 
 
 class TechnicalAnalyst:

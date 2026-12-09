@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,6 +11,8 @@ from types import SimpleNamespace
 from fx_trading_platform.application.orchestrator import TradingOrchestrator
 from fx_trading_platform.config.settings import AppSettings, TradingMode
 from fx_trading_platform.dashboard.pages_impl import build_market_monitor_rows, build_overview_metrics
+from fx_trading_platform.financial_engineering.experience import SetupExperience
+from fx_trading_platform.financial_engineering.regime import Regime
 from fx_trading_platform.mt5.client import TIMEFRAME_MAP
 from fx_trading_platform.reporting import PerformanceAnalytics
 from fx_trading_platform.tests.mock_mt5 import MockMT5Backend, MockMT5Config, generate_synthetic_ohlcv
@@ -64,7 +67,7 @@ def _seed_bullish_gold_setup(backend: MockMT5Backend, now: datetime) -> None:
     backend._ticks["XAUUSDm"].time = int(now.timestamp())
 
 
-def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path):
+def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path, monkeypatch):
     """Verifies all 17 acceptance criteria end-to-end on a simulated DEMO MT5 account."""
     now = datetime(2026, 12, 8, 14, 5, tzinfo=timezone.utc)
     backend = MockMT5Backend(MockMT5Config(trade_mode=0, balance=10_000.0))
@@ -88,6 +91,27 @@ def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path):
     assert "GBPUSD" in orch.symbol_mapper.mapped_symbols
     assert "XAUUSD" in orch.symbol_mapper.mapped_symbols
 
+    evaluate = orch.signal_engine.evaluate
+
+    def marginal_signal(*args, **kwargs):
+        signal = evaluate(*args, **kwargs)
+        if signal.decision.value in ("BUY", "SELL"):
+            return replace(signal, score=signal.evidence["approval_threshold"])
+        return signal
+
+    cautious = SetupExperience(30, 30, -.5, (-.5, -.5, -.5), "CAUTION")
+    with monkeypatch.context() as patch:
+        patch.setattr(orch.signal_engine, "evaluate", marginal_signal)
+        patch.setattr("fx_trading_platform.application.orchestrator.learn_setups", lambda *_: {
+            (strategy.name, "XAUUSD", regime): cautious for strategy in orch.signal_engine.strategies for regime in Regime
+        })
+        deferred = orch.run_cycle(now_utc=now, instruments_limit=["XAUUSD"])
+        report = orch.latest_financial_analyses["XAUUSD"]
+        assert report.experience["defer"] and deferred.trades_executed == 0
+        assert report.execution_outcome == "DEMO entry deferred by recent setup experience."
+        signal = orch.repository.get_signal(report.signal_id)
+        assert json.loads(signal["evidence_json"])["historical_learning"]["defer"]
+
     # 6-14: Analyze D1..M1, combine intelligence, generate BUY signal, screenshots, risk pass, DEMO execute, persist
     cycle1 = orch.run_cycle(now_utc=now, instruments_limit=["EURUSD", "GBPUSD", "XAUUSD"])
     assert cycle1.mt5_connected is True
@@ -105,6 +129,7 @@ def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path):
     assert len(analysis["scenarios"]) == 3
     assert analysis["score"] > 0
     assert analysis["execution_outcome"].startswith("Executed ticket")
+    assert analysis["experience"] == {"assessment": "COLLECTING", "trades": 0, "decision_days": 0, "defer": False}
     executions = orch.repository.get_trade_executions("DEMO", trade_id=gold_trade["trade_id"])
     execution = next(row for row in executions if row["action_type"] == "OPEN_DEAL")
     quality = json.loads(execution["raw_json"])["execution_quality"]

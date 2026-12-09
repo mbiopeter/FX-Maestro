@@ -334,6 +334,7 @@ class SignalEngine:
             "opposing_strategies": [r.strategy_name for r in opposing_group],
             "lead_evidence": lead.evidence,
             "position_thesis": entry_thesis(lead, mtf),
+            "approval_threshold": threshold,
             "candidate_evidence": {r.strategy_name: r.evidence for r in chosen_group},
             "htf_bias": mtf.htf_bias,
             "primary_bias": mtf.primary_bias,

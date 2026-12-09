@@ -7,6 +7,7 @@ from typing import Any
 
 from fx_trading_platform.application.orchestrator import TradingOrchestrator
 from fx_trading_platform.backtesting.backtest_engine import BacktestResult
+from fx_trading_platform.financial_engineering.experience import learn_setups, summarize_exit_lessons
 from fx_trading_platform.strategies.additional import ADDITIONAL_STRATEGIES
 
 
@@ -44,6 +45,12 @@ def render_market_intelligence(st: Any, orch: TradingOrchestrator) -> None:
         st.write(report["reason"])
         if report.get("execution_outcome"):
             st.caption(report["execution_outcome"])
+        experience = report.get("experience")
+        if experience:
+            st.caption(f'Historical setup evidence · {experience["assessment"].title()} · '
+                       f'{experience["trades"]} closed trades across {experience["decision_days"]} UTC days')
+            if experience.get("estimated_win_probability") is not None:
+                st.caption(f'Calibrated estimate of positive net P&L · {experience["estimated_win_probability"]:.1%}')
     regime_tab, narrative_tab, macro_tab, scenarios_tab = st.tabs(
         ["Regime analysis", "Market narrative", "Macro research", "Scenarios"]
     )
@@ -132,12 +139,28 @@ def render_quantitative_research(st: Any, orch: TradingOrchestrator) -> None:
                 } for (dimension, name), edge in sorted(cohorts.items())], width="stretch", hide_index=True)
             else:
                 st.caption("No closed trades with usable decision-time evidence for this ledger.")
+            lessons = learn_setups(observations, now, mode)
+            if lessons:
+                st.dataframe([{
+                    "Strategy": strategy, "Symbol": symbol, "Regime": regime,
+                    "Experience": lesson.assessment, "Trades": lesson.trades,
+                    "Decision days": lesson.decision_days, "Mean daily R": round(lesson.mean_daily_r, 3),
+                } for (strategy, symbol, regime), lesson in sorted(lessons.items())], hide_index=True)
+            if mode == "BACKTEST":
+                exit_lessons = summarize_exit_lessons(orch.repository.latest_replay_thesis_comparisons())
+                if exit_lessons:
+                    st.caption("Exit lessons use the most recent archived replay per instrument.")
+                    st.dataframe(exit_lessons, hide_index=True)
             st.caption("Calibration uses four chronological test windows and compares Brier error with the training win rate.")
             if st.button("Run walk-forward calibration", key="financial_calibration", disabled=not observations):
                 model = analyst.calibrate(observations, now, mode)
                 model_id = orch.repository.save_calibration(model) if model else None
                 st.session_state["financial_calibration_result"] = (mode, model_id, model)
             saved = st.session_state.get("financial_calibration_result")
+            if not saved or saved[0] != mode:
+                persisted = orch.repository.latest_calibration(mode, now)
+                if persisted:
+                    saved = (mode, *persisted)
             if saved and saved[0] == mode:
                 _, model_id, model = saved
                 if model is None:
@@ -244,6 +267,10 @@ def render_thesis_health(st: Any, orch: TradingOrchestrator) -> None:
             st.caption("Entry evidence and management assessment appear after the position is processed.")
             return
         entry, assessment = position["entry"], position["assessment"]
+        entry_experience = entry.get("signal_evidence", {}).get("historical_learning")
+        if entry_experience:
+            st.caption(f'Historical setup evidence at entry · {entry_experience["assessment"].title()} · '
+                       f'{entry_experience["trades"]} comparable closed trades')
         thesis = assessment.get("thesis") or {}
         decision = assessment.get("management", {})
         shadow = assessment.get("references", {}).get("setup_thesis_shadow")
