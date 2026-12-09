@@ -243,12 +243,12 @@ class PositionMonitor:
             if d.position_id == ticket and d.symbol == trade["broker_symbol"] and d.type in (0, 1)
         ]
         out_deals = [d for d in deals if d.entry in (1, 2, 3)]  # OUT / INOUT / OUT_BY
-        total_profit = sum(d.profit for d in deals)
-        total_comm = sum(d.commission for d in deals)
-        total_swap = sum(d.swap for d in deals)
         if not out_deals:
             return False
         closing_deal = max(out_deals, key=lambda d: (d.time, d.ticket))
+        total_profit = sum(d.profit for d in deals)
+        total_comm = sum(d.commission for d in deals)
+        total_swap = sum(d.swap for d in deals)
         close_price = closing_deal.price
         close_reason = closing_deal.comment or "BROKER_CLOSED"
         closed_at = closing_deal.time.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -266,11 +266,11 @@ class PositionMonitor:
             close_reason=close_reason,
             closed_at=closed_at,
         )
+        if not recorded:
+            return False
         logger.info("Detected closed trade %s (ticket=%s, profit=%.2f, R=%s)", trade["trade_id"], ticket, total_profit, r_mult)
         if self._on_closed:
             try:
-        if not recorded:
-            return False
                 updated = dict(trade)
                 updated.update({"close_price": close_price, "profit": total_profit, "r_multiple": r_mult, "close_reason": close_reason})
                 self._on_closed(updated)

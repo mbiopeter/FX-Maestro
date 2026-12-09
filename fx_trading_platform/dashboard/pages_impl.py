@@ -921,6 +921,10 @@ def _risk_settings(st: Any, orch: TradingOrchestrator) -> None:
         for index, (field, label, minimum, maximum, step) in enumerate(fields):
             current = getattr(risk, field)
             values[field] = columns[index % 2].number_input(label, minimum, maximum, current, step)
+        values["fixed_lot_size"] = st.number_input(
+            "Fixed lot size", min_value=0.0, value=risk.fixed_lot_size, step=0.01, format="%.4f",
+            help="Use 0 for automatic risk-based sizing. New trades require at least 0.01 lots and must meet broker rules and risk limits.",
+        )
         values["partial_tp_enabled"] = st.checkbox("Enable Partial Take-profit", value=risk.partial_tp_enabled)
         if st.form_submit_button("Apply Risk Settings"):
             updated = type(risk).model_validate({**risk.model_dump(), **values})
@@ -1006,10 +1010,6 @@ def _journal_chart(st: Any, orch: TradingOrchestrator, trade: dict) -> None:
     elif timeframe in TIMEFRAME_SECONDS and pd.notna(anchor_time):
         bars = historical_candles(
             orch, orch.symbol_mapper.get(trade["symbol"]), trade["symbol"], timeframe, anchor_time,
-        values["fixed_lot_size"] = st.number_input(
-            "Fixed lot size", min_value=0.0, value=risk.fixed_lot_size, step=0.01, format="%.4f",
-            help="Use 0 for automatic risk-based sizing. Fixed sizes must meet broker rules and the risk per trade limit.",
-        )
         )
         bars = orch.market_data.drop_unclosed_bar(bars, timeframe, now_utc=anchor_time.to_pydatetime())
         if bars.empty:

@@ -137,39 +137,6 @@ SHELL_CSS = """
     .detail-fields dd { margin: .2rem 0 0; overflow-wrap: anywhere; }
     .detail-fields dd > :is(dl, ul) { margin-block: .25rem 0; }
     .detail-fields > div:has(dd > :is(dl, ul)) { grid-column: 1 / -1; }
-</style>
-"""
-
-TERMINAL_CSS = """
-<style>
-    .stApp {
-        color-scheme: dark;
-        --bg: #101215;
-        --panel: #15181d;
-        --raise: #1d2127;
-        --line: #343941;
-        --ink: #ecedf0;
-        --muted: #a6aeb8;
-        --mint: #50d49a;
-        --rose: #ff6b76;
-        --accent: #ff2e93;
-        --gold: #ff2e93;
-        --cyan: #8cb9df;
-        --ui: "Segoe UI", Tahoma, system-ui, sans-serif;
-        --mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
-        background: var(--bg);
-        color: var(--ink);
-        font-family: var(--ui);
-    }
-    [data-testid="stMainBlockContainer"] h1 { color: var(--ink); font-size: 1.25rem; letter-spacing: -.045em; }
-    [data-testid="stMainBlockContainer"] h3 { color: var(--ink); font-size: .92rem; letter-spacing: -.02em; }
-    [data-testid="stCaptionContainer"] { color: var(--muted); }
-    .terminal-brand { color: var(--muted); font-weight: 650; font-size: .95rem; letter-spacing: .145em; }
-    .terminal-brand span { color: var(--ink); font-weight: 800; }
-    .terminal-brand i, .session-strip i {
-        display: inline-block; width: .5rem; height: .5rem; margin-right: .6rem;
-        background: var(--mint); box-shadow: 0 0 14px #50d49a4d;
-    }
     [data-testid="stToast"] {
         border: 1px solid #ff2e93 !important;
         border-inline-start-width: 3px !important;
@@ -206,6 +173,39 @@ TERMINAL_CSS = """
             padding-inline: .45rem;
         }
         .account-grid > div { min-width: 0; overflow-wrap: anywhere; }
+    }
+</style>
+"""
+
+TERMINAL_CSS = """
+<style>
+    .stApp {
+        color-scheme: dark;
+        --bg: #101215;
+        --panel: #15181d;
+        --raise: #1d2127;
+        --line: #343941;
+        --ink: #ecedf0;
+        --muted: #a6aeb8;
+        --mint: #50d49a;
+        --rose: #ff6b76;
+        --accent: #ff2e93;
+        --gold: #ff2e93;
+        --cyan: #8cb9df;
+        --ui: "Segoe UI", Tahoma, system-ui, sans-serif;
+        --mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: var(--ui);
+    }
+    [data-testid="stMainBlockContainer"] h1 { color: var(--ink); font-size: 1.25rem; letter-spacing: -.045em; }
+    [data-testid="stMainBlockContainer"] h3 { color: var(--ink); font-size: .92rem; letter-spacing: -.02em; }
+    [data-testid="stCaptionContainer"] { color: var(--muted); }
+    .terminal-brand { color: var(--muted); font-weight: 650; font-size: .95rem; letter-spacing: .145em; }
+    .terminal-brand span { color: var(--ink); font-weight: 800; }
+    .terminal-brand i, .session-strip i {
+        display: inline-block; width: .5rem; height: .5rem; margin-right: .6rem;
+        background: var(--mint); box-shadow: 0 0 14px #50d49a4d;
     }
     [data-testid="stSegmentedControl"] button {
         background: var(--panel); border-color: var(--line); color: var(--muted);

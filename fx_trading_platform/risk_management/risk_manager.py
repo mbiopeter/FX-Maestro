@@ -12,6 +12,8 @@ from fx_trading_platform.database.repository import TradingRepository
 from fx_trading_platform.mt5.models import AccountInfoData, PositionInfoData, SymbolSpec
 from fx_trading_platform.signals.signal_engine import SignalDecision, UnifiedSignal
 
+MIN_ENTRY_LOTS = 0.01
+
 
 @dataclass(frozen=True)
 class RiskValidationResult:
@@ -80,25 +82,25 @@ class PortfolioRiskManager:
 
         raw_lots = risk_amount / loss_per_lot
         step = spec.volume_step
+        minimum_lots = max(MIN_ENTRY_LOTS, spec.volume_min)
         fixed_lots = self.risk.fixed_lot_size
         if fixed_lots:
-            if (not spec.volume_min <= fixed_lots <= spec.volume_max
+            if (not minimum_lots <= fixed_lots <= spec.volume_max
                     or not math.isclose(fixed_lots / step, round(fixed_lots / step), rel_tol=0, abs_tol=1e-7)):
-                return 0.0, 0.0, f"Fixed lot size {fixed_lots:g} is invalid for {defn.canonical} (min {spec.volume_min:g}, max {spec.volume_max:g}, step {step:g})"
+                return 0.0, 0.0, f"Fixed lot size {fixed_lots:g} is invalid for {defn.canonical} (min {minimum_lots:g}, max {spec.volume_max:g}, step {step:g})"
             if fixed_lots > raw_lots + 1e-9:
                 return 0.0, 0.0, f"Fixed lot size {fixed_lots:g} exceeds the per-trade risk limit"
             return fixed_lots, round(fixed_lots * loss_per_lot, 2), "OK"
         floored_lots = math.floor(raw_lots / step + 1e-9) * step
         precision = max(0, len(f"{step:.8f}".rstrip("0").split(".")[1]) if "." in f"{step:.8f}" else 0)
-        lots = round(floored_lots, precision)
+        lots = min(round(floored_lots, precision), spec.volume_max)
 
-        if lots < spec.volume_min:
+        if lots < minimum_lots:
             return 0.0, 0.0, (
-                f"Account equity ${equity:.2f} too small for min lot {spec.volume_min} "
-                f"at {defn.canonical} SL distance ({sl_dist:.4f}, 1-min-lot risk=${loss_per_lot * spec.volume_min:.2f} > ${risk_amount:.2f})"
+                f"No allowed lot size for {defn.canonical} within the ${risk_amount:.2f} risk budget "
+                f"(minimum {minimum_lots:g} lots, broker maximum {spec.volume_max:g})"
             )
 
-        lots = min(lots, spec.volume_max)
         actual_risk = round(lots * loss_per_lot, 2)
         return lots, actual_risk, "OK"
 
