@@ -31,7 +31,7 @@ class PortfolioRiskManager:
     def validate_management(
         *, direction: str, quote: float, current_stop: float, current_target: float, position_volume: float,
         spec: SymbolSpec, proposed_stop: float | None = None, proposed_target: float | None = None,
-        close_volume: float = 0, emergency: bool = False, spread_ok: bool = True,
+        close_volume: float = 0, emergency: bool = False, spread_ok: bool = True, entry_price: float | None = None,
     ) -> str | None:
         """Approve a risk-reducing mutation without applying new-position exposure rules to an exit."""
         if emergency or not spread_ok:
@@ -61,6 +61,9 @@ class PortfolioRiskManager:
         if proposed_target is not None and (not math.isfinite(proposed_target) or proposed_target <= 0
                                             or proposed_target == current_target):
             return "Invalid or unchanged target"
+        if (proposed_target is not None and current_target and side * (proposed_target - current_target) > 0
+                and (entry_price is None or side * (current_stop - entry_price) < -1e-10)):
+            return "Target extension requires a stop at entry or better"
         stop = proposed_stop if proposed_stop is not None else current_stop
         target = proposed_target if proposed_target is not None else current_target
         minimum = max(spec.min_stop_distance(), spec.trade_freeze_level * spec.point)

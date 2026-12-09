@@ -37,7 +37,9 @@ def review_trade(trade: dict, entry: dict | None, executions: list[dict], thesis
     management = tuple(
         {"action": row["action_type"], "status": row["status"], "at": row["executed_at"],
          "reason": row["comment"], "evidence": json.loads(row["raw_json"] or "{}").get("evidence", {})}
-        for row in executions if row["action_type"] in ("BREAKEVEN", "PARTIAL_TP", "REVERSAL")
+        for row in executions if row["action_type"] in (
+            "BREAKEVEN", "PARTIAL_TP", "REVERSAL", "TRAIL_STOP", "ADJUST_TARGET", "THESIS_EXIT", "TIME_EXIT"
+        )
     )
     commission, swap = float(trade["commission"] or 0), float(trade["swap"] or 0)
     net = round(float(trade["profit"]) + commission + swap, 2)

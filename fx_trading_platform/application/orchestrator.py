@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import json
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from threading import Lock
@@ -29,7 +29,6 @@ from fx_trading_platform.financial_engineering.optimization import (
     ConfigurationProposal, StrategyPeriodChange, assess_proposal, configuration_baseline,
 )
 from fx_trading_platform.financial_engineering.reviews import review_trade
-from fx_trading_platform.financial_engineering.thesis import assess_thesis
 from fx_trading_platform.fundamental_analysis import FundamentalAnalysisEngine
 from fx_trading_platform.gold_analysis import GoldAnalysisEngine
 from fx_trading_platform.market_data import MarketDataService, MarketSnapshot
@@ -41,6 +40,7 @@ from fx_trading_platform.signals import SignalDecision, SignalEngine, UnifiedSig
 from fx_trading_platform.strategies.additional import ADDITIONAL_STRATEGIES
 from fx_trading_platform.technical_analysis import MultiTimeframeAnalyzer, MTFAnalysisResult
 from fx_trading_platform.trade_monitoring import PositionMonitor
+from fx_trading_platform.trade_monitoring.intelligence import PositionContext
 
 logger = logging.getLogger("fx_trading_platform.orchestrator")
 
@@ -142,6 +142,9 @@ class TradingOrchestrator:
             on_position_closed=self._handle_position_closed,
             management=self.settings.trade_management,
             market_data=self.market_data,
+            can_manage=lambda: self.status != BotStatus.EMERGENCY_STOPPED,
+            permit_live=self.settings.is_live_explicitly_confirmed,
+            clock=(lambda: datetime.now(timezone.utc)) if mt5_backend is None else None,
         )
 
         self.status: BotStatus = BotStatus.STOPPED
@@ -448,6 +451,7 @@ class TradingOrchestrator:
         self.reload_analysis_settings()
         rec = self.position_monitor.reconcile(now_utc=ref_now, manage=False)
         management_context = {}
+        position_context = {}
         fresh_analysis: set[str] = set()
 
         # Record account snapshot
@@ -599,6 +603,8 @@ class TradingOrchestrator:
                 fund_ctx.outlook if fund_ctx.has_data and fund_ctx.news_quality_score >= 0.6
                 and abs(fund_ctx.bias_score) >= 0.35 else None,
             )
+            position_context[sym] = PositionContext(mtf, management_context[sym][1], management_context[sym][0],
+                                                    blackout[0], fund_ctx.summary)
             self._latest_signals[sym] = sig
             signals_gen += 1
             try:
@@ -608,6 +614,11 @@ class TradingOrchestrator:
                 )
             except Exception:
                 logger.exception("Advisory financial analysis failed for %s", sym)
+            analysis_for_position = financial_analyses.get(sym)
+            if analysis_for_position is not None:
+                position_context[sym] = replace(position_context[sym], headlines=tuple(
+                    observation.title for observation in analysis_for_position.macro.observations
+                ))
 
             # Persist signals that produced directional setups or rejections
             if sig.direction in ("BUY", "SELL"):
@@ -659,6 +670,13 @@ class TradingOrchestrator:
                     financial_analyses[sym] = replace(analysis, execution_outcome=outcome.message)
                 if outcome.executed:
                     executed += 1
+                    try:
+                        self.position_monitor.record_entry(
+                            outcome.trade_id, ref_now, asdict(sig), asdict(analysis) if analysis else None,
+                            position_context[sym],
+                        )
+                    except Exception:
+                        logger.exception("Could not capture original position thesis for %s", sym)
                     self.notifier.notify(
                         f"Trade Executed: {sig.canonical_symbol} {sig.direction}",
                         f"Ticket {outcome.ticket} | Vol {outcome.filled_volume} @ {outcome.executed_price}",
@@ -670,11 +688,11 @@ class TradingOrchestrator:
         self.latest_financial_analyses = financial_analyses
         try:
             self.repository.insert_financial_analyses(list(financial_analyses.values()))
-            self._record_open_theses(ref_now, management_context, fresh_analysis)
         except Exception:
-            logger.exception("Could not persist advisory financial analysis or thesis state")
+            logger.exception("Could not persist advisory financial analysis")
         managed = self.position_monitor.reconcile(
-            now_utc=ref_now, manage=self.status != BotStatus.EMERGENCY_STOPPED, context=management_context
+            now_utc=ref_now, manage=self.status != BotStatus.EMERGENCY_STOPPED, context=management_context,
+            intelligence_context=position_context,
         )
         self._review_closed_trades(ref_now)
 
@@ -690,26 +708,6 @@ class TradingOrchestrator:
         )
         self._last_cycle = summary
         return summary
-
-    def _record_open_theses(self, as_of, context, fresh_analysis) -> None:
-        for trade in self.repository.get_open_theses(self.settings.trading_mode.value):
-            symbol = trade["symbol"]
-            if symbol not in fresh_analysis or trade["magic_number"] != self.settings.mt5.magic_number:
-                continue
-            snapshot = self._latest_snapshots[symbol]
-            if snapshot.is_stale or not snapshot.market_open:
-                continue
-            direction = trade["direction"]
-            entry = json.loads(trade["entry_analysis_json"] or "{}")
-            bias = "BULLISH" if direction == "BUY" else "BEARISH"
-            level = next((s["invalidation"] for s in entry.get("scenarios", ()) if s["bias"] == bias), None)
-            quote = snapshot.tick.bid if direction == "BUY" else snapshot.tick.ask
-            initial_stop = json.loads(trade["metadata_json"] or "{}").get("initial_sl", trade["sl_price"])
-            assessment = assess_thesis(direction, trade["entry_price"], initial_stop, level, quote,
-                                       self._latest_mtf[symbol], *context.get(symbol, (None, None)),
-                                       trade.get("thesis_state"))
-            if assessment is not None and assessment.state != trade.get("thesis_state"):
-                self.repository.insert_thesis_transition(trade["trade_id"], as_of, assessment)
 
     def _review_closed_trades(self, as_of: datetime) -> None:
         mode = self.settings.trading_mode.value

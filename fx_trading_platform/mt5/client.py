@@ -333,11 +333,15 @@ class MT5Client:
                 df[col] = 0
         return df[["timestamp", "bid", "ask", "last", "volume"]]
 
-    def get_positions(self, symbol: str | None = None, magic: int | None = None) -> list[PositionInfoData]:
+    def get_positions(
+        self, symbol: str | None = None, magic: int | None = None, *, require_available: bool = False,
+    ) -> list[PositionInfoData]:
         kwargs: dict[str, Any] = {}
         if symbol:
             kwargs["symbol"] = symbol
         raw = self._backend.positions_get(**kwargs)
+        if raw is None and require_available:
+            raise ConnectionError("MT5 positions are unavailable")
         if not raw:
             return []
         result: list[PositionInfoData] = []

@@ -457,6 +457,7 @@ class TradingRepository:
         profit: float,
         sl_price: float | None = None,
         volume: float | None = None,
+        tp_price: float | None = None,
     ) -> None:
         with self.connection() as conn:
             conn.execute(
@@ -471,10 +472,11 @@ class TradingRepository:
                     current_price = ?,
                     profit = ?,
                     sl_price = COALESCE(?, sl_price),
+                    tp_price = COALESCE(?, tp_price),
                     volume = COALESCE(?, volume)
                 WHERE trade_id = ?
                 """,
-                (current_price, profit, sl_price, volume, trade_id),
+                (current_price, profit, sl_price, tp_price, volume, trade_id),
             )
 
     def has_filled_opportunity(self, key: str, mode: str, magic: int, symbol: str) -> bool:
@@ -525,38 +527,158 @@ class TradingRepository:
 
     def insert_trade_execution(self, execution: dict[str, Any]) -> int:
         with self.connection() as conn:
-            cur = conn.execute(
-                """
-                INSERT INTO trade_executions (
-                    trade_id, signal_id, ticket, order_id, deal_id, action_type, symbol, direction,
-                    requested_volume, filled_volume, requested_price, executed_price, sl_price, tp_price,
-                    slippage_points, retcode, comment, status, executed_at, raw_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    execution.get("trade_id"),
-                    execution.get("signal_id"),
-                    execution.get("ticket"),
-                    execution.get("order_id"),
-                    execution.get("deal_id"),
-                    execution["action_type"],
-                    execution["symbol"],
-                    execution["direction"],
-                    float(execution["requested_volume"]),
-                    float(execution.get("filled_volume", 0.0)),
-                    execution.get("requested_price"),
-                    execution.get("executed_price"),
-                    execution.get("sl_price"),
-                    execution.get("tp_price"),
-                    float(execution.get("slippage_points", 0.0)),
-                    int(execution["retcode"]),
-                    execution.get("comment"),
-                    execution["status"],
-                    execution.get("executed_at", _utc_now_iso()),
-                    _to_json(execution.get("raw", {})),
-                ),
+            return self._insert_trade_execution(conn, execution)
+
+    @staticmethod
+    def _insert_trade_execution(conn: sqlite3.Connection, execution: dict[str, Any]) -> int:
+        # Shared by plain execution records and the management intent transaction.
+        cur = conn.execute(
+            """
+            INSERT INTO trade_executions (
+                trade_id, signal_id, ticket, order_id, deal_id, action_type, symbol, direction,
+                requested_volume, filled_volume, requested_price, executed_price, sl_price, tp_price,
+                slippage_points, retcode, comment, status, executed_at, raw_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                execution.get("trade_id"),
+                execution.get("signal_id"),
+                execution.get("ticket"),
+                execution.get("order_id"),
+                execution.get("deal_id"),
+                execution["action_type"],
+                execution["symbol"],
+                execution["direction"],
+                float(execution["requested_volume"]),
+                float(execution.get("filled_volume", 0.0)),
+                execution.get("requested_price"),
+                execution.get("executed_price"),
+                execution.get("sl_price"),
+                execution.get("tp_price"),
+                float(execution.get("slippage_points", 0.0)),
+                int(execution["retcode"]),
+                execution.get("comment"),
+                execution["status"],
+                execution.get("executed_at", _utc_now_iso()),
+                _to_json(execution.get("raw", {})),
+            ),
+        )
+        return int(cur.lastrowid)
+
+    def initialize_position_intelligence(self, trade_id: str, entry: dict, observed_at: str) -> None:
+        with self.connection() as conn:
+            trade = conn.execute(
+                """SELECT direction, entry_price, sl_price, tp_price, opened_at, volume,
+                          open_risk_amount, open_risk_pct, strategy_name, metadata_json
+                   FROM trades WHERE trade_id=?""", (trade_id,),
+            ).fetchone()
+            if trade is None:
+                return
+            original = dict(trade)
+            metadata = json.loads(original.pop("metadata_json") or "{}")
+            original["initial_sl"] = metadata.get("initial_sl", original.pop("sl_price"))
+            original["recorded_tp"] = original.pop("tp_price")
+            original["recorded_volume"] = original.pop("volume")
+            prior = conn.execute(
+                "SELECT state FROM financial_thesis_events WHERE trade_id=? ORDER BY id DESC LIMIT 1", (trade_id,),
+            ).fetchone()
+            state = {"health": prior["state"]} if prior is not None else {}
+            conn.execute(
+                """INSERT OR IGNORE INTO position_intelligence (trade_id, entry_json, state_json, observed_at)
+                   VALUES (?, ?, ?, ?)""", (trade_id, _to_json({**original, **entry}), _to_json(state), observed_at),
             )
-            return int(cur.lastrowid)
+
+    def get_position_intelligence(self, trade_id: str) -> dict | None:
+        with self.connection() as conn:
+            row = conn.execute("SELECT * FROM position_intelligence WHERE trade_id = ?", (trade_id,)).fetchone()
+            adjustments = conn.execute(
+                """SELECT count(*) FROM position_management_intents
+                   WHERE trade_id=? AND action='ADJUST_TARGET' AND status='CONFIRMED'""", (trade_id,),
+            ).fetchone()[0]
+        if row is None:
+            return None
+        return {"entry": json.loads(row["entry_json"]), "state": json.loads(row["state_json"]),
+                "assessment": json.loads(row["assessment_json"]), "observed_at": row["observed_at"],
+                "target_adjustments": adjustments}
+
+    def save_position_assessment(self, trade_id: str, observed_at: str, state: dict, assessment: dict) -> None:
+        document = _to_json(assessment)
+        assessment = json.loads(document)
+        thesis = assessment["thesis"]
+        health = thesis["state"] if thesis else "UNAVAILABLE"
+        decision = assessment["management"]["action"]
+        with self.connection() as conn:
+            row = conn.execute("SELECT assessment_json FROM position_intelligence WHERE trade_id = ?", (trade_id,)).fetchone()
+            previous = json.loads(row[0]) if row else {}
+            updated = conn.execute(
+                """UPDATE position_intelligence SET state_json=?, assessment_json=?, observed_at=?
+                   WHERE trade_id=? AND observed_at <= ?""",
+                (_to_json(state), document, observed_at, trade_id, observed_at),
+            )
+            if not updated.rowcount:
+                return
+            if (previous.get("bar"), previous.get("thesis"), previous.get("management", {}).get("action")) != (
+                assessment["bar"], thesis, decision,
+            ):
+                conn.execute(
+                    """INSERT INTO position_management_events (trade_id, observed_at, state, action, evidence_json)
+                       VALUES (?, ?, ?, ?, ?)""", (trade_id, observed_at, health, decision, document),
+                )
+            if thesis and (previous.get("thesis") or {}).get("state") != health:
+                prior = conn.execute(
+                    "SELECT state FROM financial_thesis_events WHERE trade_id=? ORDER BY id DESC LIMIT 1", (trade_id,),
+                ).fetchone()
+                if prior is None or prior["state"] != health:
+                    conn.execute(
+                        """INSERT INTO financial_thesis_events (trade_id, observed_at, state, thesis_json)
+                           VALUES (?, ?, ?, ?)""", (trade_id, observed_at, health, _to_json(thesis)),
+                    )
+
+    def get_position_management_history(self, trade_id: str, limit: int = 50) -> tuple[list[dict], list[dict]]:
+        with self.connection() as conn:
+            evidence = conn.execute(
+                "SELECT * FROM position_management_events WHERE trade_id=? ORDER BY id DESC LIMIT ?", (trade_id, limit),
+            ).fetchall()
+            attempts = conn.execute(
+                """SELECT * FROM position_management_intents WHERE trade_id=?
+                   ORDER BY created_at DESC, rowid DESC LIMIT ?""", (trade_id, limit),
+            ).fetchall()
+        return [dict(row) for row in evidence], [dict(row) for row in attempts]
+
+    def reserve_management_intent(self, intent: dict) -> bool:
+        with self.connection() as conn:
+            inserted = conn.execute(
+                """INSERT OR IGNORE INTO position_management_intents
+                   (intent_id, trade_id, opportunity, action, status, created_at, updated_at, request_json)
+                   SELECT ?, ?, ?, ?, 'PENDING', ?, ?, ? FROM trades WHERE trade_id=? AND status='OPEN'""",
+                (intent["id"], intent["trade_id"], intent["opportunity"], intent["action"], intent["at"], intent["at"],
+                 _to_json(intent["request"]), intent["trade_id"]),
+            )
+            return inserted.rowcount == 1
+
+    def pending_management_intent(self, trade_id: str) -> dict | None:
+        with self.connection() as conn:
+            row = conn.execute(
+                """SELECT * FROM position_management_intents WHERE trade_id=? AND status IN ('PENDING', 'UNCERTAIN')""",
+                (trade_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def finish_management_intent(self, intent_id: str, status: str, broker: dict, execution: dict | None = None) -> bool:
+        with self.connection() as conn:
+            result = conn.execute(
+                """UPDATE position_management_intents SET status=?, broker_json=?, updated_at=?
+                   WHERE intent_id=? AND status IN ('PENDING', 'UNCERTAIN')""",
+                (status, _to_json(broker), _utc_now_iso(), intent_id),
+            )
+            if result.rowcount and execution is not None:
+                self._insert_trade_execution(conn, execution)
+                if execution["action_type"] == "PARTIAL_TP" and execution["filled_volume"] > 0:
+                    conn.execute(
+                        """UPDATE trades SET metadata_json=json_set(metadata_json, '$.partial_taken', 1)
+                           WHERE trade_id=?""", (execution["trade_id"],),
+                    )
+            return result.rowcount == 1
 
     def get_trade_executions(self, mode: str, limit: int = 100, *, trade_id: str | None = None) -> list[dict[str, Any]]:
         with self.connection() as conn:

@@ -310,6 +310,9 @@ class MockMT5Backend:
         sym = request.get("symbol", "")
         if sym not in self._specs:
             return SimpleNamespace(retcode=10013, comment="Invalid symbol")
+        if request.get("action") == 6:
+            found = any(p.ticket == request.get("position") and p.symbol == sym for p in self._positions)
+            return SimpleNamespace(retcode=0 if found else 10013, comment="Done" if found else "Position not found")
         vol = float(request.get("volume", 0.0))
         spec = self._specs[sym]
         if vol < spec.volume_min or vol > spec.volume_max:
@@ -363,7 +366,7 @@ class MockMT5Backend:
                             swap=0.0,
                             magic=p.magic,
                             time=int(self._now.timestamp()) + 600,
-                            comment="Closed",
+                            comment=request.get("comment", "Closed"),
                         )
                     )
                     if vol >= p.volume - 1e-6:

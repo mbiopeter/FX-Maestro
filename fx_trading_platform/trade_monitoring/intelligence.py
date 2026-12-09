@@ -201,6 +201,11 @@ class TradeManagementIntelligenceEngine:
             position.target and side * (position.target - position.quote) <= 0
         ):
             return replace(hold, reason="Broker stop or target is already at the executable quote"), {}
+        if (settings.adaptive_management_enabled and settings.reversal_enabled and spread_ok and new_bar
+                and state.adverse_bars >= settings.confirmation_bars
+                and thesis and thesis.state == ThesisState.INVALIDATED):
+            return ManagementDecision("THESIS_EXIT", legacy.current_r, ReversalEvidence(opposing), state.adverse_bars,
+                                      reason="Confirmed original thesis breach"), {}
         if legacy.action == "REVERSAL":
             return replace(legacy, reason="Existing reversal policy confirmed opposing evidence"), {}
         if not settings.adaptive_management_enabled:
@@ -210,12 +215,9 @@ class TradeManagementIntelligenceEngine:
             }[legacy.action]), {}
         if not spread_ok:
             return replace(hold, reason="Spread is outside management limits"), {}
-        if settings.reversal_enabled and new_bar and state.adverse_bars >= settings.confirmation_bars and (
-            (thesis and thesis.state == ThesisState.INVALIDATED) or stagnating
-        ):
-            action = "THESIS_EXIT" if thesis and thesis.state == ThesisState.INVALIDATED else "TIME_EXIT"
-            reason = "Confirmed original thesis breach" if action == "THESIS_EXIT" else "No closed-bar progress for 60 minutes and confirmed opposition"
-            return ManagementDecision(action, legacy.current_r, ReversalEvidence(opposing), state.adverse_bars, reason=reason), {}
+        if settings.reversal_enabled and new_bar and stagnating and state.adverse_bars >= settings.confirmation_bars:
+            return ManagementDecision("TIME_EXIT", legacy.current_r, ReversalEvidence(opposing), state.adverse_bars,
+                                      reason="No closed-bar progress for 60 minutes and confirmed opposition"), {}
         if legacy.action == "BREAKEVEN":
             return replace(legacy, reason="Configured break-even trigger reached"), {}
         if not new_bar or bar is None or context.blackout:

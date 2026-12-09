@@ -1,0 +1,126 @@
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from fx_trading_platform.application.orchestrator import TradingOrchestrator
+from fx_trading_platform.config.settings import AppSettings
+from fx_trading_platform.tests.mock_mt5 import MockMT5Backend
+from fx_trading_platform.trade_monitoring.management import ManagementDecision, ReversalEvidence
+
+
+@pytest.fixture
+def broker_trade(tmp_path):
+    backend = MockMT5Backend()
+    settings = AppSettings(base_dir=tmp_path)
+    orch = TradingOrchestrator(settings, mt5_backend=backend)
+    assert orch.mt5_client.connect()
+    mapped = orch.symbol_mapper.discover()["EURUSD"]
+    symbol = mapped.broker_symbol
+    tick = backend._ticks[symbol]
+    tick.ask, tick.bid = 1.10012, 1.1
+    order = backend.order_send({
+        "action": 1, "symbol": symbol, "type": 0, "volume": .04, "sl": 1.09912, "tp": 1.10312,
+        "magic": settings.mt5.magic_number,
+    })
+    orch.repository.insert_trade({
+        "trade_id": "managed", "ticket": order.order, "magic_number": settings.mt5.magic_number, "symbol": "EURUSD",
+        "broker_symbol": symbol, "direction": "BUY", "volume": .04, "entry_price": 1.10012,
+        "sl_price": 1.09912, "tp_price": 1.10312, "strategy_name": "smc",
+        "opened_at": backend._now.isoformat(),
+    })
+    tick.ask, tick.bid = 1.10192, 1.1018
+    return orch, backend, mapped
+
+
+def submit(orch, mapped, now, decision):
+    trade = orch.repository.get_open_trades("DEMO")[0]
+    position = orch.mt5_client.get_positions(magic=orch.settings.mt5.magic_number)[0]
+    return orch.position_monitor._executor.submit(
+        trade, position, decision, (now - timedelta(minutes=5)).isoformat(), now,
+        lambda: orch.market_data.get_live_snapshot(mapped, now_utc=now),
+        mapped.definition.max_spread_pips_or_points,
+    )
+
+
+def action(name, **kwargs):
+    return ManagementDecision(name, 1.7, ReversalEvidence(), 0, **kwargs)
+
+
+def test_rejected_mutation_is_audited_and_deduplicated(broker_trade, monkeypatch):
+    orch, backend, mapped = broker_trade
+    monkeypatch.setattr(backend, "order_check", lambda request: SimpleNamespace(retcode=10016, comment="Invalid stops"))
+    now = backend._now
+    planned = action("TRAIL_STOP", stop=1.10075)
+    assert submit(orch, mapped, now, planned) is None
+    assert submit(orch, mapped, now, planned) is None
+    assert len(backend.sent_requests) == 1
+    record, = orch.repository.get_trade_executions("DEMO", trade_id="managed")
+    assert record["status"] == "REJECTED"
+    assert backend._positions[0].sl == 1.09912
+
+
+def test_timeout_after_close_recovers_without_resending(broker_trade, monkeypatch):
+    orch, backend, mapped = broker_trade
+    original_send = backend.order_send
+
+    def timeout_after_send(request):
+        original_send(request)
+        raise ConnectionError("simulated lost acknowledgement")
+
+    now = backend._now
+    monkeypatch.setattr(backend, "order_send", timeout_after_send)
+    assert submit(orch, mapped, now, action("PARTIAL_TP", close_volume=.02)) is None
+    assert orch.repository.pending_management_intent("managed")["status"] == "UNCERTAIN"
+    assert not orch.repository.get_trade_executions("DEMO", trade_id="managed")
+
+    restarted = TradingOrchestrator(orch.settings, mt5_backend=backend)
+    assert restarted.mt5_client.connect()
+    restarted.position_monitor.reconcile(now_utc=now + timedelta(minutes=15), manage=False)
+    assert len(backend.sent_requests) == 2
+    assert not restarted.repository.pending_management_intent("managed")
+    record, = restarted.repository.get_trade_executions("DEMO", trade_id="managed")
+    assert record["filled_volume"] == .02 and record["status"] == "FILLED"
+    assert '"partial_taken":1' in restarted.repository.get_open_trades("DEMO")[0]["metadata_json"]
+
+
+def test_partial_broker_fill_and_emergency_between_check_and_send(broker_trade, monkeypatch):
+    orch, backend, mapped = broker_trade
+    original_send, original_check = backend.order_send, backend.order_check
+
+    def partial(request):
+        result = original_send({**request, "volume": .01})
+        result.retcode = 10010
+        return result
+
+    now = backend._now
+    monkeypatch.setattr(backend, "order_send", partial)
+    assert submit(orch, mapped, now, action("PARTIAL_TP", close_volume=.02)) == "PARTIAL_TP"
+    record, = orch.repository.get_trade_executions("DEMO", trade_id="managed")
+    assert record["status"] == "PARTIAL" and record["filled_volume"] == .01
+    assert backend._positions[0].volume == .03
+
+    def trip_emergency(request):
+        orch.emergency_stop()
+        return original_check(request)
+
+    monkeypatch.setattr(backend, "order_check", trip_emergency)
+    assert submit(orch, mapped, now, action("TRAIL_STOP", stop=1.10075)) is None
+    assert len(backend.sent_requests) == 2
+    assert backend._positions[0].sl == 1.09912
+
+
+def test_broker_acknowledgement_without_state_change_is_not_a_fill(broker_trade, monkeypatch):
+    orch, backend, mapped = broker_trade
+    ticket = backend._positions[0].ticket
+    monkeypatch.setattr(backend, "order_send", lambda request: SimpleNamespace(
+        retcode=10009, deal=0, order=ticket, volume=.04, price=0, comment="Accepted",
+    ))
+    now = backend._now
+    assert submit(orch, mapped, now, action("ADJUST_TARGET", target=1.1029)) is None
+    assert not orch.repository.get_trade_executions("DEMO", trade_id="managed")
+    assert orch.repository.pending_management_intent("managed")["status"] == "UNCERTAIN"
+    backend._positions[0].tp = 1.1029
+    orch.position_monitor.reconcile(now_utc=now, manage=False)
+    record, = orch.repository.get_trade_executions("DEMO", trade_id="managed")
+    assert record["status"] == "FILLED" and record["tp_price"] == 1.1029
