@@ -32,7 +32,7 @@ def launch_terminal(settings: AppSettings) -> int:
                 raise RuntimeError(orch.start_error or "The trading engine failed to start.")
             active_orchestrator = orch
             print(
-                f"FX terminal ready for dashboard startup | {settings.trading_mode.value} | "
+                f"FX-Maestro ready for dashboard startup | {settings.trading_mode.value} | "
                 f"{len(orch.symbol_mapper.mapped_symbols)} mapped instruments | "
                 f"scans every {SCAN_INTERVAL_SECONDS} seconds",
                 flush=True,

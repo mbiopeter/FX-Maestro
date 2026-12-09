@@ -1,1 +1,1 @@
-"""Deterministic advisory analysis for FX Desk."""
+"""Deterministic advisory analysis for FX-Maestro."""

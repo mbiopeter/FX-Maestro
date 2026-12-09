@@ -1,4 +1,4 @@
-# FX Desk financial engineering upgrade
+# FX-Maestro financial engineering upgrade
 
 ## Repository audit
 

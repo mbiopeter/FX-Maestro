@@ -1,4 +1,4 @@
-"""CLI and service entrypoint for the Automated FX & Gold Trading Platform."""
+"""CLI and service entrypoint for FX-Maestro."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from fx_trading_platform.config import TradingMode, load_settings
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="AI-Assisted Automated FX & Gold Trading Platform")
+    parser = argparse.ArgumentParser(description="FX-Maestro")
     parser.add_argument("--mode", choices=["DEMO", "LIVE"], default=None, help="Override trading mode (DEMO default)")
     parser.add_argument("--once", action="store_true", help="Run a single scan/analysis/execution cycle and exit")
     parser.add_argument("--run", action="store_true", help="Run continuously using APScheduler")
@@ -46,7 +46,7 @@ def main() -> int:
                 ", ".join(".".join(map(str, error["loc"])) for error in exc.errors())
                 if isinstance(exc, ValidationError) else str(exc)
             )
-            print(f"ERROR: FX terminal startup failed. {detail}", file=sys.stderr)
+            print(f"ERROR: FX-Maestro startup failed. {detail}", file=sys.stderr)
             return 1
     settings = load_settings()
     if args.mode:

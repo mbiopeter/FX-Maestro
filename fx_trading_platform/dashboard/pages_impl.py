@@ -147,7 +147,7 @@ def render_dashboard(orch: TradingOrchestrator) -> None:
     from fx_trading_platform.dashboard.financial_views import render_financial_section
     from fx_trading_platform.dashboard.theme import SHELL_CSS, TERMINAL_CSS
 
-    st.set_page_config(page_title="FX & Gold Terminal", layout="wide")
+    st.set_page_config(page_title="FX-Maestro", layout="wide")
     st.markdown(SHELL_CSS, unsafe_allow_html=True)
     st.markdown(TERMINAL_CSS, unsafe_allow_html=True)
 
@@ -170,7 +170,7 @@ def render_dashboard(orch: TradingOrchestrator) -> None:
 
     with st.container(key="terminal_chrome", gap=None):
         with st.container(key="terminal_nav", horizontal=True, horizontal_alignment="distribute", vertical_alignment="center", gap="xsmall"):
-            st.markdown('<div class="terminal-brand"><i class="workstation-dot" aria-hidden="true"></i><span>FX &amp; GOLD <small>WORKSTATION</small></span></div>', unsafe_allow_html=True)
+            st.markdown('<div class="terminal-brand"><i class="workstation-dot" aria-hidden="true"></i><span>FX-Maestro <small>WORKSTATION</small></span></div>', unsafe_allow_html=True)
             page = st.segmented_control(
                 "Terminal navigation", list(pages), default="Overview", key="terminal_navigation",
                 wrap=True, selection_mode="single", required=True, label_visibility="collapsed",

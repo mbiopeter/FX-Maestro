@@ -1,5 +1,6 @@
 @echo off
 setlocal
+title FX-Maestro
 pushd "%~dp0" || exit /b 1
 set "EXIT_CODE=1"
 
@@ -52,7 +53,7 @@ if errorlevel 1 (
 )
 "%FX_PYTHON%" -m fx_trading_platform.main --terminal
 set "EXIT_CODE=%ERRORLEVEL%"
-if not "%EXIT_CODE%"=="0" echo ERROR: FX terminal exited with code %EXIT_CODE%.
+if not "%EXIT_CODE%"=="0" echo ERROR: FX-Maestro exited with code %EXIT_CODE%.
 
 :finish
 popd

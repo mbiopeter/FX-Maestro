@@ -1,4 +1,4 @@
-# Financial engineering in FX Desk
+# Financial engineering in FX-Maestro
 
 ## Using the workstation
 
