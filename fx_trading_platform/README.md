@@ -61,6 +61,8 @@ See [FX_TRADING_BOT_IMPLEMENTATION_REPORT.md](FX_TRADING_BOT_IMPLEMENTATION_REPO
 
 See [Financial Engineering in FX-Maestro](FINANCIAL_ENGINEERING.md) for the intelligence, research, execution quality, and review workflows, and the [upgrade report](FINANCIAL_ENGINEERING_REPORT.md) for verification results and limitations.
 
+The bot refreshes setup evidence and score calibration as reviewed trade history grows. Recent, consistently adverse setup evidence can defer marginal DEMO entries. LIVE displays advisory evidence from its own history. See [Learning from completed trades](FINANCIAL_ENGINEERING.md#learning-from-completed-trades).
+
 See [Open-position intelligence](OPEN_POSITION_MANAGEMENT.md) for thesis monitoring, adaptive management, broker confirmation, recovery, and validation.
 
 ## Windows desktop installer

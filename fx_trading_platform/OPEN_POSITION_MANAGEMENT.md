@@ -29,6 +29,8 @@ New trend-following signals record the entry-time swing and the H1 or M30 timefr
 
 **Settings → Trade Management → Compare setup-specific exits in DEMO and replay** controls the comparison and defaults to enabled. In DEMO, the **Open position thesis and management** panel shows both policy actions and records changes in the position history. Broker actions continue to follow the current policy. The comparison requires a recorded entry level on the protective side of the actual fill.
 
+The positions panel preserves historical setup evidence from the entry scan. The **BACKTEST** research view groups archived exit comparisons by instrument, strategy and action so operators can compare early exits with positions that would later have reached the original stop or target.
+
 In replay, **Setup thesis exit comparison** reports the first closing disagreement per position or an executed tightening that led to a stop exit. It checks the original stop and target over the subsequent 24 hours using the same spread and fill conventions as replay. The reported difference compares holding for the observed bracket fill with exiting at the decision, on the remaining volume. A positive difference favors holding. An unresolved window or an ambiguous tightened-stop candle has no estimated difference. These are same-entry exit diagnostics. Full alternate-policy equity and drawdown require a separate paired simulation.
 
 ## Broker confirmation and recovery

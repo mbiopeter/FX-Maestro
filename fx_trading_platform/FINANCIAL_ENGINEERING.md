@@ -29,6 +29,16 @@ Intrabar stop and target outcomes become available for replay research at the ba
 
 ## Research and approval
 
+### Learning from completed trades
+
+Each market scan refreshes setup evidence from broker-reconciled trades with a recorded entry regime, original risk and reviewed outcome. Evidence stays within its DEMO or LIVE ledger. The learner matches the lead strategy, instrument and regime, measures net results in units of original risk, and weights UTC decision days equally. The latest 180 UTC dates are divided into three chronological 60-day windows. Each needs at least ten distinct decision days. A support or caution rating requires all three windows to show the same material direction and pass a dispersion check. Sparse, mixed or aging evidence loses its influence.
+
+DEMO can defer otherwise approved entries when their score is below the normal approval threshold plus 2.5 points and comparable history shows caution. The added threshold is capped at 100. The original signal and reason for deferral are recorded, and the setting is available under **Settings → Strategies → Signal thresholds**. LIVE displays the same type of evidence from its own ledger. Existing entry criteria and broker controls continue to apply.
+
+Score calibration runs automatically during scans once at least 120 reviewed observations are available and retries after 20 more observations. Models are versioned in SQLite. Automatic estimates require an accepted, in-range model fitted within the last 90 days. **Performance → Quantitative research and execution quality** lists learned setup ratings and calibration results. **Intelligence** shows evidence for the current approved signal, and **Positions** preserves evidence available at entry.
+
+Replay archives retain the exit comparisons. The **BACKTEST** research view summarizes the latest archived replay per instrument, including how often the original target or stop was reached first after an exit disagreement. Management comparisons remain advisory. Observed returns describe trades the original policy selected and cannot estimate outcomes for unfilled setups or isolate the effect of a strategy that contributed to a consensus signal.
+
 Historical edge reports combine realized net outcomes with the entry-time strategy, instrument, session, regime, and fundamental state. The cohort view includes expectancy, win rate, a Wilson interval, profit factor where losses exist, absolute drawdown on realized P&L, and nonannualized Sharpe and Sortino based on realized R when that coverage is complete. Cohorts reflect fills selected by the existing system and their transaction costs. The entry's lead strategy receives attribution. Sparse cohorts are displayed with their sample size, and the Director requires at least 30 comparable closed trades before treating lead-strategy expectancy as directional research evidence.
 
 The latest completed dashboard replay is archived separately with its settings, time range, metrics, and eligible observations. The BACKTEST view uses one replay at a time so overlapping runs do not duplicate evidence.
