@@ -75,6 +75,8 @@ class ManagementDecision:
     confirmations: int
     stop: float | None = None
     close_volume: float = 0.0
+    target: float | None = None
+    reason: str = ""
 
 
 def decide_management(

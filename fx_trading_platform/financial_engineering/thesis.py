@@ -8,6 +8,7 @@ from fx_trading_platform.technical_analysis.mtf_analyzer import MTFAnalysisResul
 
 class ThesisState(StrEnum):
     HEALTHY = "HEALTHY"
+    STRENGTHENING = "STRENGTHENING"
     DETERIORATING = "DETERIORATING"
     INVALIDATED = "INVALIDATED"
 
@@ -17,6 +18,7 @@ class ThesisAssessment:
     state: ThesisState
     level: float
     evidence: tuple[str, ...]
+    confidence: int = 0
 
 
 def assess_thesis(

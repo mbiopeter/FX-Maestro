@@ -27,6 +27,52 @@ class RiskValidationResult:
 class PortfolioRiskManager:
     """Validates every trade against equity, exposure, correlation, drawdown, margin, and session limits."""
 
+    @staticmethod
+    def validate_management(
+        *, direction: str, quote: float, current_stop: float, current_target: float, position_volume: float,
+        spec: SymbolSpec, proposed_stop: float | None = None, proposed_target: float | None = None,
+        close_volume: float = 0, emergency: bool = False, spread_ok: bool = True,
+    ) -> str | None:
+        """Approve a risk-reducing mutation without applying new-position exposure rules to an exit."""
+        if emergency or not spread_ok:
+            return "Emergency or unavailable executable spread"
+        if direction not in ("BUY", "SELL") or not spec.is_valid() or not all(
+            math.isfinite(x) and x > 0 for x in (quote, current_stop, position_volume)
+        ):
+            return "Invalid broker position or specification"
+        if not all(math.isfinite(x) and x >= 0 for x in (current_target, close_volume)):
+            return "Invalid broker target or closing volume"
+        side = 1 if direction == "BUY" else -1
+        if side * (quote - current_stop) <= 0 or (current_target and side * (current_target - quote) <= 0):
+            return "Broker protection has reached the executable quote"
+        if close_volume > 0:
+            units = close_volume / spec.volume_step
+            remainder = round(position_volume - close_volume, 8)
+            if (proposed_stop is not None or proposed_target is not None or close_volume < spec.volume_min
+                    or close_volume > min(position_volume, spec.volume_max)
+                    or not math.isclose(units, round(units), abs_tol=1e-7, rel_tol=0)
+                    or 0 < remainder < spec.volume_min):
+                return "Closing volume violates broker size or step"
+            return None
+        if proposed_stop is None and proposed_target is None:
+            return "No position change requested"
+        if proposed_stop is not None and (not math.isfinite(proposed_stop) or side * (proposed_stop - current_stop) <= 0):
+            return "Proposed stop must improve protection"
+        if proposed_target is not None and (not math.isfinite(proposed_target) or proposed_target <= 0
+                                            or proposed_target == current_target):
+            return "Invalid or unchanged target"
+        stop = proposed_stop if proposed_stop is not None else current_stop
+        target = proposed_target if proposed_target is not None else current_target
+        minimum = max(spec.min_stop_distance(), spec.trade_freeze_level * spec.point)
+        if min(side * (quote - current_stop), side * (quote - stop)) <= minimum or (
+            current_target and side * (current_target - quote) <= minimum
+        ) or (target and side * (target - quote) <= minimum):
+            return "Protective order violates broker stop or freeze distance"
+        if any(price and not math.isclose(price, spec.normalize_price(price), rel_tol=0, abs_tol=1e-9)
+               for price in (stop, target)):
+            return "Protective order violates broker tick size"
+        return None
+
     def __init__(
         self,
         risk_settings: RiskSettings,
