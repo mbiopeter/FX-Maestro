@@ -18,16 +18,19 @@ class ReversalTradingStrategy(BaseStrategy):
         ms = ref.structure
         liq = ref.liquidity
         pa = ref.price_action
+        sweep = liq.recent_sweep
+        bull_sweep = sweep is not None and sweep.direction == "BULLISH_SWEEP"
+        bear_sweep = sweep is not None and sweep.direction == "BEARISH_SWEEP"
 
         bull_rev = (
-            (ms.choch_bullish or (liq.recent_sweep is not None and liq.recent_sweep.direction == "BULLISH_SWEEP") or pa.failed_bear_breakout)
+            (ms.choch_bullish or bull_sweep or pa.failed_bear_breakout)
             and (pa.bullish_rejection or pa.bullish_engulfing or ref.indicators.rsi_14 <= 38.0)
         )
         if bull_rev:
-            sweep_low = liq.recent_sweep.extreme_price if (liq.recent_sweep and liq.recent_sweep.direction == "BULLISH_SWEEP") else (ms.last_swing_low or current_price - atr)
+            sweep_low = sweep.extreme_price if bull_sweep else (ms.last_swing_low or current_price - atr)
             sl = min(sweep_low - atr * 0.35, current_price - atr * 1.1)
             risk = max(current_price - sl, atr * 0.9)
-            conf = 0.62 + (0.14 if ms.choch_bullish else 0.0) + (0.12 if liq.recent_sweep else 0.0)
+            conf = 0.62 + (0.14 if ms.choch_bullish else 0.0) + (0.12 if bull_sweep else 0.0)
             return StrategyResult(
                 strategy_name=self.name,
                 direction="BUY",
@@ -43,14 +46,14 @@ class ReversalTradingStrategy(BaseStrategy):
             )
 
         bear_rev = (
-            (ms.choch_bearish or (liq.recent_sweep is not None and liq.recent_sweep.direction == "BEARISH_SWEEP") or pa.failed_bull_breakout)
+            (ms.choch_bearish or bear_sweep or pa.failed_bull_breakout)
             and (pa.bearish_rejection or pa.bearish_engulfing or ref.indicators.rsi_14 >= 62.0)
         )
         if bear_rev:
-            sweep_high = liq.recent_sweep.extreme_price if (liq.recent_sweep and liq.recent_sweep.direction == "BEARISH_SWEEP") else (ms.last_swing_high or current_price + atr)
+            sweep_high = sweep.extreme_price if bear_sweep else (ms.last_swing_high or current_price + atr)
             sl = max(sweep_high + atr * 0.35, current_price + atr * 1.1)
             risk = max(sl - current_price, atr * 0.9)
-            conf = 0.62 + (0.14 if ms.choch_bearish else 0.0) + (0.12 if liq.recent_sweep else 0.0)
+            conf = 0.62 + (0.14 if ms.choch_bearish else 0.0) + (0.12 if bear_sweep else 0.0)
             return StrategyResult(
                 strategy_name=self.name,
                 direction="SELL",

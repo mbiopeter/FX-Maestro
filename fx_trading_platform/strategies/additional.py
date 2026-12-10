@@ -243,7 +243,9 @@ class BBReversion(CandleStrategy):
     def detect(self, df, mtf):
         prior = df.close.iloc[-self.period-1:-1]
         center, width = float(prior.mean()), 2 * float(prior.std(ddof=0))
-        return rejection(df.iloc[-1], center + width, center - width) if width > 0 else None
+        bar = df.iloc[-1]
+        high, low = center + width, center - width
+        return rejection(bar, high, low) if low < bar.close < high else None
 
 
 class SessionBreakout(CandleStrategy):
@@ -264,7 +266,10 @@ class SessionBreakout(CandleStrategy):
         ):
             return None
         high, low = bounds(opening)
-        prior = df[(times >= end) & (times < times.iloc[-1])]
+        prior_mask = (times >= end) & (times < times.iloc[-1])
+        if times[prior_mask].tolist() != list(pd.date_range(end, times.iloc[-1], freq="15min", inclusive="left")):
+            return None
+        prior = df[prior_mask]
         if ((prior.close > high) | (prior.close < low)).any():
             return None
         return breakout(df.iloc[-1], high, low)
@@ -278,14 +283,14 @@ class HAStochastic(CandleStrategy):
 
     def detect(self, df, mtf):
         candles = heikin_ashi(df).iloc[-2:]
-        colors = (candles.close > candles.open).tolist()
+        prior_body, last_body = candles.close - candles.open
         low, high = df.low.rolling(self.period).min(), df.high.rolling(self.period).max()
         k = 100 * (df.close - low) / (high - low)
         d = k.rolling(3).mean()
         prev, last = (k - d).iloc[-2:]
-        if not colors[-2] and colors[-1] and prev <= 0 < last and k.iloc[-2] <= 20:
+        if prior_body < 0 < last_body and prev <= 0 < last and k.iloc[-2] <= 20:
             return Setup(1, float(df.low.iloc[-2:].min()), {"stochastic_k": float(k.iloc[-1])})
-        if colors[-2] and not colors[-1] and prev >= 0 > last and k.iloc[-2] >= 80:
+        if prior_body > 0 > last_body and prev >= 0 > last and k.iloc[-2] >= 80:
             return Setup(-1, float(df.high.iloc[-2:].max()), {"stochastic_k": float(k.iloc[-1])})
         return None
 

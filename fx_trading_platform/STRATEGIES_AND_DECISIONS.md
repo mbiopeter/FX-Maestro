@@ -4,7 +4,7 @@ Each enabled strategy can propose a BUY or SELL from technical analysis. The bot
 
 ## Strategy catalog
 
-The first six strategies are enabled by default. Enable the other thirteen or adjust their lookback periods under **Settings → Strategies**. The opt-in strategies use closed candles and require D1, H4, H1, M30, M15, and M5 analysis and a directional higher-timeframe bias. Each also checks its supported market conditions.
+The first six strategies are enabled by default. Enable the other thirteen or adjust their lookback periods under **Settings → Strategies**. The opt-in strategies use closed candles and check their own timeframe, trend, and market condition requirements. Strategies that support range conditions can produce candidates when the higher-timeframe bias is neutral.
 
 | Strategy | Default | What it looks for |
 | --- | --- | --- |
@@ -43,7 +43,7 @@ See the [fundamental engine](fundamental_analysis/fundamental_engine.py), [curre
 
 1. **Choose a direction.** The engine groups active setups by BUY and SELL. The side with more setups wins. If counts tie, the highest strategy confidence wins, with BUY winning an exact tie. The most confident strategy on the chosen side supplies the plan inputs. Up to two other agreeing strategies add a capped scoring bonus, while each opposing setup reduces the strategy component. If no strategy finds a setup, the engine returns `WAIT`.
 2. **Check safety and build the trade plan.** The engine checks market data freshness, market hours, spread, volatility, and the stop-loss and take-profit plan. A high-impact event for a relevant currency triggers a blackout by default from 30 minutes before to 15 minutes after the scheduled release. Gold also has session, spread, and ATR spike checks. A technical countertrend setup requires countertrend trading to be enabled and a directional CHoCH or liquidity sweep.
-3. **Confirm the entry.** The shared confirmer checks M5/M1. If any strategy on the chosen side is an opt-in candle strategy, the engine also requires an M5 score of at least 2.25. Gold requires its own price-action confirmation.
+3. **Confirm the entry.** Every strategy requires a closed five-minute candle against the trade direction, immediately followed by a closed five-minute candle that moves in the trade direction and reclaims the pullback candle's open. The confirmation is usable during the next five-minute candle. The shared M5/M1 score and Gold's price-action confirmation also apply.
 4. **Score and classify.** The default threshold is 75. A technical countertrend setup or an opposing fundamental outlook raises it to 85. A safety failure yields `REJECT`. Pending confirmation or a score below the applicable threshold yields `WAIT`. A candidate that passes yields `BUY` or `SELL`.
 5. **Check order eligibility.** An approved signal can proceed to execution when the bot's state permits it. The executor still applies portfolio risk, position sizing, duplicate checks, and account-mode safeguards before sending an order to MT5.
 

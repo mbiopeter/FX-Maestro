@@ -20,7 +20,7 @@ class BreakoutRetestStrategy(BaseStrategy):
         pa = ref.price_action
 
         # Bullish breakout or retest above broken swing high
-        if ms.last_swing_high is not None and (
+        if ms.last_swing_high is not None and current_price >= ms.last_swing_high - atr * 0.2 and (
             pa.bullish_breakout
             or ms.bos_bullish
             or (0.0 <= current_price - ms.last_swing_high <= atr * 1.1 and ind.macd_hist > 0)
@@ -43,7 +43,7 @@ class BreakoutRetestStrategy(BaseStrategy):
                 evidence={"broken_resistance": level, "bos_bullish": ms.bos_bullish, "breakout_candle": pa.bullish_breakout},
             )
 
-        if ms.last_swing_low is not None and (
+        if ms.last_swing_low is not None and current_price <= ms.last_swing_low + atr * 0.2 and (
             pa.bearish_breakout
             or ms.bos_bearish
             or (0.0 <= ms.last_swing_low - current_price <= atr * 1.1 and ind.macd_hist < 0)

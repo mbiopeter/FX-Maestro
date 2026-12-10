@@ -13,14 +13,17 @@ from fx_trading_platform.application.orchestrator import TradingOrchestrator
 from fx_trading_platform.backtesting import BacktestConfig, BacktestEngine
 from fx_trading_platform.config.instruments import get_instrument_definition
 from fx_trading_platform.config.settings import AppSettings, RiskSettings, SignalSettings, TradeManagementSettings
+from fx_trading_platform.fundamental_analysis import InstrumentFundamentalContext
+from fx_trading_platform.market_data.data_service import MarketSnapshot
 from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
-from fx_trading_platform.mt5.models import SymbolSpec
+from fx_trading_platform.mt5.models import SymbolSpec, TickData
+from fx_trading_platform.signals.entry_confirmation import EntryConfirmationResult
 from fx_trading_platform.signals.signal_engine import SignalDecision, SignalEngine, UnifiedSignal
-from fx_trading_platform.signals.sl_tp_calculator import entry_reward_to_risk
+from fx_trading_platform.signals.sl_tp_calculator import SLTPPlan, entry_reward_to_risk
 from fx_trading_platform.technical_analysis.market_structure import SwingPoint
 from fx_trading_platform.strategies import LEGACY_STRATEGIES
 from fx_trading_platform.strategies.additional import ADDITIONAL_STRATEGIES
-from fx_trading_platform.technical_analysis.mtf_analyzer import MarketCondition, MTFAnalysisResult
+from fx_trading_platform.technical_analysis.mtf_analyzer import MarketCondition, MTFAnalysisResult, MultiTimeframeAnalyzer
 from fx_trading_platform.tests.mock_mt5 import MockMT5Backend
 from fx_trading_platform.trade_monitoring.management import ReversalEvidence, ReversalState, decide_management
 
@@ -83,6 +86,102 @@ def test_additional_strategy_direction_evidence_and_invalidation(strategy_class,
 def spec():
     return SymbolSpec("EURUSDm", "EURUSD", 5, 0.00001, 0.00001, 1.0, 100000,
                       0.01, 100, 0.01, 5, 12, 4)
+
+
+def test_range_strategy_reaches_entry_gate_with_neutral_higher_timeframes(spec):
+    frame = setup_bars("bbrevert")
+    h1 = MultiTimeframeAnalyzer().analyze_timeframe("H1", frame)
+    sideway_m15 = replace(h1, timeframe="M15", condition=MarketCondition.SIDEWAYS)
+    mtf = MTFAnalysisResult("EURUSD", {"H1": h1, "M15": sideway_m15}, "NEUTRAL", "NEUTRAL",
+                            "NEUTRAL", 0.25, MarketCondition.SIDEWAYS, False, {"M15": frame})
+    now = frame.timestamp.iloc[-1] + timedelta(minutes=15)
+    price = frame.close.iloc[-1]
+    snapshot = MarketSnapshot("EURUSD", spec.broker_symbol, spec,
+                              TickData(spec.broker_symbol, price, price, price, now), 0, 0, False, True, 0)
+    engine = SignalEngine(
+        SignalSettings(enabled_strategies={"bbrevert": True}),
+        sl_tp_calculator=SimpleNamespace(calculate=lambda **_: SLTPPlan(True, 98, 106, None, 2.5, 5.5, 2.2)),
+    )
+    signal = engine.evaluate(
+        get_instrument_definition("EURUSD"), snapshot, mtf,
+        InstrumentFundamentalContext("EURUSD", "NEUTRAL", 0, True, "", 1), 0, now_utc=now,
+    )
+    assert signal.direction == "BUY"
+    assert signal.agreeing_strategies == ["bbrevert"]
+    assert signal.decision == SignalDecision.WAIT
+    assert "M5 pullback" in signal.reason
+
+
+def test_range_strategies_require_a_valid_range_and_complete_session():
+    strategies = {cls.name: cls() for cls in ADDITIONAL_STRATEGIES}
+    frame = setup_bars("bbrevert")
+    frame.loc[frame.index[-1], ["high", "close"]] = [104, 103]
+    assert strategies["bbrevert"].detect(frame, None) is None
+
+    frame = setup_bars("sessionbreak")
+    frame.loc[frame.index[-1], "timestamp"] += timedelta(minutes=15)
+    assert strategies["sessionbreak"].detect(frame, None) is None
+
+
+@pytest.mark.parametrize("strategy_class", LEGACY_STRATEGIES, ids=lambda cls: cls.name)
+@pytest.mark.parametrize("side", [1, -1], ids=["buy", "sell"])
+def test_legacy_direction_and_shared_m5_entry_gate(strategy_class, side, spec):
+    buy = side == 1
+    direction = "BUY" if buy else "SELL"
+    bias = "BULLISH" if buy else "BEARISH"
+    analyzer = MultiTimeframeAnalyzer()
+    h1 = analyzer.analyze_timeframe("H1", setup_bars("nr7"))
+    zone = SimpleNamespace(bottom=99.6 if buy else 100.1, top=99.9 if buy else 100.4,
+                           strength=0.8, fresh=True, displacement_atr=2.0)
+    h1 = replace(
+        h1,
+        indicators=replace(h1.indicators, trend_direction=bias, ema_20=100, atr_14=1,
+                           adx_14=25, rsi_14=50, macd_hist=side, atr_ratio=1),
+        structure=replace(h1.structure, trend=bias, last_swing_low=99.8 if buy else 100.1,
+                          last_swing_high=99.9 if buy else 100.2, bos_bullish=buy,
+                          bos_bearish=not buy, choch_bullish=buy, choch_bearish=not buy),
+        price_action=replace(h1.price_action, bullish_rejection=buy, bearish_rejection=not buy),
+        smc=replace(h1.smc, in_bullish_fvg=buy, in_bearish_fvg=not buy),
+        supply_demand=replace(h1.supply_demand, nearest_demand=zone if buy else None,
+                              nearest_supply=None if buy else zone, in_demand_zone=buy, in_supply_zone=not buy),
+    )
+    mtf = MTFAnalysisResult("EURUSD", {"H1": h1}, bias, bias, bias, 1.0, MarketCondition(bias), False)
+    strategy = strategy_class()
+    setup = strategy.evaluate(mtf, 100)
+    assert setup.direction == direction
+    assert side * (100 - setup.invalidation_price) > 0
+    assert strategy.evaluate(replace(mtf, timeframes={}), 100).direction == "NONE"
+    if strategy.name in ("breakout_retest", "supply_demand"):
+        assert strategy.evaluate(mtf, 100 - side).direction == "NONE"
+
+    now = pd.Timestamp("2026-04-08T10:00:00Z")
+    m5 = pd.DataFrame({
+        "timestamp": [now - timedelta(minutes=10), now - timedelta(minutes=5)],
+        "open": [100, 100 - side],
+        "close": [100 - side, 100 + side],
+    })
+    engine = SignalEngine(
+        SignalSettings(min_signal_score=0), strategies=[strategy],
+        entry_confirmer=SimpleNamespace(confirm=lambda *_: EntryConfirmationResult(True, 1, "MARKET", 100, True)),
+        sl_tp_calculator=SimpleNamespace(calculate=lambda **_: SLTPPlan(True, 100 - side, 100 + 2 * side, None, 1, 2, 2)),
+    )
+    snapshot = MarketSnapshot("EURUSD", spec.broker_symbol, spec,
+                              TickData(spec.broker_symbol, 100, 100, 100, now), 0, 0, False, True, 0)
+    fund = InstrumentFundamentalContext("EURUSD", bias, 0.5, True, "", 1)
+
+    def evaluate(frame, at=now):
+        return engine.evaluate(get_instrument_definition("EURUSD"), snapshot,
+                               replace(mtf, closed_candles={"M5": frame}), fund, 0, now_utc=at)
+
+    signal = evaluate(m5)
+    assert signal.decision == SignalDecision(direction)
+    assert signal.evidence["m5_pullback_confirmation_bar"] == m5.timestamp.iloc[-1].isoformat()
+    assert evaluate(m5, now - timedelta(seconds=1)).decision == SignalDecision.WAIT
+    assert evaluate(m5, now + timedelta(minutes=5)).decision == SignalDecision.WAIT
+    assert evaluate(m5.iloc[:0]).decision == SignalDecision.WAIT
+    assert evaluate(m5.assign(timestamp=m5.timestamp - pd.to_timedelta([5, 0], unit="min"))).decision == SignalDecision.WAIT
+    assert evaluate(m5.assign(close=[100 + side, 100 + 2 * side])).decision == SignalDecision.WAIT
+    assert evaluate(m5.assign(close=[100 - side, 100 - 0.5 * side])).decision == SignalDecision.WAIT
 
 
 def test_default_preservation_empty_selection_and_persisted_configuration(tmp_path):

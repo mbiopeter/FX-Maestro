@@ -17,25 +17,28 @@ class SMCStrategy(BaseStrategy):
         atr = max(ref.indicators.atr_14, 1e-9)
         smc = ref.smc
         liq = ref.liquidity
+        sweep = liq.recent_sweep
+        bull_sweep = sweep is not None and sweep.direction == "BULLISH_SWEEP"
+        bear_sweep = sweep is not None and sweep.direction == "BEARISH_SWEEP"
         ms = ref.structure
 
         bull_triggers = sum([
             smc.in_bullish_fvg,
             smc.in_bullish_ob,
             smc.price_zone == "DISCOUNT",
-            liq.recent_sweep is not None and liq.recent_sweep.direction == "BULLISH_SWEEP",
+            bull_sweep,
             ms.bos_bullish or ms.choch_bullish,
         ])
         bear_triggers = sum([
             smc.in_bearish_fvg,
             smc.in_bearish_ob,
             smc.price_zone == "PREMIUM",
-            liq.recent_sweep is not None and liq.recent_sweep.direction == "BEARISH_SWEEP",
+            bear_sweep,
             ms.bos_bearish or ms.choch_bearish,
         ])
 
         if bull_triggers >= 2 and bull_triggers > bear_triggers:
-            ob_low = smc.bullish_obs[-1].bottom if smc.bullish_obs else (liq.recent_sweep.extreme_price if liq.recent_sweep else current_price - atr)
+            ob_low = smc.bullish_obs[-1].bottom if smc.bullish_obs else (sweep.extreme_price if bull_sweep else current_price - atr)
             sl = min(ob_low - atr * 0.3, current_price - atr * 1.0)
             risk = max(current_price - sl, atr * 0.8)
             tp1 = liq.nearest_bsl_target if (liq.nearest_bsl_target and liq.nearest_bsl_target - current_price >= risk * 2.0) else current_price + risk * 2.3
@@ -61,7 +64,7 @@ class SMCStrategy(BaseStrategy):
             )
 
         if bear_triggers >= 2 and bear_triggers > bull_triggers:
-            ob_high = smc.bearish_obs[-1].top if smc.bearish_obs else (liq.recent_sweep.extreme_price if liq.recent_sweep else current_price + atr)
+            ob_high = smc.bearish_obs[-1].top if smc.bearish_obs else (sweep.extreme_price if bear_sweep else current_price + atr)
             sl = max(ob_high + atr * 0.3, current_price + atr * 1.0)
             risk = max(sl - current_price, atr * 0.8)
             tp1 = liq.nearest_ssl_target if (liq.nearest_ssl_target and current_price - liq.nearest_ssl_target >= risk * 2.0) else current_price - risk * 2.3

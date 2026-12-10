@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -42,7 +43,7 @@ def _build_bullish_mtf(symbol: str, start_price: float, drift: float, vol: float
     return data, last_bars
 
 
-def test_all_six_strategies_and_signal_engine(tmp_path: Path):
+def test_all_nineteen_strategies_and_signal_engine(tmp_path: Path):
     backend = MockMT5Backend()
     client = MT5Client(AppSettings(base_dir=tmp_path).mt5, backend=backend)
     client.connect()
@@ -54,7 +55,7 @@ def test_all_six_strategies_and_signal_engine(tmp_path: Path):
     data_by_tf, _ = _build_bullish_mtf("XAUUSDm", start_price=2610.0, drift=0.35, vol=1.2)
     mtf = MultiTimeframeAnalyzer().analyze_all("XAUUSD", data_by_tf)
 
-    # All 6 strategies adhere to standardized contract
+    # All registered strategies adhere to the standardized contract.
     for cls in ALL_STRATEGIES:
         res = cls().evaluate(mtf, 2650.0)
         assert res.strategy_name == cls.name
@@ -62,6 +63,10 @@ def test_all_six_strategies_and_signal_engine(tmp_path: Path):
 
     snap = md.get_live_snapshot(mapped["XAUUSD"], now_utc=backend._now)
     assert snap is not None
+    # Match the quote to the synthetic history so the setup has not already failed.
+    close = mtf.timeframes["H1"].indicators.close
+    half_spread = (snap.tick.ask - snap.tick.bid) / 2
+    snap = replace(snap, tick=replace(snap.tick, bid=close - half_spread, ask=close + half_spread, last=close))
     gold_report = GoldAnalysisEngine().analyze(
         mtf,
         spread_dollars=snap.spread_pips_or_points,

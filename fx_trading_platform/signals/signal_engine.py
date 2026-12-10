@@ -14,7 +14,7 @@ from fx_trading_platform.financial_engineering.setup_thesis import entry_thesis
 from fx_trading_platform.fundamental_analysis.fundamental_engine import InstrumentFundamentalContext
 from fx_trading_platform.gold_analysis.gold_engine import GoldIntelligenceReport
 from fx_trading_platform.market_data.data_service import MarketSnapshot
-from fx_trading_platform.signals.entry_confirmation import EntryConfirmationResult, EntryConfirmer
+from fx_trading_platform.signals.entry_confirmation import EntryConfirmationResult, EntryConfirmer, confirmed_m5_pullback
 from fx_trading_platform.signals.sl_tp_calculator import SLTPCalculator, SLTPPlan
 from fx_trading_platform.strategies import BaseStrategy, StrategyResult, enabled_strategies
 from fx_trading_platform.strategies.additional import CandleStrategy
@@ -88,7 +88,8 @@ class SignalEngine:
         mode: TradingMode = TradingMode.DEMO,
         now_utc: datetime | None = None,
     ) -> UnifiedSignal:
-        now_iso = (now_utc or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        now = now_utc or datetime.now(timezone.utc)
+        now_iso = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         sig_id = f"sig-{defn.canonical}-{uuid.uuid4().hex[:10]}"
         w = self.settings.weights
 
@@ -96,16 +97,14 @@ class SignalEngine:
         active_results: list[StrategyResult] = []
         active_engines = self.strategies
         new_engine_names = {strat.name for strat in active_engines if isinstance(strat, CandleStrategy)}
-        required_context = {"D1", "H4", "H1", "M30", "M15", "M5"}
         for strat in active_engines:
-            if strat.name in new_engine_names and (
-                not required_context <= mtf.timeframes.keys()
-                or mtf.htf_bias == "NEUTRAL"
-            ):
-                continue
             res = strat.evaluate(mtf, snapshot.tick.mid)
-            if res.direction in ("BUY", "SELL"):
-                active_results.append(res)
+            if res.direction not in ("BUY", "SELL"):
+                continue
+            side = 1 if res.direction == "BUY" else -1
+            if res.invalidation_price is not None and side * (snapshot.tick.mid - res.invalidation_price) <= 0:
+                continue
+            active_results.append(res)
 
         if not active_results:
             return UnifiedSignal(
@@ -163,10 +162,8 @@ class SignalEngine:
 
         # Entry confirmation on M5/M1
         entry_conf: EntryConfirmationResult = self.entry_confirmer.confirm(direction, defn, mtf, snapshot)
-        if any(result.strategy_name in new_engine_names for result in chosen_group):
-            m5_score, _ = EntryConfirmer._score_ltf(direction, mtf.timeframes["M5"])
-        else:
-            m5_score = None
+        pullback_bar = confirmed_m5_pullback(mtf, direction, now)
+        candle_setup_agrees = any(result.strategy_name in new_engine_names for result in chosen_group)
         if not entry_conf.spread_ok:
             safety_failures.append("; ".join(entry_conf.reasons))
 
@@ -189,7 +186,7 @@ class SignalEngine:
         is_countertrend = (
             (direction == "BUY" and mtf.htf_bias == "BEARISH")
             or (direction == "SELL" and mtf.htf_bias == "BULLISH")
-            or (m5_score is not None and mtf.primary_bias == (
+            or (candle_setup_agrees and mtf.primary_bias == (
                 "BEARISH" if direction == "BUY" else "BULLISH"
             ))
         )
@@ -293,9 +290,9 @@ class SignalEngine:
         if safety_failures:
             decision = SignalDecision.REJECT
             reason = "REJECTED: " + "; ".join(safety_failures)
-        elif m5_score is not None and m5_score < 2.25:
+        elif pullback_bar is None:
             decision = SignalDecision.WAIT
-            reason = "WAIT: Mandatory M5 confirmation pending."
+            reason = "WAIT: Closed M5 pullback and reclaim pending."
         elif not entry_conf.confirmed:
             decision = SignalDecision.WAIT
             reason = "WAIT: " + "; ".join(entry_conf.reasons)
@@ -327,6 +324,7 @@ class SignalEngine:
             "fundamental_conflict": fund_conflicts,
             "currency_strength_diff": currency_strength_diff,
             "entry_reasons": entry_conf.reasons,
+            "m5_pullback_confirmation_bar": pullback_bar,
             "gold_report": gold_report.__dict__ if gold_report else None,
             "score_breakdown": breakdown,
             "safety_failures": safety_failures,

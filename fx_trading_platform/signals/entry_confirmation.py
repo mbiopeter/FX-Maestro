@@ -3,10 +3,38 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
+
+import pandas as pd
 
 from fx_trading_platform.config.instruments import InstrumentDefinition
 from fx_trading_platform.market_data.data_service import MarketSnapshot
 from fx_trading_platform.technical_analysis.mtf_analyzer import MTFAnalysisResult, TimeframeAnalysis
+
+
+def confirmed_m5_pullback(
+    mtf: MTFAnalysisResult, direction: str, now_utc: datetime,
+) -> str | None:
+    """Return the confirmation bar's open time for a fresh M5 pullback and reclaim."""
+    candles = mtf.closed_candles.get("M5")
+    if candles is None or len(candles) < 2:
+        return None
+
+    interval = pd.Timedelta(minutes=5)
+    pullback, reclaim = candles.iloc[-2], candles.iloc[-1]
+    pullback_at, reclaim_at = pd.to_datetime([pullback.timestamp, reclaim.timestamp], utc=True)
+    now = pd.to_datetime(now_utc, utc=True)
+    if reclaim_at - pullback_at != interval or not reclaim_at + interval <= now < reclaim_at + 2 * interval:
+        return None
+
+    side = 1 if direction == "BUY" else -1
+    if (
+        side * (pullback.close - pullback.open) < 0
+        and side * (reclaim.close - reclaim.open) > 0
+        and side * (reclaim.close - pullback.open) >= 0
+    ):
+        return reclaim_at.isoformat()
+    return None
 
 
 @dataclass(frozen=True)
@@ -64,7 +92,7 @@ class EntryConfirmer:
             points += tf_score * weight
             reasons.extend(tf_reasons)
 
-        # Normalize against weighted maximum (2.8 when both M5 and M1 present, or single weight)
+        # Normalize against the available timeframes' weighted maximum.
         denom = (1.0 if m5 is not None else 0.0) * max_points + (0.8 if m1 is not None else 0.0) * max_points
         ratio = min(1.0, points / denom) if denom > 0 else 0.0
         confirmed = ratio >= 0.45 and spread_ok

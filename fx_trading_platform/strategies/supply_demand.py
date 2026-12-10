@@ -17,8 +17,8 @@ class SupplyDemandStrategy(BaseStrategy):
         atr = max(ref.indicators.atr_14, 1e-9)
         sd = ref.supply_demand
 
-        if sd.nearest_demand and (sd.in_demand_zone or abs(current_price - sd.nearest_demand.top) <= atr * 0.6):
-            z = sd.nearest_demand
+        z = sd.nearest_demand
+        if z and z.bottom < current_price <= z.top + atr * 0.6:
             sl = z.bottom - atr * 0.5
             risk = max(current_price - sl, atr * 0.8)
             conf = 0.58 + z.strength * 0.25 + (0.10 if mtf.htf_bias == "BULLISH" else 0.0)
@@ -36,8 +36,8 @@ class SupplyDemandStrategy(BaseStrategy):
                 evidence={"demand_zone": [z.bottom, z.top], "fresh": z.fresh, "displacement_atr": z.displacement_atr},
             )
 
-        if sd.nearest_supply and (sd.in_supply_zone or abs(sd.nearest_supply.bottom - current_price) <= atr * 0.6):
-            z = sd.nearest_supply
+        z = sd.nearest_supply
+        if z and z.bottom - atr * 0.6 <= current_price < z.top:
             sl = z.top + atr * 0.5
             risk = max(sl - current_price, atr * 0.8)
             conf = 0.58 + z.strength * 0.25 + (0.10 if mtf.htf_bias == "BEARISH" else 0.0)
