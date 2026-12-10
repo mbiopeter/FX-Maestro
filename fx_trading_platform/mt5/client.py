@@ -396,16 +396,25 @@ class MT5Client:
         return result
 
     def get_history_deals(
-        self, date_from: datetime, date_to: datetime, position_id: int | None = None
+        self, date_from: datetime | None = None, date_to: datetime | None = None,
+        position_id: int | None = None,
     ) -> list[DealInfoData]:
-        kwargs: dict[str, Any] = {}
         if position_id is not None:
-            kwargs["position"] = position_id
-        raw = self._backend.history_deals_get(date_from, date_to, **kwargs)
+            raw = self._backend.history_deals_get(position=position_id)
+        else:
+            if date_from is None or date_to is None:
+                raise ValueError("A history date range or position ID is required")
+            raw = self._backend.history_deals_get(date_from, date_to)
         if not raw:
             return []
         deals: list[DealInfoData] = []
         for d in raw:
+            deal_time = datetime.fromtimestamp(int(d.time), tz=timezone.utc)
+            if position_id is not None and (
+                (date_from is not None and deal_time < date_from)
+                or (date_to is not None and deal_time > date_to)
+            ):
+                continue
             deals.append(
                 DealInfoData(
                     ticket=int(d.ticket),
@@ -420,7 +429,7 @@ class MT5Client:
                     commission=float(getattr(d, "commission", 0.0)),
                     swap=float(getattr(d, "swap", 0.0)),
                     magic=int(getattr(d, "magic", 0)),
-                    time=datetime.fromtimestamp(int(d.time), tz=timezone.utc),
+                    time=deal_time,
                     comment=str(getattr(d, "comment", "")),
                 )
             )

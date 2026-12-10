@@ -300,10 +300,13 @@ class MockMT5Backend:
     def orders_get(self, **kwargs: Any) -> tuple[Any, ...]:
         return tuple(self._orders)
 
-    def history_deals_get(self, date_from: datetime, date_to: datetime, **kwargs: Any) -> tuple[Any, ...]:
-        pos_id = kwargs.get("position")
-        if pos_id is not None:
-            return tuple(d for d in self._deals if d.position_id == pos_id)
+    def history_deals_get(
+        self, date_from: datetime | None = None, date_to: datetime | None = None, *, position: int | None = None,
+    ) -> tuple[Any, ...]:
+        if position is not None:
+            assert date_from is None and date_to is None
+            return tuple(d for d in self._deals if d.position_id == position)
+        assert date_from is not None and date_to is not None
         return tuple(self._deals)
 
     def order_check(self, request: dict[str, Any]) -> Any:
@@ -365,7 +368,7 @@ class MockMT5Backend:
                             commission=-round(vol * 3.5, 2),
                             swap=0.0,
                             magic=p.magic,
-                            time=int(self._now.timestamp()) + 600,
+                            time=int(tick.time),
                             comment=request.get("comment", "Closed"),
                         )
                     )

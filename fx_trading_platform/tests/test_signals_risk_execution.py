@@ -251,12 +251,14 @@ def test_live_account_safety_block_and_demo_execution_lifecycle(tmp_path: Path):
     assert rec1.open_bot_positions == 1
     assert any(p.ticket == 777 for p in demo_backend.positions_get())
 
-    # Simulate broker TP closure -> monitor detects closure and calculates R-multiple
-    demo_backend.simulate_position_close(out1.ticket, close_price=1.08906, reason="TP")
-    rec2 = monitor.reconcile(now_utc=demo_backend._now)
+    # The broker hits the stop while the bot is offline. A fresh monitor reconciles it on startup.
+    demo_backend.simulate_position_close(out1.ticket, close_price=1.08306, reason="SL")
+    restarted = PositionMonitor(demo_client, mapper_demo, repo, settings_demo.risk, settings_demo.mt5.magic_number, mode="DEMO")
+    rec2 = restarted.reconcile(now_utc=demo_backend._now, manage=False)
     assert rec2.closed_detected == 1
     assert len(repo.get_open_trades(mode="DEMO")) == 0
     closed = repo.get_trades(mode="DEMO")[0]
     assert closed["status"] == "CLOSED"
-    assert closed["profit"] > 0
-    assert closed["r_multiple"] is not None
+    assert closed["profit"] == demo_backend._deals[-1].profit < 0
+    assert closed["r_multiple"] < 0
+    assert closed["close_reason"] == "SL"

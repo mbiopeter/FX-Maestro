@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import asdict, dataclass, replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Callable
 
 import pandas as pd
@@ -132,7 +132,7 @@ class PositionMonitor:
                 partial_done += int(did_ptp)
             else:
                 # Position no longer open on MT5 -> inspect history deals to compute realized P/L
-                closed_count += int(self._finalize_closed_trade(trade, ref_now))
+                closed_count += int(self._finalize_closed_trade(trade))
 
         # Also ensure any bot-magic MT5 positions opened before DB sync get tracked
         db_tickets = {int(t["ticket"]) for t in db_open if t.get("ticket")}
@@ -259,16 +259,17 @@ class PositionMonitor:
             "account_binding": [account.login, account.server] if account else None,
         }, as_of.isoformat())
 
-    def _finalize_closed_trade(self, trade: dict, ref_now: datetime) -> bool:
+    def _finalize_closed_trade(self, trade: dict) -> bool:
         ticket = int(trade["ticket"])
-        opened_at = datetime.fromisoformat(trade["opened_at"])
-        history = self._mt5.get_history_deals(opened_at - timedelta(days=1), ref_now + timedelta(days=1), position_id=ticket)
-        deals = [
-            d for d in history
+        history = self._mt5.get_history_deals(position_id=ticket)
+        deals = {
+            d.ticket: d for d in history
             if d.position_id == ticket and d.symbol == trade["broker_symbol"] and d.type in (0, 1)
-        ]
+        }.values()
         out_deals = [d for d in deals if d.entry in (1, 2, 3)]  # OUT / INOUT / OUT_BY
-        if not out_deals:
+        # The live position can disappear before MT5 publishes its final deal.
+        remaining_volume = sum(d.volume if d.type == 0 else -d.volume for d in deals)
+        if not out_deals or not any(d.entry == 0 for d in deals) or abs(remaining_volume) > 1e-8:
             return False
         closing_deal = max(out_deals, key=lambda d: (d.time, d.ticket))
         total_profit = sum(d.profit for d in deals)

@@ -145,8 +145,14 @@ def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path, monkeyp
 
     # Verify Restart & Recovery: new Orchestrator instance against same SQLite & broker state
     ticket = int(gold_trade["ticket"])
+    entry_commission = sum(d.commission for d in backend._deals if d.position_id == ticket and d.entry == 0)
     backend.simulate_position_close(ticket, close_price=float(gold_trade["tp_price"]), reason="TP")
     closing_deal = backend._deals.pop()
+    partial = SimpleNamespace(**{**vars(closing_deal), "ticket": closing_deal.ticket - 1,
+                                "volume": closing_deal.volume / 2, "profit": 5.0,
+                                "commission": -0.5, "swap": -0.25})
+    closing_deal.volume -= partial.volume
+    backend._deals.append(partial)
     backend._deals.append(SimpleNamespace(**{**vars(closing_deal), "type": 2, "profit": 25_000.0}))
     orch_restarted = TradingOrchestrator(
         settings=settings,
@@ -164,7 +170,9 @@ def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path, monkeyp
 
     closed_trades = orch_restarted.repository.get_trades(mode="DEMO")
     assert closed_trades[0]["status"] == "CLOSED"
-    assert closed_trades[0]["profit"] == closing_deal.profit
+    assert closed_trades[0]["profit"] == round(closing_deal.profit + partial.profit, 2)
+    assert closed_trades[0]["commission"] == round(entry_commission + closing_deal.commission + partial.commission, 2)
+    assert closed_trades[0]["swap"] == partial.swap
     reviews = orch_restarted.repository.get_trade_reviews("DEMO")
     assert len(reviews) == 1
     assert reviews[0]["trade_id"] == gold_trade["trade_id"]
