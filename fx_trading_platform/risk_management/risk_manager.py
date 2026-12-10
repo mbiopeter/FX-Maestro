@@ -62,7 +62,8 @@ class PortfolioRiskManager:
                                             or proposed_target == current_target):
             return "Invalid or unchanged target"
         if (proposed_target is not None and current_target and side * (proposed_target - current_target) > 0
-                and (entry_price is None or side * (current_stop - entry_price) < -1e-10)):
+                and (entry_price is None or side * ((proposed_stop if proposed_stop is not None else current_stop)
+                                                   - entry_price) < -1e-10)):
             return "Target extension requires a stop at entry or better"
         stop = proposed_stop if proposed_stop is not None else current_stop
         target = proposed_target if proposed_target is not None else current_target

@@ -593,15 +593,20 @@ class TradingRepository:
     def get_position_intelligence(self, trade_id: str) -> dict | None:
         with self.connection() as conn:
             row = conn.execute("SELECT * FROM position_intelligence WHERE trade_id = ?", (trade_id,)).fetchone()
-            adjustments = conn.execute(
-                """SELECT count(*) FROM position_management_intents
-                   WHERE trade_id=? AND action='ADJUST_TARGET' AND status='CONFIRMED'""", (trade_id,),
-            ).fetchone()[0]
+            adjustments, extensions, advancements, extension_bar = conn.execute(
+                """SELECT count(CASE WHEN action='ADJUST_TARGET' THEN 1 END),
+                          count(CASE WHEN action='EXPAND_TARGET' THEN 1 END),
+                          count(CASE WHEN abs(json_extract(broker_json, '$.verified_sl') -
+                                              json_extract(request_json, '$.sl_before')) > 1e-9 THEN 1 END),
+                          max(CASE WHEN action='EXPAND_TARGET' THEN json_extract(request_json, '$.bar') END)
+                   FROM position_management_intents WHERE trade_id=? AND status='CONFIRMED'""", (trade_id,),
+            ).fetchone()
         if row is None:
             return None
         return {"entry": json.loads(row["entry_json"]), "state": json.loads(row["state_json"]),
                 "assessment": json.loads(row["assessment_json"]), "observed_at": row["observed_at"],
-                "target_adjustments": adjustments}
+                "target_adjustments": adjustments, "target_extensions": extensions,
+                "stop_advancements": advancements, "last_extension_bar": extension_bar or ""}
 
     def save_position_assessment(self, trade_id: str, observed_at: str, state: dict, assessment: dict) -> None:
         document = _to_json(assessment)

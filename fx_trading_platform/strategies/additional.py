@@ -9,6 +9,7 @@ from typing import ClassVar
 import pandas as pd
 
 from fx_trading_platform.strategies.base import BaseStrategy, StrategyResult
+from fx_trading_platform.technical_analysis.indicators import heikin_ashi
 from fx_trading_platform.technical_analysis.mtf_analyzer import MarketCondition, MTFAnalysisResult
 
 TREND = ("BULLISH", "BEARISH", "STRONGLY_BULLISH", "STRONGLY_BEARISH")
@@ -276,12 +277,8 @@ class HAStochastic(CandleStrategy):
     description = "Heikin-Ashi color reversal with a stochastic crossover out of an extreme."
 
     def detect(self, df, mtf):
-        ha_close = (df.open + df.high + df.low + df.close) / 4
-        ha_open = float((df.open.iloc[0] + df.close.iloc[0]) / 2)
-        colors = []
-        for close in ha_close:
-            colors.append(close > ha_open)
-            ha_open = (ha_open + close) / 2
+        candles = heikin_ashi(df).iloc[-2:]
+        colors = (candles.close > candles.open).tolist()
         low, high = df.low.rolling(self.period).min(), df.high.rolling(self.period).max()
         k = 100 * (df.close - low) / (high - low)
         d = k.rolling(3).mean()

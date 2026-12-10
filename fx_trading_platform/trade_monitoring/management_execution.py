@@ -13,7 +13,7 @@ from fx_trading_platform.mt5.models import PositionInfoData
 from fx_trading_platform.risk_management.risk_manager import PortfolioRiskManager
 from fx_trading_platform.trade_monitoring.management import ManagementDecision
 
-MODIFICATIONS = frozenset({"BREAKEVEN", "TRAIL_STOP", "ADJUST_TARGET"})
+MODIFICATIONS = frozenset({"BREAKEVEN", "TRAIL_STOP", "ADJUST_TARGET", "EXPAND_TARGET"})
 FINAL_REJECTIONS = frozenset({10006, 10007, 10013, 10014, 10015, 10016, 10017, 10018, 10019, 10021,
                              10022, 10027, 10029, 10030, 10035, 10036, 10038})
 
@@ -111,6 +111,8 @@ class ManagementExecutor:
                 or not current_account.trade_allowed or (current_account.is_real and not self.permit_live())
                 or not self.can_manage()):
             return self._reject(trade, pending, {"retcode": -1, "comment": "Position or emergency state changed"}, now)
+        if not (_equal(actual.sl, position.sl) and _equal(actual.tp, position.tp) and _equal(actual.volume, position.volume)):
+            return self._reject(trade, pending, {"retcode": -1, "comment": "Broker protection or volume changed before send"}, now)
         if fresh is None or fresh.is_stale or not fresh.market_open or fresh.broker_symbol != position.symbol:
             return self._reject(trade, pending, {"retcode": -1, "comment": "Executable quote is unavailable"}, now)
         fresh_quote = fresh.tick.bid if buy else fresh.tick.ask

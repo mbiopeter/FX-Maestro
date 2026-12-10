@@ -122,6 +122,18 @@ class TradeManagementSettings(BaseModel):
     max_target_rr: float = Field(default=3.0, ge=1.0, le=10.0)
     adaptive_management_enabled: bool = False
     setup_thesis_shadow_enabled: bool = True
+    dynamic_management_enabled: bool = False
+    dynamic_tp_enabled: bool = True
+    progressive_stop_enabled: bool = True
+    early_profit_exit_enabled: bool = True
+    early_loss_exit_enabled: bool = True
+    require_heikin_ashi: bool = True
+    require_momentum: bool = True
+    expansion_max_r: float = Field(default=0.0, ge=0)
+    expansion_approach_r: float = Field(default=.35, gt=0, le=2)
+    expansion_step_r: float = Field(default=.25, gt=0, le=5)
+    stop_improvement_r: float = Field(default=.25, gt=0, le=2)
+    structure_buffer_atr: float = Field(default=.5, gt=0, le=3)
 
     @model_validator(mode="after")
     def validate_target_range(self) -> TradeManagementSettings:

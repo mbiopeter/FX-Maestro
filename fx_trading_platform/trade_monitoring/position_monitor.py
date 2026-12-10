@@ -201,8 +201,11 @@ class PositionMonitor:
                 return False, False
         state = IntelligenceState(**stored["state"])
         state.target_adjustments = stored["target_adjustments"]
+        state.target_extensions = stored["target_extensions"]
+        state.stop_advancements = stored["stop_advancements"]
+        state.last_extension_bar = stored["last_extension_bar"]
         key, evidence, contiguous = "", None, True
-        current = None
+        current = previous = None
         bars = context.mtf.closed_candles.get("M5") if context.mtf else None
         if bars is None:
             bars = self._market_data.sync_ohlcv(mapped, "M5", bars=180, closed_only=True, now_utc=now)
@@ -231,6 +234,7 @@ class PositionMonitor:
             spread_ok=0 < snap.spread_pips_or_points <= mapped.definition.max_spread_pips_or_points,
             bar=current if isinstance(current, TimeframeAnalysis) else None, bar_key=key, evidence=evidence,
             contiguous=contiguous, emergency=not self._can_manage(), shadow=self.mode == "DEMO",
+            previous_bar=previous if isinstance(previous, TimeframeAnalysis) else None,
         )
         document = {**asdict(report), "market": describe_market(context), "quote": quote,
                     "stop": pos.sl, "target": pos.tp, "volume": pos.volume}

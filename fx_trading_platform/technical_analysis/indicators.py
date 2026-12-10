@@ -8,6 +8,19 @@ import numpy as np
 import pandas as pd
 
 
+def heikin_ashi(df: pd.DataFrame) -> pd.DataFrame:
+    close = (df.open + df.high + df.low + df.close) / 4
+    current_open = float((df.open.iloc[0] + df.close.iloc[0]) / 2)
+    opens = []
+    for price in close:
+        opens.append(current_open)
+        current_open = (current_open + price) / 2
+    candles = pd.DataFrame({"open": opens, "close": close}, index=df.index)
+    candles["high"] = pd.concat([df.high, candles.open, close], axis=1).max(axis=1)
+    candles["low"] = pd.concat([df.low, candles.open, close], axis=1).min(axis=1)
+    return candles[["open", "high", "low", "close"]]
+
+
 @dataclass(frozen=True)
 class IndicatorSnapshot:
     close: float

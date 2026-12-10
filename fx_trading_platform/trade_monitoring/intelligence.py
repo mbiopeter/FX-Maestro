@@ -2,7 +2,7 @@
 
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
-from math import ceil, floor
+from math import ceil, floor, isfinite
 
 from fx_trading_platform.config.settings import RiskSettings, TradeManagementSettings
 from fx_trading_platform.financial_engineering.setup_thesis import SetupConfirmation
@@ -26,6 +26,14 @@ class IntelligenceState(ReversalState):
     target_adjustments: int = 0
     policy_key: str = ""
     setup_confirmation: dict = field(default_factory=dict)
+    dynamic_setup_confirmation: dict = field(default_factory=dict)
+    confirmed_opposition_bars: int = 0
+    continuation_bars: int = 0
+    highest_r: float = 0.0
+    lowest_r: float = 0.0
+    target_extensions: int = 0
+    stop_advancements: int = 0
+    last_extension_bar: str = ""
 
 
 @dataclass(frozen=True)
@@ -136,6 +144,7 @@ class TradeManagementIntelligenceEngine:
         position: ManagedTrade, context: PositionContext, spec: SymbolSpec, now: datetime,
         *, spread_ok: bool, bar: TimeframeAnalysis | None = None, bar_key: str = "",
         evidence: ReversalEvidence | None = None, contiguous: bool = True, emergency: bool = False,
+        previous_bar: TimeframeAnalysis | None = None,
     ) -> IntelligenceDecision:
         evidence = evidence or ReversalEvidence()
         side = 1 if position.direction == "BUY" else -1
@@ -146,11 +155,16 @@ class TradeManagementIntelligenceEngine:
             reason = "Emergency control owns the position" if emergency else "Original or current protective stop unavailable"
             return IntelligenceDecision(None, replace(hold, reason=reason), bar_key, False, {})
 
+        state.highest_r = max(state.highest_r, current_r)
+        state.lowest_r = min(state.lowest_r, current_r)
+        dynamic = settings.adaptive_management_enabled and settings.dynamic_management_enabled
+
         policy = settings.model_dump_json(exclude={"setup_thesis_shadow_enabled"})
         policy_key = f"{policy}|{risk.breakeven_trigger_r:g}"
         if state.policy_key and state.policy_key != policy_key:
             state.last_bar, state.activated, state.consecutive, state.previous_evidence = "", False, 0, {}
             state.adverse_bars = state.breach_bars = state.supportive_bars = 0
+            state.confirmed_opposition_bars = state.continuation_bars = 0
         state.policy_key = policy_key
         if not bar_key:
             state.consecutive = 0
@@ -172,6 +186,11 @@ class TradeManagementIntelligenceEngine:
             opposing.setdefault("adverse_fundamental_context", 10)
         if context.approved_direction == ("SELL" if bullish else "BUY"):
             opposing.setdefault("opposing_approved_signal", 15)
+        directional = {}
+        continuation = {}
+        meaningful = False
+        if dynamic and bar and bar_key:
+            directional, continuation, meaningful = _directional_evidence(settings, bar, previous_bar, side, opposing)
         technical = any(k in opposing for k in (
             "opposing_bos_or_choch", "opposing_displacement", "opposing_liquidity_sweep",
             "opposing_price_action", "opposing_h1_change_of_character",
@@ -192,6 +211,14 @@ class TradeManagementIntelligenceEngine:
 
         new_bar = bool(bar and bar_key and bar_key != state.thesis_bar)
         breached = bar is not None and side * (bar.indicators.close - level) <= 0
+        setup_invalidated = False
+        setup = position.setup_thesis
+        if dynamic and settings.early_loss_exit_enabled and setup and side * (position.entry - setup["level"]) > 0:
+            frame = bar if setup["timeframe"] == "M5" else (mtf.timeframes.get(setup["timeframe"]) if mtf else None)
+            confirmation = SetupConfirmation(**state.dynamic_setup_confirmation)
+            if frame is not None and confirmation.observe(setup, frame, position.opened_at, now, side):
+                state.dynamic_setup_confirmation = asdict(confirmation)
+            setup_invalidated = confirmation.invalidated
         if new_bar:
             consecutive = not state.thesis_bar or (
                 datetime.fromisoformat(bar_key) - datetime.fromisoformat(state.thesis_bar) == timedelta(minutes=5)
@@ -200,15 +227,21 @@ class TradeManagementIntelligenceEngine:
             state.breach_bars = (state.breach_bars if consecutive else 0) + 1 if breached else 0
             state.adverse_bars = (state.adverse_bars if consecutive else 0) + 1 if adverse else 0
             state.supportive_bars = (state.supportive_bars if consecutive else 0) + 1 if strengthening else 0
+            strong_opposition = adverse and meaningful and spread_ok
+            state.confirmed_opposition_bars = (state.confirmed_opposition_bars if consecutive else 0) + 1 if strong_opposition else 0
+            state.continuation_bars = (state.continuation_bars if consecutive else 0) + 1 if continuation and not technical else 0
             closed_r = side * (bar.indicators.close - position.entry) / distance
             if closed_r >= state.best_closed_r + .25:
                 state.best_closed_r, state.progress_at = closed_r, bar_key
         progress = datetime.fromisoformat(state.progress_at) if state.progress_at else position.opened_at
         stagnating = bool(new_bar and now - progress >= timedelta(minutes=60) and current_r < state.best_closed_r + .25)
-        invalidated = state.health == ThesisState.INVALIDATED or state.breach_bars >= settings.confirmation_bars
+        invalidated = state.health == ThesisState.INVALIDATED or state.breach_bars >= settings.confirmation_bars or setup_invalidated
         if invalidated:
-            thesis = ThesisAssessment(ThesisState.INVALIDATED, level,
-                                      (f"Original level {level:g} breached on confirmed M5 closes",), 100)
+            boundary = setup["level"] if setup_invalidated else level
+            explanation = f"Entry setup invalidated on closed {setup['timeframe']} candles" if setup_invalidated else (
+                f"Original level {level:g} breached on confirmed M5 closes"
+            )
+            thesis = ThesisAssessment(ThesisState.INVALIDATED, boundary, (explanation,), 100)
         elif technical or sum(opposing.values()) >= 30 or breached:
             thesis = ThesisAssessment(ThesisState.DETERIORATING, level,
                                       (*opposing, *(("Closed M5 tested the original thesis boundary",) if breached else ())),
@@ -232,24 +265,42 @@ class TradeManagementIntelligenceEngine:
         )
         action, references = self._choose(
             settings, risk, state, position, context, spec, side, distance, thesis, legacy,
-            opposing, bar, new_bar, spread_ok, stagnating,
+            opposing, bar, bar_key, new_bar, spread_ok, stagnating, dynamic, continuation,
         )
+        if dynamic:
+            confirmations = state.confirmed_opposition_bars if bar_key else 0
+            reversal = ("Confirmed reversal" if confirmations >= settings.confirmation_bars else
+                        "Developing reversal" if confirmations or technical else
+                        "Momentum exhaustion" if directional.get("momentum") in {"Weakening", "Diverging"}
+                        else "No confirmed opposition")
+            references.update(directional, reversal_assessment=reversal, reversal_confidence=min(100, sum(opposing.values())),
+                              reversal_evidence=opposing, reversal_bars=confirmations,
+                              highest_r=state.highest_r, lowest_r=state.lowest_r,
+                              protected_r=side * (position.current_sl - position.entry) / distance)
         return IntelligenceDecision(thesis, action, bar_key, stagnating, references)
 
     @staticmethod
     def _choose(settings, risk, state, position, context, spec, side, distance, thesis, legacy,
-                opposing, bar, new_bar, spread_ok, stagnating):
+                opposing, bar, bar_key, new_bar, spread_ok, stagnating, dynamic, continuation):
         hold = replace(legacy, action="HOLD", stop=None, close_volume=0, reason="Maintain existing broker protection")
         if side * (position.quote - position.current_sl) <= 0 or (
             position.target and side * (position.target - position.quote) <= 0
         ):
             return replace(hold, reason="Broker stop or target is already at the executable quote"), {}
-        if (settings.adaptive_management_enabled and settings.reversal_enabled and spread_ok and new_bar
-                and state.adverse_bars >= settings.confirmation_bars
+        enhanced_exit = dynamic and (settings.early_loss_exit_enabled if legacy.current_r <= 0 else settings.early_profit_exit_enabled)
+        opposing_bars = state.confirmed_opposition_bars if enhanced_exit else state.adverse_bars
+        exit_window = bool(bar_key) if enhanced_exit else new_bar
+        if (settings.adaptive_management_enabled and settings.reversal_enabled and spread_ok and exit_window
+                and opposing_bars >= settings.confirmation_bars
                 and thesis and thesis.state == ThesisState.INVALIDATED):
-            return ManagementDecision("THESIS_EXIT", legacy.current_r, ReversalEvidence(opposing), state.adverse_bars,
+            return ManagementDecision("THESIS_EXIT", legacy.current_r, ReversalEvidence(opposing), opposing_bars,
                                       reason="Confirmed original thesis breach"), {}
-        if legacy.action == "REVERSAL":
+        if (dynamic and settings.early_profit_exit_enabled and settings.reversal_enabled and state.activated
+                and spread_ok and bar_key and legacy.current_r > 0
+                and state.confirmed_opposition_bars >= settings.confirmation_bars):
+            return ManagementDecision("REVERSAL", legacy.current_r, ReversalEvidence(opposing),
+                                      state.confirmed_opposition_bars, reason="Confirmed M5 reversal while profit remains"), {}
+        if legacy.action == "REVERSAL" and not (dynamic and settings.early_profit_exit_enabled):
             return replace(legacy, reason="Existing reversal policy confirmed opposing evidence"), {}
         if not settings.adaptive_management_enabled:
             return replace(legacy, reason={
@@ -258,29 +309,57 @@ class TradeManagementIntelligenceEngine:
             }[legacy.action]), {}
         if not spread_ok:
             return replace(hold, reason="Spread is outside management limits"), {}
-        if settings.reversal_enabled and new_bar and stagnating and state.adverse_bars >= settings.confirmation_bars:
+        if settings.reversal_enabled and new_bar and stagnating and opposing_bars >= settings.confirmation_bars:
             return ManagementDecision("TIME_EXIT", legacy.current_r, ReversalEvidence(opposing), state.adverse_bars,
                                       reason="No closed-bar progress for 60 minutes and confirmed opposition"), {}
         if legacy.action == "BREAKEVEN":
             return replace(legacy, reason="Configured break-even trigger reached"), {}
-        if not new_bar or bar is None or context.blackout:
+        if not bar_key or bar is None or context.blackout or (not new_bar and not dynamic):
             return hold, {}
 
         distance_min = max(spec.min_stop_distance(), spec.trade_freeze_level * spec.point)
         atr = bar.indicators.atr_14
-        buffer = max(.5 * atr, 2 * spec.trade_tick_size)
+        buffer = max((settings.structure_buffer_atr if dynamic else .5) * atr, 2 * spec.trade_tick_size)
         favorable = "LOW" if side > 0 else "HIGH"
         swings = [s for s in bar.structure.swings if s.kind == favorable and s.label == ("HL" if side > 0 else "LH")
                   and _after_open(s.timestamp, position.opened_at)]
         levels = _profit_levels(context.mtf, side, position.quote)
         refs = {"confirmed_trailing_swing": swings[-1].price if swings else None, "profit_levels": levels, "atr_buffer": buffer}
-        if (swings and legacy.current_r >= max(1.5, risk.breakeven_trigger_r) and thesis
-                and thesis.state in (ThesisState.HEALTHY, ThesisState.STRENGTHENING)):
+        healthy = thesis and thesis.state in (ThesisState.HEALTHY, ThesisState.STRENGTHENING)
+        stop = None
+        if swings and legacy.current_r >= max(1.5, risk.breakeven_trigger_r) and healthy:
             price = swings[-1].price - side * buffer
-            stop = _round_back(price, side, spec)
-            if (side * (stop - position.entry) >= 0 and side * (stop - position.current_sl) >= .25 * distance - 1e-10
-                    and side * (position.quote - stop) > distance_min):
-                return replace(hold, action="TRAIL_STOP", stop=stop, reason="Confirmed favorable M5 swing with ATR buffer"), refs
+            candidate_stop = _round_back(price, side, spec)
+            minimum_step = settings.stop_improvement_r if dynamic and settings.progressive_stop_enabled else .25
+            if (side * (candidate_stop - position.entry) >= 0
+                    and side * (candidate_stop - position.current_sl) >= minimum_step * distance - 1e-10
+                    and side * (position.quote - candidate_stop) > distance_min):
+                stop = candidate_stop
+
+        if (dynamic and settings.dynamic_tp_enabled and healthy and position.target and continuation
+                and bar_key != state.last_extension_bar and isfinite(atr) and atr > 0
+                and state.continuation_bars >= settings.confirmation_bars
+                and distance_min < side * (position.target - position.quote) <= settings.expansion_approach_r * distance
+                and side * (position.quote - position.current_sl) > distance_min):
+            lock = stop if settings.progressive_stop_enabled else None
+            protected = lock if lock is not None else position.current_sl
+            if side * (protected - position.entry) > 0:
+                for level in _profit_levels(context.mtf, side, position.quote, include_swings=True):
+                    target = _round_back(level - side * buffer, side, spec)
+                    target_r = side * (target - position.entry) / distance
+                    if ((not settings.expansion_max_r or target_r <= settings.expansion_max_r + 1e-9)
+                            and side * (target - position.target) >= settings.expansion_step_r * distance - 1e-10
+                            and side * (target - position.quote) > max(distance_min, buffer)):
+                        return replace(hold, action="EXPAND_TARGET", stop=lock, target=target,
+                                       evidence=ReversalEvidence(continuation), confirmations=state.continuation_bars,
+                                       reason="Confirmed continuation toward the next structural target"), {
+                            **refs, "extension_level": level,
+                        }
+
+        if not new_bar:
+            return hold, refs
+        if stop is not None:
+            return replace(hold, action="TRAIL_STOP", stop=stop, reason="Confirmed favorable M5 swing with ATR buffer"), refs
 
         nearest = levels[0] if levels else None
         close_to_level = nearest is not None and side * (nearest - position.quote) <= max(atr, buffer)
@@ -296,13 +375,82 @@ class TradeManagementIntelligenceEngine:
             protected = side * (position.current_sl - position.entry) >= -1e-10
             if (floor_r - 1e-9 <= target_r <= maximum + 1e-9
                     and side * (candidate - position.quote) > max(distance_min, buffer)):
-                if shift >= .25 * distance and protected and state.supportive_bars >= settings.confirmation_bars:
+                if (not (dynamic and settings.dynamic_tp_enabled) and shift >= .25 * distance
+                        and protected and state.supportive_bars >= settings.confirmation_bars):
                     return replace(hold, action="ADJUST_TARGET", target=candidate,
                                    reason="Confirmed continuation supports the next liquidity objective"), refs
                 if shift <= -.25 * distance and state.adverse_bars >= settings.confirmation_bars:
                     return replace(hold, action="ADJUST_TARGET", target=candidate,
                                    reason="Confirmed opposition favors the nearer structural objective"), refs
         return hold, refs
+
+
+def _directional_evidence(settings, bar, previous, side, opposing):
+    ind, structure = bar.indicators, bar.structure
+    aligned = "BULLISH" if side > 0 else "BEARISH"
+    atr = ind.atr_14
+    if not isfinite(atr) or atr <= 0:
+        return {}, {}, False
+    prior = previous.indicators if previous else None
+    change = side * (ind.close - prior.close) if prior else 0
+    histogram = side * ind.macd_hist
+    hist_change = side * (ind.macd_hist - prior.macd_hist) if prior else 0
+    rsi_change = side * (ind.rsi_14 - prior.rsi_14) if prior else 0
+    di = side * (ind.plus_di_14 - ind.minus_di_14)
+    accelerating = prior is not None and hist_change > 0 and rsi_change >= 0
+    weakening = prior is not None and (hist_change < 0 and rsi_change < 0)
+    opposing_momentum = prior is not None and (weakening or (histogram < 0 and di < 0))
+    supportive_momentum = histogram > 0 and di > 0 and ind.adx_14 >= 20 and not weakening
+    opposing_structure = structure.bos_bearish or structure.choch_bearish if side > 0 else (
+        structure.bos_bullish or structure.choch_bullish
+    )
+    supportive_structure = structure.trend == aligned or (structure.bos_bullish if side > 0 else structure.bos_bearish)
+
+    ha_direction = "Unavailable"
+    ha_follow_through = ha_reversal = False
+    ha_body_atr = ha_extension_wick_atr = ha_retracement_wick_atr = None
+    if len(bar.ha_candles) >= 2:
+        first, last = bar.ha_candles[-2:]
+        open_, high, low, close = last
+        body = side * (close - open_)
+        prior_body = side * (first[3] - first[0])
+        extension_wick = high - max(open_, close) if side > 0 else min(open_, close) - low
+        retracement_wick = min(open_, close) - low if side > 0 else high - max(open_, close)
+        ha_body_atr = body / atr
+        ha_extension_wick_atr = extension_wick / atr
+        ha_retracement_wick_atr = retracement_wick / atr
+        ha_direction = "Bullish" if close > open_ else "Bearish" if close < open_ else "Neutral"
+        ha_follow_through = (prior_body > 0 and body >= max(.25 * atr, .65 * prior_body)
+                             and retracement_wick <= .5 * body and extension_wick <= body)
+        ha_reversal = body <= -.15 * atr or (prior_body > 0 and 0 <= body < .5 * prior_body
+                                             and extension_wick >= max(body, .2 * atr))
+
+    if ha_reversal:
+        opposing["heikin_ashi_reversal_or_exhaustion"] = 20
+    if opposing_momentum:
+        opposing.setdefault("momentum_deterioration", 15)
+    if change <= -.35 * atr:
+        opposing.setdefault("adverse_atr_move", 15)
+    meaningful = ((opposing_structure or change <= -.35 * atr)
+                  and (ha_reversal or not settings.require_heikin_ashi)
+                  and (opposing_momentum or not settings.require_momentum))
+    continuation = {}
+    if (supportive_structure and not opposing_structure and ind.atr_ratio <= 2
+            and not ha_reversal and not opposing_momentum
+            and (ha_follow_through or not settings.require_heikin_ashi)
+            and (supportive_momentum or not settings.require_momentum)):
+        continuation = {"directional_structure": 35, "normal_volatility": 10}
+        if ha_follow_through:
+            continuation["heikin_ashi_follow_through"] = 25
+        if supportive_momentum:
+            continuation["directional_momentum"] = 30
+    momentum = ("Opposing" if histogram < 0 and di < 0 else "Diverging" if weakening and change > 0 else
+                "Weakening" if weakening else
+                "Accelerating" if accelerating else "Supportive" if supportive_momentum else "Mixed")
+    return {"heikin_ashi": ha_direction, "momentum": momentum, "ha_body_atr": ha_body_atr,
+            "ha_extension_wick_atr": ha_extension_wick_atr, "ha_retracement_wick_atr": ha_retracement_wick_atr,
+            "m5_move_atr": change / atr, "directional_macd_change": hist_change, "directional_rsi_change": rsi_change,
+            "adx": ind.adx_14, "directional_di": di}, continuation, meaningful
 
 
 def _after_open(value: str, opened_at: datetime) -> bool:
@@ -318,7 +466,7 @@ def _round_back(price: float, side: int, spec: SymbolSpec) -> float:
     return round((floor(units + 1e-8) if side > 0 else ceil(units - 1e-8)) * spec.trade_tick_size, spec.digits)
 
 
-def _profit_levels(mtf: MTFAnalysisResult | None, side: int, quote: float) -> list[float]:
+def _profit_levels(mtf: MTFAnalysisResult | None, side: int, quote: float, *, include_swings: bool = False) -> list[float]:
     levels = set()
     for tf in ("H1", "H4", "D1"):
         ref = mtf.timeframes.get(tf) if mtf else None
@@ -330,7 +478,10 @@ def _profit_levels(mtf: MTFAnalysisResult | None, side: int, quote: float) -> li
             (ref.structure.last_swing_low, ref.liquidity.nearest_ssl_target, ref.supply_demand.nearest_demand)
         )
         swing, liquidity, zone = candidates
-        for price in (swing, liquidity, (zone.bottom if side > 0 else zone.top) if zone else None):
+        previous_swings = [item.price for item in ref.structure.swings
+                           if item.kind == ("HIGH" if side > 0 else "LOW")] if include_swings else []
+        for price in (swing, liquidity, (zone.bottom if side > 0 else zone.top) if zone else None,
+                      *previous_swings):
             if price is not None and side * (price - quote) > 0:
                 levels.add(price)
     return sorted(levels, reverse=side < 0)

@@ -288,6 +288,15 @@ def render_thesis_health(st: Any, orch: TradingOrchestrator) -> None:
         if decision:
             st.write(decision["reason"])
             st.caption(f'Current result {decision["current_r"]:+.2f}R · SL {assessment["stop"]:g} · TP {assessment["target"]:g}')
+        reference = assessment.get("references", {})
+        if "protected_r" in reference:
+            st.caption(f'Highest {reference["highest_r"]:+.2f}R | Lowest {reference["lowest_r"]:+.2f}R | '
+                       f'Current stop {reference["protected_r"]:+.2f}R relative to entry')
+            st.caption(f'{position["target_extensions"]} confirmed TP expansions | '
+                       f'{position["stop_advancements"]} confirmed SL advancements')
+            st.caption(f'Heikin-Ashi {reference.get("heikin_ashi", "Unavailable")} | '
+                       f'Momentum {reference.get("momentum", "Unavailable")} | '
+                       f'{reference["reversal_assessment"]} ({reference["reversal_confidence"]}/100)')
         for item in thesis.get("evidence", ()):
             st.caption(item.replace("_", " ").capitalize())
         if assessment.get("stagnating"):
@@ -315,6 +324,8 @@ def render_thesis_health(st: Any, orch: TradingOrchestrator) -> None:
                         "Time": row["created_at"], "Action": row["action"], "Broker status": row["status"],
                         "Prior SL": recorded["sl_before"], "Requested SL": request.get("sl"),
                         "Prior TP": recorded["tp_before"], "Requested TP": request.get("tp"),
+                        "Verified SL": broker.get("verified_sl"), "Verified TP": broker.get("verified_tp"),
+                        "Confidence": recorded.get("confidence"),
                         "Close lots": request.get("volume"), "Remaining lots": broker.get("remaining_volume"),
                         "Reason": recorded["reason"], "Broker response": broker.get("comment"),
                     })

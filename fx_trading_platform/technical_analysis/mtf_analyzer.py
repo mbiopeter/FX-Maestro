@@ -7,7 +7,7 @@ from enum import Enum
 
 import pandas as pd
 
-from fx_trading_platform.technical_analysis.indicators import IndicatorSnapshot, compute_indicators
+from fx_trading_platform.technical_analysis.indicators import IndicatorSnapshot, compute_indicators, heikin_ashi
 from fx_trading_platform.technical_analysis.liquidity import LiquidityAnalysis, analyze_liquidity
 from fx_trading_platform.technical_analysis.market_structure import MarketStructureAnalysis, analyze_market_structure
 from fx_trading_platform.technical_analysis.price_action import PriceActionSignals, detect_price_action
@@ -41,6 +41,7 @@ class TimeframeAnalysis:
     supply_demand: SupplyDemandAnalysis
     smc: SMCAnalysis
     condition: MarketCondition
+    ha_candles: tuple[tuple[float, float, float, float], ...] = ()  # open, high, low, close
 
 
 @dataclass(frozen=True)
@@ -83,6 +84,8 @@ class MultiTimeframeAnalyzer:
             supply_demand=sd,
             smc=smc,
             condition=condition,
+            ha_candles=tuple(heikin_ashi(df.iloc[-60:]).tail(5).itertuples(index=False, name=None))
+            if timeframe.upper() == "M5" else (),
         )
 
     def analyze_all(self, symbol: str, data_by_tf: dict[str, pd.DataFrame]) -> MTFAnalysisResult:

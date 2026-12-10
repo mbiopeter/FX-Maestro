@@ -38,11 +38,11 @@ def inputs():
     return position, PositionContext(mtf), m5
 
 
-def evaluate(inputs, state, *, minute=20, position=None, bar=None, **kwargs):
+def evaluate(inputs, state, *, minute=20, position=None, bar=None, settings=ADAPTIVE, **kwargs):
     initial, context, default_bar = inputs
     now = OPENED + timedelta(minutes=minute)
     return TradeManagementIntelligenceEngine().evaluate(
-        ADAPTIVE, RISK, state, position or initial, context, SPEC, now,
+        settings, RISK, state, position or initial, context, SPEC, now,
         spread_ok=True, bar=bar or default_bar, bar_key=(now - timedelta(minutes=5)).isoformat(), **kwargs,
     )
 
@@ -161,8 +161,9 @@ def test_breakout_shadow_requires_failed_reclaim(inputs, direction, closes):
         assert result.references["setup_thesis_shadow"]["candidate"]["action"] == expected
 
 
-def test_replay_applies_trailing_stop_only_after_closed_evidence(monkeypatch):
-    from fx_trading_platform.backtesting.backtest_engine import BacktestConfig, BacktestEngine
+@pytest.mark.parametrize("dynamic", [False, True])
+def test_replay_applies_management_only_after_closed_evidence(monkeypatch, dynamic):
+    from fx_trading_platform.backtesting.backtest_engine import BacktestConfig, BacktestEngine, management_metrics
     from fx_trading_platform.config.instruments import get_instrument_definition
     from fx_trading_platform.config.settings import AppSettings, SessionSettings
     from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
@@ -177,6 +178,10 @@ def test_replay_applies_trailing_stop_only_after_closed_evidence(monkeypatch):
     m5.loc[m5.timestamp == OPENED, ["high", "close"]] = [1.1018, 1.1017]
     m5.loc[m5.timestamp > OPENED, ["open", "high", "low", "close"]] = [1.1018, 1.1019, 1.1003, 1.1017]
     m5.loc[m5.timestamp == OPENED + timedelta(minutes=15), "high"] = 1.103
+    if dynamic:
+        m5.loc[m5.timestamp >= OPENED, ["high", "close"]] = [1.10232, 1.10220]
+        m5.loc[m5.timestamp > OPENED, ["open", "low"]] = [1.10222, 1.1020]
+        m5.loc[m5.timestamp >= OPENED + timedelta(minutes=10), "high"] = 1.1027
 
     def scripted_signal(self, definition, snapshot, *args, **kwargs):
         decision = SignalDecision.BUY if snapshot.tick.time == OPENED else SignalDecision.WAIT
@@ -189,8 +194,17 @@ def test_replay_applies_trailing_stop_only_after_closed_evidence(monkeypatch):
 
     def confirmed_structure(self, timeframe, frame):
         report = analyze(self, timeframe, frame)
+        if dynamic and timeframe == "H1":
+            return replace(report, structure=replace(report.structure, last_swing_high=1.10272))
         if timeframe == "M5" and pd.Timestamp(frame.timestamp.iloc[-1]) >= OPENED:
             swing = SwingPoint(20, OPENED.isoformat(), 1.1007, "LOW", "HL")
+            if dynamic:
+                if pd.Timestamp(frame.timestamp.iloc[-1]) > OPENED:
+                    swing = replace(swing, price=1.10122)
+                return replace(report, indicators=replace(report.indicators, atr_14=.0002, atr_ratio=1,
+                                                          macd_hist=.0001, adx_14=25, plus_di_14=30, minus_di_14=10),
+                               structure=replace(report.structure, trend="BULLISH", swings=[swing]),
+                               ha_candles=((1.101, 1.1012, 1.101, 1.1012),) * 2)
             return replace(report, indicators=replace(report.indicators, atr_14=.0002),
                            structure=replace(report.structure, swings=[swing]))
         return report
@@ -201,9 +215,24 @@ def test_replay_applies_trailing_stop_only_after_closed_evidence(monkeypatch):
         adaptive_management_enabled=True, breakeven_enabled=False, reversal_enabled=False,
     ))
     backtest = BacktestEngine(settings=settings, load_saved_settings=False)
-    result = backtest.run(frames, get_instrument_definition("EURUSD"), SPEC,
-                          BacktestConfig(warmup_bars=30, slippage_points=1))
+    config = BacktestConfig(warmup_bars=30, slippage_points=0 if dynamic else 1)
+    definition = get_instrument_definition("EURUSD")
+    result = backtest.run(frames, definition, SPEC, config, dynamic_policy=dynamic)
     trade, = result.trades
+    if dynamic:
+        expansions = [event for event in trade.management_history if event.get("decision", {}).get("action") == "EXPAND_TARGET"]
+        assert len(expansions) == 1, [(event.get("initial_target"), event.get("decision")) for event in trade.management_history]
+        expansion = expansions[0]
+        assert pd.Timestamp(expansion["at"]) == OPENED + timedelta(minutes=10)
+        assert expansion["decision"]["stop"] == 1.10112
+        assert trade.tp_price == trade.exit_price == 1.10262 and trade.exit_reason == "TP"
+        assert trade.highest_r == pytest.approx(2.5)
+        assert management_metrics(result)["Average winner MFE captured (%)"] > 90
+        baseline_trade, = backtest.run(frames, definition, SPEC, config, dynamic_policy=False).trades
+        assert baseline_trade.entry_time == trade.entry_time and baseline_trade.entry_price == trade.entry_price
+        assert baseline_trade.exit_reason == "TP" and baseline_trade.exit_price == 1.10237
+        assert baseline_trade.r_multiple < trade.r_multiple
+        return
     trail, = [event for event in trade.management_history if event.get("decision", {}).get("action") == "TRAIL_STOP"]
     assert pd.Timestamp(trail["at"]) == OPENED + timedelta(minutes=5)
     assert trade.exit_reason == "SL" and trade.exit_price == 1.10059
@@ -212,3 +241,99 @@ def test_replay_applies_trailing_stop_only_after_closed_evidence(monkeypatch):
     assert comparison["Comparison"] == "Tightened stop exit"
     assert comparison["24h original bracket outcome"] == "Original target first"
     assert comparison["Hold minus exit (account currency)"] > 0
+
+
+@pytest.mark.parametrize("direction", ["BUY", "SELL"])
+def test_dynamic_expansion_advances_stop_and_repeats_beyond_entry_target_cap(inputs, direction):
+    _, context, frame = inputs
+    settings = ADAPTIVE.model_copy(update={"dynamic_management_enabled": True})
+    side = 1 if direction == "BUY" else -1
+    aligned = "BULLISH" if side > 0 else "BEARISH"
+    price = lambda multiple: round(1.1 + side * multiple * .001, 5)
+    state = IntelligenceState(target_adjustments=2)
+    stop, target = price(0), price(2)
+    for index, target_r in enumerate((2.5, 3, 3.5, 4, 4.5, 5, 5.5)):
+        at = 20 + index * 10
+        quote = round(target - side * .0002, 5)
+        swing = SwingPoint(20, (OPENED + timedelta(minutes=at - 10)).isoformat(), price(target_r - 1.4),
+                           "LOW" if side > 0 else "HIGH", "HL" if side > 0 else "LH")
+        ha = ((price(1), max(price(1), price(1.2)), min(price(1), price(1.2)), price(1.2)),) * 2
+        bar = replace(frame, ha_candles=ha, structure=replace(frame.structure, trend=aligned, swings=[swing]),
+                      indicators=replace(frame.indicators, close=quote, macd_hist=side * .0001, adx_14=25,
+                                         plus_di_14=30 if side > 0 else 10, minus_di_14=10 if side > 0 else 30))
+        reference = context.mtf.timeframes["H1"]
+        reference = replace(reference, structure=replace(reference.structure, last_swing_high=price(target_r + .1),
+                                                          last_swing_low=price(target_r + .1)))
+        market = replace(context, mtf=replace(context.mtf, timeframes={"H1": reference, "M5": bar}))
+        position = ManagedTrade(direction, 1.1, price(-1), stop, target, quote, .04, OPENED)
+        if not index:
+            first = replace(position, quote=price(1.4))
+            assert evaluate((first, market, bar), state, minute=at, settings=settings,
+                            previous_bar=bar).management.action == "HOLD"
+        else:
+            evaluate((position, market, bar), state, minute=at, settings=settings, previous_bar=bar)
+        if not index:
+            blackout = evaluate((position, replace(market, blackout=True), bar), replace(state),
+                                minute=at + 5, settings=settings, previous_bar=bar)
+            assert blackout.management.action == "HOLD"
+        result = evaluate((position, market, bar), state, minute=at + 5, settings=settings, previous_bar=bar)
+        decision = result.management
+        assert (decision.action, decision.target, decision.stop) == ("EXPAND_TARGET", price(target_r), price(target_r - 1.5))
+        assert PortfolioRiskManager.validate_management(direction=direction, quote=quote, current_stop=stop,
+                                                        current_target=target, position_volume=position.volume, spec=SPEC,
+                                                        entry_price=position.entry, proposed_stop=decision.stop,
+                                                        proposed_target=decision.target) is None
+        assert side * (decision.stop - stop) > 0
+        stop, target = decision.stop, decision.target
+
+
+@pytest.mark.parametrize("losing", [False, True])
+@pytest.mark.parametrize("direction", ["BUY", "SELL"])
+def test_dynamic_confirmed_exit_before_broker_stop(inputs, losing, direction):
+    frame = inputs[2]
+    settings = ADAPTIVE.model_copy(update={"dynamic_management_enabled": True})
+    side = 1 if direction == "BUY" else -1
+    price = lambda multiple: round(1.1 + side * multiple * .001, 5)
+    stop = price(-1 if losing else 4)
+    position = ManagedTrade(direction, 1.1, price(-1), stop, price(2 if losing else 5.5),
+                            price(-.55 if losing else 4.8), .04, OPENED, thesis_level=price(-.45))
+    state = IntelligenceState()
+    context = PositionContext(blackout=True)
+    opposing = replace(frame, structure=replace(frame.structure, bos_bearish=side > 0, bos_bullish=side < 0),
+                       indicators=replace(frame.indicators, macd_hist=-side * .0002, close=position.quote,
+                                          plus_di_14=10 if side > 0 else 30, minus_di_14=30 if side > 0 else 10),
+                       ha_candles=((price(.2), max(price(.2), price(0)), min(price(.2), price(0)), price(0)),) * 2)
+    previous = replace(frame, indicators=replace(frame.indicators, macd_hist=side * .0001,
+                                                   close=position.quote + side * .0002))
+    args = dict(settings=settings, evidence=STRONG_OPPOSITION, previous_bar=previous)
+    first = evaluate((position, context, opposing), state, **args)
+    assert first.management.action == "HOLD"
+    assert first.references["reversal_assessment"] == "Developing reversal"
+    repeated = evaluate((position, context, opposing), state, **args)
+    assert repeated.management.action == "HOLD"
+    bar_start = OPENED + timedelta(minutes=20)
+    opposing = replace(opposing, last_bar_time=bar_start.isoformat())
+    position = replace(position, setup_thesis={"strategy": "breakout_retest", "timeframe": "M5",
+                                               "level": price(-.45), "expectation": "Breakout level holds"})
+    engine = TradeManagementIntelligenceEngine()
+    decisions = [engine.compare(
+        settings, RISK, replace(state), position, context, SPEC, bar_start + timedelta(minutes=5),
+        spread_ok=True, bar=opposing, bar_key=bar_start.isoformat(), evidence=STRONG_OPPOSITION,
+        previous_bar=previous, shadow=shadow,
+    ) for shadow in (True, False)]
+    confirmed, live = decisions
+    assert confirmed.management == live.management  # DEMO/replay shadow has no authority over orders.
+    assert confirmed.management.action == ("THESIS_EXIT" if losing else "REVERSAL")
+    assert confirmed.management.current_r == pytest.approx(-.55 if losing else 4.8)
+    assert side * (position.quote - stop) > 0
+
+
+def test_dynamic_ordinary_pullback_and_isolated_heikin_ashi_candle_hold(inputs):
+    position, _, frame = inputs
+    position = replace(position, quote=1.1008, target=1.102, current_sl=1.1002)
+    opposing_ha = replace(frame, ha_candles=((1.101, 1.101, 1.1007, 1.1007),) * 2)
+    settings = ADAPTIVE.model_copy(update={"dynamic_management_enabled": True})
+    report = evaluate((position, PositionContext(), opposing_ha), IntelligenceState(activated=True),
+                      settings=settings, previous_bar=frame)
+    assert report.management.action == "HOLD"
+    assert report.thesis.state == ThesisState.HEALTHY

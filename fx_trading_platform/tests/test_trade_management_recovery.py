@@ -47,6 +47,34 @@ def action(name, **kwargs):
     return ManagementDecision(name, 1.7, ReversalEvidence(), 0, **kwargs)
 
 
+def test_combined_expansion_blocks_further_requests_until_both_prices_are_verified(broker_trade, monkeypatch):
+    orch, backend, mapped = broker_trade
+    now = backend._now
+    trade = orch.repository.get_open_trades("DEMO")[0]
+    orch.position_monitor.record_entry(trade["trade_id"], now, None, None, None)
+    original_send = backend.order_send
+
+    def stop_only(request):
+        original_send({**request, "tp": backend._positions[0].tp})
+        return SimpleNamespace(retcode=10009, deal=0, order=request["position"], comment="Accepted")
+
+    monkeypatch.setattr(backend, "order_send", stop_only)
+    expansion = action("EXPAND_TARGET", stop=1.10075, target=1.10362)
+    assert submit(orch, mapped, now, expansion) is None
+    assert orch.repository.pending_management_intent(trade["trade_id"])["status"] == "UNCERTAIN"
+    assert submit(orch, mapped, now + timedelta(minutes=5), action("EXPAND_TARGET", target=1.10412)) is None
+    assert submit(orch, mapped, now + timedelta(minutes=5), action("REVERSAL")) is None
+    assert len(backend.sent_requests) == 2
+
+    backend._positions[0].tp = expansion.target
+    orch.position_monitor.reconcile(now_utc=now, manage=False)
+    snapshot = orch.repository.get_position_intelligence(trade["trade_id"])
+    assert snapshot["target_extensions"] == snapshot["stop_advancements"] == 1
+    assert snapshot["last_extension_bar"] == (now - timedelta(minutes=5)).isoformat()
+    assert orch.repository.pending_management_intent(trade["trade_id"]) is None
+    assert len(backend.sent_requests) == 2
+
+
 def test_rejected_mutation_is_audited_and_deduplicated(broker_trade, monkeypatch):
     orch, backend, mapped = broker_trade
     monkeypatch.setattr(backend, "order_check", lambda request: SimpleNamespace(retcode=10016, comment="Invalid stops"))

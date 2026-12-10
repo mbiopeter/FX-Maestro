@@ -67,6 +67,8 @@ class BacktestTrade:
     thesis: ThesisAssessment | None = field(default=None, compare=False)
     outcome_available_at: str | None = field(default=None, compare=False)
     management_history: tuple[dict, ...] = field(default=(), compare=False)
+    highest_r: float = 0.0
+    lowest_r: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -96,6 +98,7 @@ class BacktestResult:
     equity_curve: list[float]
     missing_timeframes: tuple[str, ...] = ()
     thesis_comparisons: list[dict] = field(default_factory=list)
+    early_exit_outcomes: list[dict] = field(default_factory=list)
 
     def quantitative_observations(self) -> list[QuantitativeObservation]:
         return [row for trade in self.trades if (row := _quantitative_observation(trade)) is not None]
@@ -145,6 +148,15 @@ def _compare_original_bracket(
             (event["position_volume"] for event in reversed(trade.management_history) if "position_volume" in event),
             trade.volume,
         )
+    outcome, difference = _original_bracket_outcome(
+        bars, timestamps, spec, config, slippage, side, entry, at, exit_price, volume, case == "Tightened stop exit",
+    )
+    return {"Entry": trade.entry_time, "Strategy": trade.strategy_name, "Decision time": at.isoformat(),
+            "Comparison": case, "24h original bracket outcome": outcome, "Hold minus exit (account currency)": difference}
+
+
+def _original_bracket_outcome(bars, timestamps, spec, config, slippage, side, entry, at, exit_price, volume,
+                              tightened=False):
     stop, target = entry["initial_stop"], entry["initial_target"]
     first = int(timestamps.searchsorted(at))
     deadline = at + pd.Timedelta(hours=24)
@@ -162,7 +174,7 @@ def _compare_original_bracket(
             price = min(quote, stop) - slippage if side > 0 else max(quote, stop) + slippage
             outcome = "Original stop first"
         elif target_hit:
-            if case == "Tightened stop exit" and index == first:
+            if tightened and index == first:
                 outcome = "Ambiguous exit candle"
                 break
             price, outcome = target, "Original target first"
@@ -172,8 +184,28 @@ def _compare_original_bracket(
         extra_days = (bar.timestamp - at).total_seconds() / 86400
         difference = round(volume * (gross_difference * spec.trade_tick_value + extra_days * config.swap_per_lot_per_day), 2)
         break
-    return {"Entry": trade.entry_time, "Strategy": trade.strategy_name, "Decision time": at.isoformat(),
-            "Comparison": case, "24h original bracket outcome": outcome, "Hold minus exit (account currency)": difference}
+    return outcome, difference
+
+
+def management_metrics(result: BacktestResult) -> dict:
+    trades = result.trades
+    wins = [row for row in trades if row.net_profit > 0]
+    losses = [row for row in trades if row.net_profit < 0]
+    capture = [row.r_multiple / row.highest_r for row in wins if row.highest_r > 0]
+    resolved = [row for row in result.early_exit_outcomes if row["hold_minus_exit"] is not None]
+    premature = sum(row["hold_minus_exit"] > 0 for row in resolved)
+    return {
+        "Trades": len(trades), "Total realised R": round(sum(row.r_multiple for row in trades), 2),
+        "Average realised R": result.metrics.avg_r_multiple,
+        "Average winner (R)": round(sum(row.r_multiple for row in wins) / len(wins), 3) if wins else None,
+        "Average loser (R)": round(sum(row.r_multiple for row in losses) / len(losses), 3) if losses else None,
+        "Profit factor": result.metrics.profit_factor, "Maximum drawdown (%)": result.metrics.max_drawdown_pct,
+        "Win rate (%)": result.metrics.win_rate,
+        "Average winner MFE captured (%)": round(100 * sum(capture) / len(capture), 2) if capture else None,
+        "Early exits": len(result.early_exit_outcomes), "Resolved early exits": len(resolved),
+        "Premature exits": premature,
+        "Premature exits among resolved (%)": round(100 * premature / len(resolved), 2) if resolved else None,
+    }
 
 
 @dataclass(frozen=True)
@@ -277,6 +309,7 @@ class BacktestEngine:
         trade_from: datetime | None = None,
         trade_until: datetime | None = None,
         analysis_observer: Callable[[FinancialAnalysis], None] | None = None,
+        dynamic_policy: bool | None = None,
     ) -> BacktestResult:
         cfg = config or BacktestConfig()
         if min(cfg.warmup_bars, cfg.initial_balance, cfg.leverage) <= 0 or min(
@@ -284,6 +317,9 @@ class BacktestEngine:
         ) < 0:
             raise ValueError("Backtest balance, leverage and warmup must be positive, and execution costs nonnegative")
         settings = self._settings_snapshot()
+        if dynamic_policy is not None:
+            settings.trade_management.adaptive_management_enabled = True
+            settings.trade_management.dynamic_management_enabled = dynamic_policy
         signal_engine = SignalEngine(settings.signals, self._strategies)
         director = FinancialEngineerIntelligenceDirector()
         intelligence = TradeManagementIntelligenceEngine()
@@ -325,8 +361,14 @@ class BacktestEngine:
         analysis_cache = {}
         previous_m5_cache = None
 
+        def mark_excursion(price):
+            multiple = (price - pos.entry) / (pos.entry - pos.initial_sl)
+            pos.management.highest_r = max(pos.management.highest_r, multiple)
+            pos.management.lowest_r = min(pos.management.lowest_r, multiple)
+
         def realize(price, volume, at, reason="", evidence=None, available_at=None):
             nonlocal pos, balance
+            mark_excursion(price)
             direction = 1 if pos.direction == "BUY" else -1
             gross = direction * (price - pos.entry) / spec.trade_tick_size * spec.trade_tick_value * volume
             commission = -cfg.commission_per_lot * volume
@@ -349,6 +391,7 @@ class BacktestEngine:
                     pos.thesis,
                     (available_at or at).isoformat(),
                     tuple(pos.management_history),
+                    pos.management.highest_r, pos.management.lowest_r,
                 ))
                 observation = _quantitative_observation(trades[-1])
                 if observation is not None:
@@ -362,12 +405,16 @@ class BacktestEngine:
             quote, high, low = (bid_open, bid_high, bid_low) if buy else (
                 bid_open + spread, bid_high + spread, bid_low + spread
             )
+            mark_excursion(quote)
             # Stop first if the OHLC bar touched both. Gaps through stops get the worse open.
             if (low <= pos.stop if buy else high >= pos.stop):
                 price = min(quote, pos.stop) - slip if buy else max(quote, pos.stop) + slip
                 realize(spec.normalize_price(price), pos.volume, at, "SL", available_at=available_at)
             elif (high >= pos.target if buy else low <= pos.target):
                 realize(pos.target, pos.volume, at, "TP", available_at=available_at)
+            else:
+                mark_excursion(high)
+                mark_excursion(low)
 
         for i in range(cfg.warmup_bars, len(work)):
             bar = work.iloc[i]
@@ -472,6 +519,7 @@ class BacktestEngine:
                                  pos.opened, pos.partial_taken, level, pos.minimum_target_r, pos.setup_thesis),
                     context, spec, now, spread_ok=spread_ok, bar=current_m5[1] if current_m5 else None,
                     bar_key=key, evidence=evidence, contiguous=contiguous, shadow=True,
+                    previous_bar=previous_m5_cache[1] if key and previous_m5_cache else None,
                 )
                 comparison = report.references.get("setup_thesis_shadow")
                 if comparison and comparison["baseline"]["action"] != comparison["candidate"]["action"]:
@@ -495,13 +543,19 @@ class BacktestEngine:
                     pos.management_history.append({
                         "at": now.isoformat(), "decision": asdict(decision), "status": "SIMULATED" if blocked is None else "BLOCKED",
                         "reason": blocked, "stop_before": pos.stop, "target_before": pos.target, "volume_before": pos.volume,
+                        "evidence_confidence": decision.evidence.confidence, "references": report.references,
                     })
                     if blocked is None:
                         if decision.stop is not None:
                             pos.stop = decision.stop
+                            pos.management.stop_advancements += 1
                         if decision.target is not None:
                             pos.target = decision.target
-                            pos.management.target_adjustments += 1
+                            if decision.action == "EXPAND_TARGET":
+                                pos.management.target_extensions += 1
+                                pos.management.last_extension_bar = key
+                            else:
+                                pos.management.target_adjustments += 1
                         if not modifies:
                             pos.partial_taken |= decision.action == "PARTIAL_TP"
                             realize(spec.normalize_price(quote - slip if buy else quote + slip), volume, now, decision.action,
@@ -569,8 +623,22 @@ class BacktestEngine:
             row for trade in trades
             if (row := _compare_original_bracket(trade, work, times["M5"], spec, cfg, slip)) is not None
         ]
+        early_outcomes = []
+        if dynamic_policy is not None:
+            for trade in trades:
+                if trade.exit_reason not in {"REVERSAL", "THESIS_EXIT", "TIME_EXIT"}:
+                    continue
+                event = next(event for event in reversed(trade.management_history) if "stop_before" in event)
+                bracket = {"initial_stop": event["stop_before"], "initial_target": event["target_before"]}
+                outcome, difference = _original_bracket_outcome(
+                    work, times["M5"], spec, cfg, slip, 1 if trade.direction == "BUY" else -1,
+                    bracket, pd.Timestamp(trade.exit_time), trade.exit_price,
+                    trade.management_history[-1]["position_volume"],
+                )
+                early_outcomes.append({"entry": trade.entry_time, "exit": trade.exit_time, "reason": trade.exit_reason,
+                                       "outcome": outcome.replace("Original ", "Current "), "hold_minus_exit": difference})
         return BacktestResult(self._compute_metrics(defn.canonical, trades, equity, cfg.initial_balance),
-                              trades, equity, thesis_comparisons=comparisons)
+                              trades, equity, thesis_comparisons=comparisons, early_exit_outcomes=early_outcomes)
 
     def walk_forward(
         self,

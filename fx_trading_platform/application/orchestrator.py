@@ -16,6 +16,7 @@ from fx_trading_platform.application.lease import try_lease
 
 from fx_trading_platform.charting import ChartScreenshotGenerator
 from fx_trading_platform.backtesting import BacktestConfig, BacktestEngine, BacktestResult, WalkForwardReport
+from fx_trading_platform.backtesting.backtest_engine import management_metrics
 from fx_trading_platform.backtesting.archived_context import archived_context_provider
 from fx_trading_platform.config import AppSettings, load_settings
 from fx_trading_platform.config.settings import apply_analysis_configuration
@@ -319,6 +320,19 @@ class TradingOrchestrator:
             except Exception:
                 logger.exception("Could not archive replay research for %s", symbol)
         return result
+
+    def compare_position_management(self, symbol: str) -> list[dict]:
+        self.reload_analysis_settings()
+        frames, mapped, windows, context_at = self._replay_inputs(symbol)
+        engine = BacktestEngine(settings=self.settings.model_copy(deep=True), load_saved_settings=False)
+        comparison = []
+        for policy, dynamic in (("Existing adaptive", False), ("Dynamic", True)):
+            result = engine.run(frames, mapped.definition, mapped.spec, BacktestConfig(), windows, context_at,
+                                dynamic_policy=dynamic)
+            if result.missing_timeframes:
+                raise ValueError("Missing closed history for " + ", ".join(result.missing_timeframes))
+            comparison.append({"Policy": policy, **management_metrics(result)})
+        return comparison
 
     def _replay_inputs(self, symbol: str, *, research_bars: int = 0):
         mapped = self.symbol_mapper.get(symbol)

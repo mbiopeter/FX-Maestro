@@ -832,6 +832,20 @@ def _page_performance(st: Any, orch: TradingOrchestrator) -> None:
             label_visibility="collapsed", width="stretch",
         )
         run_backtest = action.button("Run Causal Historical Backtest", width="stretch")
+        compare_management = action.button("Compare Management Policies", width="stretch")
+    if compare_management and orch.symbol_mapper.get(bt_sym):
+        with st.spinner("Replaying both management policies on the same history"):
+            try:
+                st.session_state["management_comparison"] = (bt_sym, orch.compare_position_management(bt_sym))
+            except ValueError as exc:
+                st.warning(str(exc))
+    comparison = st.session_state.get("management_comparison")
+    if comparison and comparison[0] == bt_sym:
+        with st.expander("Management policy comparison", expanded=True):
+            st.caption("Same data, costs and entry settings. Exit timing can change subsequent entries. "
+                       "A premature exit is a resolved case where holding the remaining volume to the current "
+                       "broker SL or TP over the next 24 hours would have yielded more.")
+            st.dataframe(comparison[1], hide_index=True, width="stretch")
     if run_backtest:
         if orch.symbol_mapper.get(bt_sym):
             with st.container(key="backtest_spinner"), st.spinner("Replaying closed historical candles"):
@@ -989,6 +1003,21 @@ def _trade_management_settings(st: Any, orch: TradingOrchestrator) -> None:
         target_left, target_right = st.columns(2)
         target = target_left.number_input("Minimum take-profit target (R)", 1.0, 10.0, float(model.target_rr), 0.1)
         maximum_target = target_right.number_input("Maximum take-profit target (R)", 1.0, 10.0, float(model.max_target_rr), 0.1)
+        with st.expander("Dynamic management"):
+            dynamic = st.checkbox("Enable dynamic position management", model.dynamic_management_enabled,
+                                  help="Requires adaptive management. The existing policy applies when this is off.")
+            a, b = st.columns(2)
+            expand = a.checkbox("Dynamic TP expansion", model.dynamic_tp_enabled)
+            lock = b.checkbox("Progressive profit lock", model.progressive_stop_enabled)
+            early_profit = a.checkbox("Enhanced profitable reversal exit", model.early_profit_exit_enabled)
+            early_loss = b.checkbox("Enhanced losing thesis exit", model.early_loss_exit_enabled)
+            ha = a.checkbox("Require Heikin-Ashi confirmation", model.require_heikin_ashi)
+            momentum = b.checkbox("Require momentum confirmation", model.require_momentum)
+            cap = a.number_input("Expansion cap (R, 0 for no cap)", min_value=0., value=model.expansion_max_r, step=.5)
+            approach = b.number_input("Evaluate within this distance of TP (R)", .01, 2., model.expansion_approach_r, .05)
+            extension_step = a.number_input("Minimum TP expansion (R)", .01, 5., model.expansion_step_r, .05)
+            stop_step = b.number_input("Minimum SL improvement (R)", .01, 2., model.stop_improvement_r, .05)
+            buffer = a.number_input("Structure buffer (ATR)", .01, 3., model.structure_buffer_atr, .05)
         if st.form_submit_button("Save trade management settings", type="primary"):
             if maximum_target < max(target, orch.settings.risk.min_risk_reward):
                 st.error("Maximum take-profit target must be at least the minimum target and the portfolio minimum.")
@@ -999,6 +1028,11 @@ def _trade_management_settings(st: Any, orch: TradingOrchestrator) -> None:
                 max_target_rr=maximum_target,
                 adaptive_management_enabled=adaptive,
                 setup_thesis_shadow_enabled=shadow,
+                dynamic_management_enabled=dynamic, dynamic_tp_enabled=expand, progressive_stop_enabled=lock,
+                early_profit_exit_enabled=early_profit, early_loss_exit_enabled=early_loss,
+                require_heikin_ashi=ha, require_momentum=momentum, expansion_max_r=cap,
+                expansion_approach_r=approach, expansion_step_r=extension_step, stop_improvement_r=stop_step,
+                structure_buffer_atr=buffer,
             )
             orch.repository.set_config("trade_management", updated.model_dump(), updated_by="dashboard")
             orch.reload_analysis_settings()
