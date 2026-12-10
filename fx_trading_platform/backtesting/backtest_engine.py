@@ -24,7 +24,7 @@ from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
 from fx_trading_platform.mt5.models import AccountInfoData, SymbolSpec, TickData
 from fx_trading_platform.risk_management.risk_manager import PortfolioRiskManager
 from fx_trading_platform.signals.signal_engine import SignalDecision, SignalEngine
-from fx_trading_platform.signals.sl_tp_calculator import graded_target, target_price
+from fx_trading_platform.signals.sl_tp_calculator import entry_reward_to_risk
 from fx_trading_platform.strategies import BaseStrategy
 from fx_trading_platform.trade_monitoring.intelligence import (
     IntelligenceState, ManagedTrade, PositionContext, TradeManagementIntelligenceEngine, describe_market,
@@ -249,7 +249,6 @@ class SimulatedPosition:
     swap: float = 0.0
     analysis: FinancialAnalysis | None = None
     thesis: ThesisAssessment | None = None
-    minimum_target_r: float = 0.0
     management_history: list[dict] = field(default_factory=list)
     setup_thesis: dict | None = None
 
@@ -469,8 +468,7 @@ class BacktestEngine:
                 sig = signal_engine.evaluate(
                     defn, snap, mtf, external.fundamentals, external.currency_strength_diff, gold, blackout,
                     min_risk_reward=settings.risk.min_risk_reward,
-                    target_rr=settings.trade_management.target_rr,
-                    max_target_rr=settings.trade_management.max_target_rr, now_utc=now,
+                    now_utc=now,
                 )
                 if analysis_observer is not None:
                     analysis = director.evaluate(
@@ -516,7 +514,7 @@ class BacktestEngine:
                 report = intelligence.compare(
                     settings.trade_management, settings.risk, pos.management,
                     ManagedTrade(pos.direction, pos.entry, pos.initial_sl, pos.stop, pos.target, quote, pos.volume,
-                                 pos.opened, pos.partial_taken, level, pos.minimum_target_r, pos.setup_thesis),
+                                 pos.opened, pos.partial_taken, level, pos.setup_thesis),
                     context, spec, now, spread_ok=spread_ok, bar=current_m5[1] if current_m5 else None,
                     bar_key=key, evidence=evidence, contiguous=contiguous, shadow=True,
                     previous_bar=previous_m5_cache[1] if key and previous_m5_cache else None,
@@ -568,16 +566,12 @@ class BacktestEngine:
             ):
                 buy = sig.direction == "BUY"
                 entry = spec.normalize_price(ask + slip if buy else bid - slip)
-                stop = sig.sl_price
-                stop_distance = (bid - stop) if buy else (stop - ask)
-                minimum = max(settings.trade_management.target_rr, settings.risk.min_risk_reward,
-                              gold.min_rr_required if gold else 0.0)
-                maximum = settings.trade_management.max_target_rr
-                if stop > 0 and stop_distance > spec.min_stop_distance() and balance > 0 and minimum <= maximum:
-                    _, ratio = graded_target(sig.score, minimum, maximum)
-                    target = target_price(sig.direction, entry, stop, ratio, spec, maximum=maximum)
+                stop, target = sig.sl_price or 0.0, sig.tp1_price or 0.0
+                minimum = max(settings.risk.min_risk_reward, gold.min_rr_required if gold else 0.0)
+                ratio = entry_reward_to_risk(1 if buy else -1, entry, bid if buy else ask, stop, target, spec)
+                if ratio + 1e-6 >= minimum and balance > 0:
                     filled_signal = replace(sig, entry_price=entry, tp1_price=target,
-                                            risk_reward=abs(target - entry) / abs(entry - stop))
+                                            risk_reward=ratio)
                     account = AccountInfoData(
                         0, "BACKTEST", "USD", balance, balance, 0.0, balance, 0.0, 0.0, cfg.leverage, 0, True
                     )
@@ -599,7 +593,7 @@ class BacktestEngine:
                         pos = SimulatedPosition(
                             sig.direction, sig.strategy_name, tuple(sig.agreeing_strategies), now, entry,
                             stop, stop, target, approved.volume, approved.volume, approved.risk_amount,
-                            analysis=analysis, minimum_target_r=minimum, setup_thesis=sig.evidence.get("position_thesis"),
+                            analysis=analysis, setup_thesis=sig.evidence.get("position_thesis"),
                             management_history=[{"at": now.isoformat(), "original_market": describe_market(
                                 PositionContext(mtf, strong_outlook, sig.direction, blackout[0], fund.summary)
                             ), "initial_stop": stop, "initial_target": target, "entry_reason": sig.reason,

@@ -6,7 +6,7 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Optional
 
-from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 if TYPE_CHECKING:
@@ -53,7 +53,6 @@ class RiskSettings(BaseModel):
     min_margin_level_pct: float = Field(default=200.0, ge=100.0, le=5000.0)
     partial_tp_enabled: bool = True
     partial_tp_close_ratio: float = Field(default=0.5, ge=0.1, le=0.9)
-    breakeven_trigger_r: float = Field(default=1.0, ge=0.5, le=3.0)
     close_positions_on_risk_breach: bool = False  # Never auto-close unless explicitly enabled
 
 
@@ -117,33 +116,23 @@ class SignalSettings(BaseModel):
 
 class TradeManagementSettings(BaseModel):
     reversal_enabled: bool = True
-    activation_r: float = Field(default=1.0, gt=0, le=10.0)
     reversal_confidence: int = Field(default=65, ge=50, le=100)
     minimum_evidence: int = Field(default=3, ge=2, le=7)
     confirmation_bars: int = Field(default=2, ge=2, le=5)
     breakeven_enabled: bool = True
-    target_rr: float = Field(default=1.5, ge=1.0, le=10.0)
-    max_target_rr: float = Field(default=3.0, ge=1.0, le=10.0)
-    adaptive_management_enabled: bool = False
+    adaptive_management_enabled: bool = True
     setup_thesis_shadow_enabled: bool = True
-    dynamic_management_enabled: bool = False
+    dynamic_management_enabled: bool = True
     dynamic_tp_enabled: bool = True
     progressive_stop_enabled: bool = True
     early_profit_exit_enabled: bool = True
     early_loss_exit_enabled: bool = True
     require_heikin_ashi: bool = True
     require_momentum: bool = True
-    expansion_max_r: float = Field(default=0.0, ge=0)
-    expansion_approach_r: float = Field(default=.35, gt=0, le=2)
-    expansion_step_r: float = Field(default=.25, gt=0, le=5)
-    stop_improvement_r: float = Field(default=.25, gt=0, le=2)
-    structure_buffer_atr: float = Field(default=.5, gt=0, le=3)
-
-    @model_validator(mode="after")
-    def validate_target_range(self) -> TradeManagementSettings:
-        if self.max_target_rr < self.target_rr:
-            raise ValueError("Maximum take-profit target must be at least the minimum target")
-        return self
+    expansion_approach_atr: float = Field(default=1.5, ge=.01, le=5)
+    expansion_step_atr: float = Field(default=.5, ge=.01, le=5)
+    stop_improvement_atr: float = Field(default=.5, ge=.01, le=5)
+    structure_buffer_atr: float = Field(default=.5, ge=.01, le=3)
 
 
 class SessionSettings(BaseModel):
@@ -250,8 +239,6 @@ def apply_analysis_configuration(settings: AppSettings, repository: TradingRepos
     if signals is not None:
         settings.signals = SignalSettings.model_validate(signals)
     if management is not None:
-        if "max_target_rr" not in management and "target_rr" in management:
-            management = {**management, "max_target_rr": max(3.0, float(management["target_rr"]))}
         settings.trade_management = TradeManagementSettings.model_validate(management)
 
 

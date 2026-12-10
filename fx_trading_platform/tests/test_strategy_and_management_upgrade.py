@@ -16,7 +16,8 @@ from fx_trading_platform.config.settings import AppSettings, RiskSettings, Signa
 from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
 from fx_trading_platform.mt5.models import SymbolSpec
 from fx_trading_platform.signals.signal_engine import SignalDecision, SignalEngine, UnifiedSignal
-from fx_trading_platform.signals.sl_tp_calculator import target_price
+from fx_trading_platform.signals.sl_tp_calculator import entry_reward_to_risk
+from fx_trading_platform.technical_analysis.market_structure import SwingPoint
 from fx_trading_platform.strategies import LEGACY_STRATEGIES
 from fx_trading_platform.strategies.additional import ADDITIONAL_STRATEGIES
 from fx_trading_platform.technical_analysis.mtf_analyzer import MarketCondition, MTFAnalysisResult
@@ -100,9 +101,10 @@ def test_default_preservation_empty_selection_and_persisted_configuration(tmp_pa
     assert live == historical.strategy_selection == [("nr7", 9)]
 
 
-@pytest.mark.parametrize("direction, stop, result", [("BUY", 1.10010, 1.10278), ("SELL", 1.10210, 1.09977)])
-def test_target_uses_actual_fill_and_initial_stop(spec, direction, stop, result):
-    assert target_price(direction, 1.10117, stop, TradeManagementSettings().target_rr, spec) == result
+@pytest.mark.parametrize("side, stop, target", [(1, 1.10010, 1.10278), (-1, 1.10210, 1.09977)])
+def test_revalidated_structural_bracket_uses_actual_quote(spec, side, stop, target):
+    assert entry_reward_to_risk(side, 1.10117, 1.10117, stop, target, spec) > 0
+    assert entry_reward_to_risk(side, 1.10117, target, stop, target, spec) == 0
 
 
 STRONG = ReversalEvidence({"opposing_bos_or_choch": 35, "opposing_displacement": 25, "momentum_deterioration": 15})
@@ -113,13 +115,13 @@ def manage(spec, state, *, quote=1.1010, bar="1", evidence=STRONG, **overrides):
     settings = overrides.pop("settings", TradeManagementSettings(breakeven_enabled=False))
     args = dict(direction="BUY", entry=1.1, initial_sl=1.099, current_sl=1.099, target=1.102,
                 quote=quote, spec=spec, spread_ok=True, volume=0.2, partial_taken=False,
-                bar_key=bar, evidence=evidence)
+                bar_key=bar, evidence=evidence, reversal_ready=True)
     return decide_management(settings, RiskSettings(), state, **{**args, **overrides})
 
 
 def test_activation_and_noise_prevention(spec):
     state = ReversalState()
-    assert manage(spec, state, quote=1.10099, bar="before").action == "HOLD"
+    assert manage(spec, state, quote=1.10099, bar="before", reversal_ready=False).action == "HOLD"
     assert state.consecutive == 0
     assert manage(spec, state, evidence=WEAK, bar="1R").action == "HOLD"
     assert state.activated
@@ -136,8 +138,8 @@ def test_activation_and_noise_prevention(spec):
 
 def test_custom_activation_toggle_spread_and_broker_freeze(spec):
     state = ReversalState()
-    custom = TradeManagementSettings(activation_r=1.3, breakeven_enabled=False, confirmation_bars=3)
-    assert manage(spec, state, bar="0", settings=custom).confirmations == 0
+    custom = TradeManagementSettings(breakeven_enabled=False, confirmation_bars=3)
+    assert manage(spec, state, bar="0", settings=custom, reversal_ready=False).confirmations == 0
     assert manage(spec, state, quote=1.1013, bar="1", settings=custom).confirmations == 1
     assert manage(spec, state, quote=1.1013, bar="2", settings=custom).action == "HOLD"
     assert manage(spec, state, quote=1.1013, bar="3", settings=custom, spread_ok=False).action == "HOLD"
@@ -145,8 +147,8 @@ def test_custom_activation_toggle_spread_and_broker_freeze(spec):
     assert manage(spec, state, quote=1.1013, bar="4", settings=disabled).confirmations == 0
     be = TradeManagementSettings()
     frozen = replace(spec, trade_freeze_level=110)
-    assert manage(frozen, ReversalState(), settings=be).action == "HOLD"
-    assert manage(spec, ReversalState(), settings=be).stop == 1.1
+    assert manage(frozen, ReversalState(), settings=be, breakeven_ready=True).action == "HOLD"
+    assert manage(spec, ReversalState(), settings=be, breakeven_ready=True).stop == 1.1
 
 
 def test_position_isolation_and_live_reversal_execution(tmp_path, monkeypatch):
@@ -172,12 +174,20 @@ def test_position_isolation_and_live_reversal_execution(tmp_path, monkeypatch):
     })
     backend._positions[0].time = int((now - timedelta(minutes=20)).timestamp())
     tick.bid, tick.ask = 1.10122, 1.10134
-    monkeypatch.setattr(monitoring, "reversal_evidence", lambda *args: STRONG)
+    monkeypatch.setattr(monitoring, "reversal_evidence", lambda *args: STRONG if tick.time > now.timestamp() else ReversalEvidence())
     monitor = orch.position_monitor
-    monitor.management = TradeManagementSettings()
+    monitor.management = TradeManagementSettings(dynamic_management_enabled=False)
     stub_history = setup_bars("nr7")
-    monkeypatch.setattr(monitor._analyzer, "analyze_timeframe", lambda *args: object())
-    for offset in (0, 0, 5):
+    analyze = monitor._analyzer.analyze_timeframe
+
+    def closed_structure(timeframe, frame):
+        report = analyze(timeframe, frame)
+        swing = SwingPoint(len(frame) - 4, (now - timedelta(minutes=10)).isoformat(), 1.1005, "LOW", "HL")
+        return replace(report, indicators=replace(report.indicators, atr_14=.0002),
+                       structure=replace(report.structure, swings=[swing]))
+
+    monkeypatch.setattr(monitor._analyzer, "analyze_timeframe", closed_structure)
+    for offset in (0, 0, 5, 10):
         evaluation_time = now + timedelta(minutes=offset)
         closed = pd.Timestamp(evaluation_time).floor("5min") - timedelta(minutes=5)
         stub_history["timestamp"] = pd.date_range(end=closed, periods=len(stub_history), freq="5min")
@@ -227,8 +237,9 @@ def test_backtest_replays_same_reversal_policy_and_charges_costs(spec, monkeypat
 
     monkeypatch.setattr(SignalEngine, "evaluate", evaluate)
     monkeypatch.setattr(replay, "reversal_evidence", lambda *args: STRONG)
-    settings = AppSettings(trade_management=TradeManagementSettings(breakeven_enabled=False))
-    engine = BacktestEngine(settings=settings)
+    settings = AppSettings(trade_management=TradeManagementSettings(breakeven_enabled=False, dynamic_management_enabled=False))
+    settings.risk.partial_tp_enabled = False
+    engine = BacktestEngine(settings=settings, load_saved_settings=False)
     result = engine.run(frames, get_instrument_definition("EURUSD"), spec, BacktestConfig(slippage_points=0))
     # The synthetic fixture is shorter than the default replay warmup.
     assert result.trades == []
@@ -236,11 +247,11 @@ def test_backtest_replays_same_reversal_policy_and_charges_costs(spec, monkeypat
                         BacktestConfig(warmup_bars=30, slippage_points=1))
     assert len(result.trades) == 1
     trade = result.trades[0]
-    assert trade.exit_reason == "REVERSAL"
+    assert trade.exit_reason == "REVERSAL", trade.management_history
     assert pd.Timestamp(trade.exit_time) == now + timedelta(minutes=10)
     assert trade.commission < 0 and trade.net_profit < trade.gross_profit
     assert trade.entry_price == 1.10013
-    assert trade.tp_price == target_price("BUY", trade.entry_price, trade.sl_price, 3, spec, maximum=3)
+    assert trade.tp_price == 1.10212
     assert trade.exit_evidence["confidence"] == STRONG.confidence
     assert trade.exit_evidence["confirmations"] == 2
     assert trade.agreeing_strategies == ("nr7", "donchian")
@@ -255,7 +266,7 @@ def test_backtest_replays_same_reversal_policy_and_charges_costs(spec, monkeypat
     assert stopped.net_profit < 0
 
 
-def test_live_target_reanchors_to_verified_fill(tmp_path, monkeypatch):
+def test_live_structural_target_survives_fill_slippage(tmp_path, monkeypatch):
     backend = MockMT5Backend()
     settings = AppSettings(base_dir=tmp_path)
     settings.sessions.enforce_sessions = False
@@ -288,13 +299,12 @@ def test_live_target_reanchors_to_verified_fill(tmp_path, monkeypatch):
     result = orch.executor.execute_signal(signal, mapped, now_utc=backend._now)
     assert result.executed
     assert result.executed_price > entry
-    modification = backend.sent_requests[-1]
-    assert modification["action"] == 6 and modification["position"] == result.ticket
-    assert modification["tp"] == target_price("BUY", result.executed_price, stop, 2.25, mapped.spec, maximum=3)
+    entry_request, = backend.sent_requests
+    assert entry_request["tp"] == backend._positions[-1].tp == mapped.spec.normalize_price(signal.tp1_price)
 
     # Duplicate protection survives executor restart and rejects an opposite setup in the same hour.
-    backend.simulate_position_close(result.ticket, modification["tp"])
+    backend.simulate_position_close(result.ticket, entry_request["tp"])
     other = replace(signal, signal_id="opposite", direction="SELL", decision=SignalDecision.SELL,
-                    sl_price=entry + 0.002)
+                    sl_price=entry + 0.002, tp1_price=entry - 0.004)
     orch.executor._recent_signal_keys.clear()
     assert "Duplicate" in orch.executor.execute_signal(other, mapped, now_utc=backend._now).message

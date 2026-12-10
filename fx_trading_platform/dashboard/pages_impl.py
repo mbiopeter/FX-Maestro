@@ -985,23 +985,16 @@ def _strategy_settings(st: Any, orch: TradingOrchestrator) -> None:
 
 def _trade_management_settings(st: Any, orch: TradingOrchestrator) -> None:
     model = orch.settings.trade_management
-    st.caption(
-        "Targets use the signal score. Weak (below 80) uses the minimum, medium (80 to below 90) uses the midpoint, "
-        "and strong (90 or above) uses the maximum. Portfolio and instrument minimums still apply."
-    )
+    st.caption("Stop-loss and take-profit use market structure. ATR settings control spacing around structural levels.")
     with st.form("trade_management_settings"):
         left, right = st.columns(2)
         enabled = left.checkbox("Enable intelligent reversal exits", model.reversal_enabled)
-        activation = left.number_input("Activation profit (R)", 0.1, 10.0, float(model.activation_r), 0.1)
         threshold = left.number_input("Minimum reversal confidence", 50, 100, model.reversal_confidence)
         minimum = right.number_input("Minimum evidence types", 2, 7, model.minimum_evidence)
         bars = right.number_input("Consecutive confirming M5 candles", 2, 5, model.confirmation_bars)
         breakeven = right.checkbox("Enable break-even protection", model.breakeven_enabled)
         adaptive = left.checkbox("Enable adaptive position management", model.adaptive_management_enabled)
         shadow = right.checkbox("Compare setup-specific exits", model.setup_thesis_shadow_enabled)
-        target_left, target_right = st.columns(2)
-        target = target_left.number_input("Minimum take-profit target (R)", 1.0, 10.0, float(model.target_rr), 0.1)
-        maximum_target = target_right.number_input("Maximum take-profit target (R)", 1.0, 10.0, float(model.max_target_rr), 0.1)
         with st.expander("Dynamic management"):
             dynamic = st.checkbox("Enable dynamic position management", model.dynamic_management_enabled,
                                   help="Requires adaptive management. The existing policy applies when this is off.")
@@ -1012,25 +1005,20 @@ def _trade_management_settings(st: Any, orch: TradingOrchestrator) -> None:
             early_loss = b.checkbox("Enhanced losing thesis exit", model.early_loss_exit_enabled)
             ha = a.checkbox("Require Heikin-Ashi confirmation", model.require_heikin_ashi)
             momentum = b.checkbox("Require momentum confirmation", model.require_momentum)
-            cap = a.number_input("Expansion cap (R, 0 for no cap)", min_value=0., value=model.expansion_max_r, step=.5)
-            approach = b.number_input("Evaluate within this distance of TP (R)", .01, 2., model.expansion_approach_r, .05)
-            extension_step = a.number_input("Minimum TP expansion (R)", .01, 5., model.expansion_step_r, .05)
-            stop_step = b.number_input("Minimum SL improvement (R)", .01, 2., model.stop_improvement_r, .05)
+            approach = b.number_input("Evaluate within this distance of TP (ATR)", .01, 5., model.expansion_approach_atr, .05)
+            extension_step = a.number_input("Minimum TP expansion (ATR)", .01, 5., model.expansion_step_atr, .05)
+            stop_step = b.number_input("Minimum SL improvement (ATR)", .01, 5., model.stop_improvement_atr, .05)
             buffer = a.number_input("Structure buffer (ATR)", .01, 3., model.structure_buffer_atr, .05)
         if st.form_submit_button("Save trade management settings", type="primary"):
-            if maximum_target < max(target, orch.settings.risk.min_risk_reward):
-                st.error("Maximum take-profit target must be at least the minimum target and the portfolio minimum.")
-                return
             updated = type(model)(
-                reversal_enabled=enabled, activation_r=activation, reversal_confidence=threshold,
-                minimum_evidence=minimum, confirmation_bars=bars, breakeven_enabled=breakeven, target_rr=target,
-                max_target_rr=maximum_target,
+                reversal_enabled=enabled, reversal_confidence=threshold,
+                minimum_evidence=minimum, confirmation_bars=bars, breakeven_enabled=breakeven,
                 adaptive_management_enabled=adaptive,
                 setup_thesis_shadow_enabled=shadow,
                 dynamic_management_enabled=dynamic, dynamic_tp_enabled=expand, progressive_stop_enabled=lock,
                 early_profit_exit_enabled=early_profit, early_loss_exit_enabled=early_loss,
-                require_heikin_ashi=ha, require_momentum=momentum, expansion_max_r=cap,
-                expansion_approach_r=approach, expansion_step_r=extension_step, stop_improvement_r=stop_step,
+                require_heikin_ashi=ha, require_momentum=momentum,
+                expansion_approach_atr=approach, expansion_step_atr=extension_step, stop_improvement_atr=stop_step,
                 structure_buffer_atr=buffer,
             )
             orch.repository.set_config("trade_management", updated.model_dump(), updated_by="dashboard")
@@ -1051,8 +1039,7 @@ def _risk_settings(st: Any, orch: TradingOrchestrator) -> None:
         ("daily_loss_limit_pct", "Daily Loss Limit (%)", 0.5, 25.0, 0.5),
         ("max_drawdown_pct", "Max Drawdown Limit (%)", 1.0, 50.0, 0.5),
         ("max_consecutive_losses", "Max Consecutive Losses", 1, 20, 1),
-        ("min_risk_reward", "Minimum Reward-to-Risk Ratio", 1.0, 10.0, 0.1),
-        ("breakeven_trigger_r", "Break-even Trigger (R)", 0.5, 3.0, 0.1),
+        ("min_risk_reward", "Minimum reward-to-risk for entry", 1.0, 10.0, 0.1),
         ("partial_tp_close_ratio", "Partial Take-profit Close Fraction", 0.1, 0.9, 0.05),
     )
     with st.form("portfolio_risk_configuration"):
@@ -1140,19 +1127,14 @@ def _portfolio_risk_guide(st: Any) -> None:
             "If the limit is 4 and the four most recent closed trades checked by the bot lost money, it blocks the next entry.",
         ),
         (
-            "Minimum Reward-to-Risk Ratio",
-            "Sets the minimum take-profit distance relative to the stop distance. A higher Trade Management target or Gold minimum can raise it.",
-            "A 2.0 minimum with a 20-pip stop requires a target at least 40 pips from entry.",
-        ),
-        (
-            "Break-even Trigger (R)",
-            "Sets when the bot can move the stop to the entry price. Break-even must be enabled in Trade Management, and the stop must meet broker rules.",
-            "With a 20-pip initial stop distance, a 1.0R trigger becomes eligible after a 20-pip move in your favor.",
+            "Minimum reward-to-risk for entry",
+            "Rejects setups that offer too little room to the structural target for the structural stop distance.",
+            "With a 2.0 minimum and a 20-pip structural stop, a target 35 pips away causes the entry to be skipped.",
         ),
         (
             "Enable Partial Take-profit",
-            "Allows a one-time partial exit at +1.5R when the broker supports the resulting lot sizes.",
-            "With a 20-pip initial stop distance, the position becomes eligible for a partial exit after a 30-pip move in your favor.",
+            "Allows a one-time partial exit near a structural objective or after confirmed opposition when broker volumes permit it.",
+            "A position can qualify as it approaches opposing liquidity at a swing level.",
         ),
         (
             "Partial Take-profit Close Fraction",

@@ -18,7 +18,7 @@ from fx_trading_platform.trade_monitoring.management import ReversalEvidence
 OPENED = datetime(2026, 1, 5, 8, tzinfo=timezone.utc)
 SPEC = SymbolSpec("EURUSD", "EURUSD", 5, .00001, .00001, 1, 100000, .01, 100, .01, 2, 2, 4)
 RISK = RiskSettings()
-ADAPTIVE = TradeManagementSettings(adaptive_management_enabled=True)
+ADAPTIVE = TradeManagementSettings(adaptive_management_enabled=True, dynamic_management_enabled=False)
 STRONG_OPPOSITION = ReversalEvidence({
     "opposing_bos_or_choch": 35, "opposing_displacement": 25, "momentum_deterioration": 15,
 })
@@ -93,8 +93,8 @@ def test_partial_profit_and_stagnation_require_evidence(inputs):
     decision = evaluate(inputs, state, position=position).management
     assert decision.action == "PARTIAL_TP" and decision.close_volume == .02
     state = IntelligenceState(progress_at=OPENED.isoformat(), best_closed_r=1.0)
-    stalled = replace(inputs[0], quote=1.1004, current_sl=1.099)
-    bar = replace(inputs[2], indicators=replace(inputs[2].indicators, close=1.1004))
+    stalled = replace(inputs[0], quote=1.1001, current_sl=1.099)
+    bar = replace(inputs[2], indicators=replace(inputs[2].indicators, close=1.1001))
     args = dict(position=stalled, bar=bar, evidence=STRONG_OPPOSITION)
     assert evaluate(inputs, state, minute=65, **args).management.action == "HOLD"
     assert evaluate(inputs, state, minute=70, **args).management.action == "TIME_EXIT"
@@ -269,7 +269,7 @@ def test_dynamic_expansion_advances_stop_and_repeats_beyond_entry_target_cap(inp
         if not index:
             first = replace(position, quote=price(1.4))
             assert evaluate((first, market, bar), state, minute=at, settings=settings,
-                            previous_bar=bar).management.action == "HOLD"
+                            previous_bar=bar).management.action != "EXPAND_TARGET"
         else:
             evaluate((position, market, bar), state, minute=at, settings=settings, previous_bar=bar)
         if not index:

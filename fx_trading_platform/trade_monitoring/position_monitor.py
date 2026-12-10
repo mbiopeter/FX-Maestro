@@ -230,7 +230,7 @@ class PositionMonitor:
         report = self._intelligence.compare(
             self.management, self._risk, state,
             ManagedTrade(pos.direction, pos.price_open, initial_sl, pos.sl, pos.tp, quote, pos.volume, pos.time,
-                         bool(metadata.get("partial_taken")), entry.get("thesis_level"), entry.get("minimum_target_r", 0.0),
+                         bool(metadata.get("partial_taken")), entry.get("thesis_level"),
                          entry.get("signal_evidence", {}).get("position_thesis")),
             context, snap.spec, now,
             spread_ok=0 < snap.spread_pips_or_points <= mapped.definition.max_spread_pips_or_points,
@@ -260,7 +260,7 @@ class PositionMonitor:
         self._repo.initialize_position_intelligence(trade_id, {
             "entry_reason": signal.get("reason"), "signal_score": signal.get("score"),
             "signal_evidence": evidence, "entry_analysis": analysis, "entry_market": describe_market(context) if context else None,
-            "thesis_level": level, "minimum_target_r": float(evidence.get("minimum_target_rr") or 0),
+            "thesis_level": level,
             "provenance": "entry-time inputs" if context else "recovered ledger evidence",
             "account_binding": [account.login, account.server] if account else None,
         }, as_of.isoformat())

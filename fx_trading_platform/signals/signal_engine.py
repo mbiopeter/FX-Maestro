@@ -15,7 +15,7 @@ from fx_trading_platform.fundamental_analysis.fundamental_engine import Instrume
 from fx_trading_platform.gold_analysis.gold_engine import GoldIntelligenceReport
 from fx_trading_platform.market_data.data_service import MarketSnapshot
 from fx_trading_platform.signals.entry_confirmation import EntryConfirmationResult, EntryConfirmer
-from fx_trading_platform.signals.sl_tp_calculator import SLTPCalculator, SLTPPlan, graded_target
+from fx_trading_platform.signals.sl_tp_calculator import SLTPCalculator, SLTPPlan
 from fx_trading_platform.strategies import BaseStrategy, StrategyResult, enabled_strategies
 from fx_trading_platform.strategies.additional import CandleStrategy
 from fx_trading_platform.technical_analysis.mtf_analyzer import MarketCondition, MTFAnalysisResult
@@ -86,9 +86,7 @@ class SignalEngine:
         news_blackout: tuple[bool, str | None] = (False, None),
         min_risk_reward: float = 2.0,
         mode: TradingMode = TradingMode.DEMO,
-        target_rr: float = 2.0,
         now_utc: datetime | None = None,
-        max_target_rr: float | None = None,
     ) -> UnifiedSignal:
         now_iso = (now_utc or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
         sig_id = f"sig-{defn.canonical}-{uuid.uuid4().hex[:10]}"
@@ -174,7 +172,6 @@ class SignalEngine:
 
         # SL/TP calculation
         instrument_floor = max(min_risk_reward, gold_report.min_rr_required if gold_report else min_risk_reward)
-        minimum_target = max(target_rr, instrument_floor)
         plan_inputs = dict(
             direction=direction,
             entry_price=entry_conf.entry_price,
@@ -184,10 +181,8 @@ class SignalEngine:
             respect_invalidation=lead.strategy_name in new_engine_names,
             gold_sl_buffer=gold_report.sl_buffer_dollars if gold_report else None,
         )
-        # Score against a fixed reference to keep target length from boosting its own grade.
-        reference_target = 2.0 if max_target_rr is not None else target_rr
         sl_tp: SLTPPlan = self.sl_tp_calculator.calculate(
-            **plan_inputs, min_risk_reward=instrument_floor, target_rr=reference_target,
+            **plan_inputs, min_risk_reward=instrument_floor,
         )
 
         # Countertrend enforcement: requires reversal confirmation & higher score threshold
@@ -291,18 +286,6 @@ class SignalEngine:
         }
         total_score = round(min(100.0, sum(breakdown.values())), 2)
         threshold = self.settings.countertrend_min_score if (is_countertrend or fund_conflicts) else self.settings.min_signal_score
-        target_evidence = {}
-        if max_target_rr is not None:
-            if minimum_target > max_target_rr:
-                safety_failures.append(f"Required minimum target {minimum_target:g}R exceeds maximum {max_target_rr:g}R")
-            else:
-                grade, selected_target = graded_target(total_score, minimum_target, max_target_rr)
-                sl_tp = self.sl_tp_calculator.calculate(
-                    **plan_inputs, min_risk_reward=minimum_target, target_rr=selected_target,
-                    max_target_rr=max_target_rr,
-                )
-                target_evidence = {"entry_strength": grade, "target_rr": selected_target,
-                                   "minimum_target_rr": minimum_target, "maximum_target_rr": max_target_rr}
         if not sl_tp.valid:
             safety_failures.append(sl_tp.reason)
 
@@ -347,7 +330,8 @@ class SignalEngine:
             "gold_report": gold_report.__dict__ if gold_report else None,
             "score_breakdown": breakdown,
             "safety_failures": safety_failures,
-            **target_evidence,
+            "structural_target_basis": sl_tp.target_basis,
+            "minimum_target_rr": instrument_floor,
         }
 
         return UnifiedSignal(

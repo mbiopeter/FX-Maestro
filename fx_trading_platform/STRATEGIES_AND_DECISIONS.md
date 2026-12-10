@@ -72,11 +72,11 @@ See the [fundamental engine](fundamental_analysis/fundamental_engine.py), [curre
 
 See the [signal engine](signals/signal_engine.py), [entry confirmer](signals/entry_confirmation.py), and [order executor](execution/order_executor.py).
 
-### Take-profit by entry strength
+### Structural entry bracket
 
-Under **Settings → Trade Management**, set the minimum and maximum take-profit targets. The bot grades the unified score as weak below 80, medium from 80 to below 90, or strong at 90 and above. With the default range, the targets are 1.5R, 2.25R and 3R. Entry approval still requires the normal signal threshold and checks.
+The stop uses the setup's invalidation proposal, a confirmed swing or a protective supply/demand boundary with room for volatility. The target uses forward swing, liquidity or zone levels. In price discovery the policy can project a confirmed swing range beyond its breached boundary.
 
-The midpoint uses the effective minimum after applying portfolio and instrument floors. The bot skips an entry when its required minimum exceeds the configured maximum or broker tick sizes leave no valid target in the range. Live execution and replay both anchor the target to the fill and initial stop. The setting applies to new trades.
+The portfolio and instrument reward-to-risk floors reject unsuitable brackets. The signal score still governs entry approval. DEMO, LIVE and replay keep the structural prices and recheck their validity at the executable entry quote.
 
 ## Review decisions and replay behavior
 

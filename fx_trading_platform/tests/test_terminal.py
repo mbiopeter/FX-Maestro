@@ -238,9 +238,10 @@ def test_dashboard_routes_and_live_data(tmp_path, monkeypatch):
     click_setting("Save strategy settings")
     assert orch.repository.get_config("signal_settings")["enabled_strategies"]["donchian"]
 
-    next(widget for widget in app.number_input if widget.label == "Activation profit (R)").set_value(1.2)
+    assert not any(widget.label.endswith("(R)") for widget in app.number_input)
+    next(widget for widget in app.number_input if widget.label == "Structure buffer (ATR)").set_value(1.2)
     click_setting("Save trade management settings")
-    assert orch.position_monitor.management.activation_r == 1.2
+    assert orch.position_monitor.management.structure_buffer_atr == 1.2
 
 
 def test_paginated_signals_and_historical_trade_chart(tmp_path, monkeypatch):

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from math import floor, isclose
+from math import floor
 
 from fx_trading_platform.config.settings import RiskSettings, TradeManagementSettings
 from fx_trading_platform.mt5.models import SymbolSpec
@@ -84,15 +84,13 @@ def decide_management(
     *, direction: str, entry: float, initial_sl: float, current_sl: float, target: float,
     quote: float, spec: SymbolSpec, spread_ok: bool, volume: float,
     partial_taken: bool, bar_key: str = "", evidence: ReversalEvidence | None = None,
-    contiguous: bool = True,
+    contiguous: bool = True, reversal_ready: bool = False, breakeven_ready: bool = False, partial_ready: bool = False,
 ) -> ManagementDecision:
     evidence = evidence or ReversalEvidence()
     side = 1 if direction == "BUY" else -1
     distance = side * (entry - initial_sl)
     current_r = side * (quote - entry) / distance if distance > 0 else 0.0
-    if settings.reversal_enabled and distance > 0 and spread_ok and (
-        current_r >= settings.activation_r or isclose(current_r, settings.activation_r, abs_tol=1e-9)
-    ):
+    if settings.reversal_enabled and distance > 0 and spread_ok and current_r > 0 and reversal_ready:
         state.activated = True
     active = state.activated and current_r > 0
     technical = {"opposing_bos_or_choch", "opposing_price_action",
@@ -119,14 +117,14 @@ def decide_management(
         be = spec.normalize_price(entry)
         minimum = max(spec.min_stop_distance(), spec.trade_freeze_level * spec.point)
         if (
-            settings.breakeven_enabled and current_r + 1e-9 >= risk.breakeven_trigger_r
+            settings.breakeven_enabled and current_r > 0 and breakeven_ready
             and (current_sl == 0 or side * (be - current_sl) > 0)
             and side * (quote - be) > minimum
             and (not target or side * (target - quote) > minimum)
             and (current_sl == 0 or side * (quote - current_sl) > minimum)
         ):
             return ManagementDecision("BREAKEVEN", current_r, evidence, state.consecutive, stop=be)
-        if risk.partial_tp_enabled and not partial_taken and current_r + 1e-9 >= 1.5:
+        if risk.partial_tp_enabled and not partial_taken and current_r > 0 and partial_ready:
             steps = floor(volume * risk.partial_tp_close_ratio / spec.volume_step + 1e-9)
             size = round(steps * spec.volume_step, 8)
             if size >= spec.volume_min and round(volume - size, 8) >= spec.volume_min:

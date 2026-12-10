@@ -17,7 +17,7 @@ from fx_trading_platform.market_data.data_service import MarketDataService
 from fx_trading_platform.mt5.client import MT5Client
 from fx_trading_platform.mt5.symbol_mapper import MappedSymbol
 from fx_trading_platform.risk_management.risk_manager import PortfolioRiskManager, RiskValidationResult
-from fx_trading_platform.signals.sl_tp_calculator import graded_target, target_price
+from fx_trading_platform.signals.sl_tp_calculator import entry_reward_to_risk
 from fx_trading_platform.signals.signal_engine import SignalDecision, UnifiedSignal
 
 logger = logging.getLogger("fx_trading_platform.execution")
@@ -110,24 +110,20 @@ class OrderExecutor:
         spec = snapshot.spec
         intended_entry = signal.entry_price
         live_entry = spec.normalize_price(snapshot.tick.ask if signal.direction == "BUY" else snapshot.tick.bid)
-        if signal.sl_price is None:
-            return ExecutionOutcome(False, None, None, 0.0, None, -1, "Missing stop-loss")
+        if signal.sl_price is None or signal.tp1_price is None:
+            return ExecutionOutcome(False, None, None, 0.0, None, -1, "Missing structural stop or target")
         sl_price = spec.normalize_price(signal.sl_price)
         side = 1 if signal.direction == "BUY" else -1
         quote = snapshot.tick.bid if side == 1 else snapshot.tick.ask
-        if sl_price <= 0 or side * (quote - sl_price) <= spec.min_stop_distance():
-            return ExecutionOutcome(False, None, None, 0.0, None, -1, "Stop violates broker distance")
-        minimum = max(self.settings.trade_management.target_rr, self.settings.risk.min_risk_reward,
+        minimum = max(self.settings.risk.min_risk_reward,
                       float((signal.evidence.get("gold_report") or {}).get("min_rr_required", 0)))
-        maximum = self.settings.trade_management.max_target_rr
-        if minimum > maximum:
-            return ExecutionOutcome(False, None, None, 0.0, None, -1, "Required minimum target exceeds configured maximum")
-        grade, ratio = graded_target(signal.score, minimum, maximum)
-        tp_price = target_price(signal.direction, live_entry, sl_price, ratio, spec, maximum=maximum)
-        if side * (tp_price - live_entry) + 1e-10 < abs(live_entry - sl_price) * minimum:
-            return ExecutionOutcome(False, None, None, 0.0, None, -1, "No broker tick fits the configured target range")
+        tp_price = spec.normalize_price(signal.tp1_price)
+        ratio = entry_reward_to_risk(side, live_entry, quote, sl_price, tp_price, spec)
+        if ratio + 1e-6 < minimum:
+            return ExecutionOutcome(False, None, None, 0.0, None, -1,
+                                    "Structural bracket fails broker distance or minimum reward-to-risk at the current quote")
         signal = replace(signal, entry_price=live_entry, sl_price=sl_price, tp1_price=tp_price,
-                         risk_reward=round(abs(tp_price - live_entry) / abs(live_entry - sl_price), 6))
+                         risk_reward=ratio)
 
         # 5-8. Position sizing, SL/TP validation, margin & portfolio exposure
         open_positions = self._mt5.get_positions()
@@ -276,37 +272,18 @@ class OrderExecutor:
         actual_price = verified_pos.price_open if verified_pos else (result.price or live_entry)
         actual_volume = verified_pos.volume if verified_pos else (result.volume or risk_res.volume)
 
-        if verified_pos and verified_pos.sl > 0:
-            sl_price = verified_pos.sl
-            exact_tp = target_price(signal.direction, actual_price, sl_price, ratio, spec, maximum=maximum)
-            tp_price = verified_pos.tp
-            tick = self._mt5.get_tick(mapped.broker_symbol)
-            min_distance = max(spec.min_stop_distance(), spec.trade_freeze_level * spec.point)
-            close_quote = (tick.bid if side == 1 else tick.ask) if tick else 0.0
-            if exact_tp != tp_price:
-                tick_time = now_utc or datetime.now(timezone.utc)
-                pip = 0.01 if spec.digits in (2, 3) else 0.0001
-                spread_ok = bool(tick and 0 < tick.spread_price <= defn.max_spread_pips_or_points * (
-                    1.0 if defn.is_metal else pip
-                ) and abs((tick_time - tick.time).total_seconds()) <= self.settings.mt5.max_tick_age_seconds)
-                if (spread_ok and side * (exact_tp - actual_price) + 1e-10 >= abs(actual_price - sl_price) * minimum
-                    and side * (exact_tp - close_quote) > min_distance and (
-                    side * (close_quote - sl_price) > min_distance
-                ) and (not tp_price or side * (tp_price - close_quote) > min_distance)):
-                    adjusted = self._mt5.order_send({
-                        "action": 6, "position": actual_ticket, "symbol": mapped.broker_symbol,
-                        "sl": sl_price, "tp": exact_tp, "magic": self.settings.mt5.magic_number,
-                    })
-                    if adjusted.retcode == TRADE_RETCODE_DONE:
-                        tp_price = exact_tp
-                if tp_price != exact_tp:
-                    self._repo.insert_risk_event(
-                        "FILL_TARGET_ADJUSTMENT_FAILED", "WARNING", "Broker fill target adjustment unavailable",
-                        "RETAIN_BROKER_PROTECTION", defn.canonical,
-                        {"ticket": actual_ticket, "desired_tp": exact_tp, "retained_tp": tp_price},
-                    )
+        if verified_pos:
+            if (verified_pos.sl, verified_pos.tp) != (sl_price, tp_price):
+                self._repo.insert_risk_event(
+                    "FILL_BRACKET_MISMATCH", "WARNING", "Broker bracket differs from the requested structural levels",
+                    "RECORD_BROKER_PROTECTION", defn.canonical,
+                    {"ticket": actual_ticket, "requested_sl": sl_price, "requested_tp": tp_price,
+                     "verified_sl": verified_pos.sl, "verified_tp": verified_pos.tp},
+                )
+            sl_price, tp_price = verified_pos.sl, verified_pos.tp
 
-        actual_risk = abs(actual_price - sl_price) / spec.trade_tick_size * spec.trade_tick_value * actual_volume
+        risk_stop = sl_price or signal.sl_price
+        actual_risk = abs(actual_price - risk_stop) / spec.trade_tick_size * spec.trade_tick_value * actual_volume
         self._repo.insert_trade(
             {
                 "trade_id": trade_id,
@@ -327,7 +304,8 @@ class OrderExecutor:
                 "mode": signal.mode,
                 "strategy_name": signal.strategy_name,
                 "metadata": {
-                    "score": signal.score, "entry_strength": grade, "target_rr": ratio,
+                    "score": signal.score, "structural_target_basis": signal.evidence.get("structural_target_basis"),
+                    "initial_sl": risk_stop,
                     "agreeing_strategies": signal.agreeing_strategies,
                     "opportunity_key": signal.opportunity_key,
                 },

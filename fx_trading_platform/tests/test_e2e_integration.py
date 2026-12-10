@@ -94,6 +94,25 @@ def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path, monkeyp
     assert "GBPUSD" in orch.symbol_mapper.mapped_symbols
     assert "XAUUSD" in orch.symbol_mapper.mapped_symbols
 
+    analyze = orch.mtf_analyzer.analyze_all
+
+    def gold_with_room_to_target(symbol, frames):
+        result = analyze(symbol, frames)
+        if symbol != "XAUUSD":
+            return result
+        target = backend._ticks["XAUUSDm"].ask + 90
+        reports = dict(result.timeframes)
+        for timeframe in ("H1", "H4", "D1"):
+            report = reports[timeframe]
+            reports[timeframe] = replace(
+                report, structure=replace(report.structure, last_swing_high=target,
+                                          swings=[s for s in report.structure.swings if s.price >= target or s.kind == "LOW"]),
+                liquidity=replace(report.liquidity, nearest_bsl_target=target),
+                supply_demand=replace(report.supply_demand, nearest_supply=None),
+            )
+        return replace(result, timeframes=reports)
+
+    monkeypatch.setattr(orch.mtf_analyzer, "analyze_all", gold_with_room_to_target)
     evaluate = orch.signal_engine.evaluate
 
     def marginal_signal(*args, **kwargs):
