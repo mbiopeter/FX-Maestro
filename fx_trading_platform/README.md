@@ -16,7 +16,7 @@ A modular, layered automated Forex and Gold (`XAUUSD`) trading platform built wi
 - **Unified 100-Point Signal Engine & 19 Strategies**: Independent strategies (`trend_following`, `breakout_retest`, `support_resistance`, `supply_demand`, `smc`, `reversal_trading`) remain enabled by default. Thirteen additional strategies are opt-in under **Settings > Strategies**. Enabled strategies feed a single explainable scoring engine with standardized `M5`/`M1` entry confirmation and structure/ATR SL/TP calculation.
 - **Centralized Portfolio Risk & Safe Execution**. Equity-based lot sizing, aggregate open risk and exposure limits, drawdown and consecutive-loss guards, duplicate prevention, magic-number isolation, and an account type check against the selected DEMO or LIVE mode.
 - **Trade Management**. Entries use a structural stop and an objective at opposing liquidity, a swing, or a zone. Break-even, trailing, dynamic TP, partial exits and reversal monitoring are enabled for fresh configurations. Reward-to-risk filters entries and measures performance. Live monitoring and replay share the decision policy.
-- **Local TradingView-Style Chart Screenshots & SQLite Audit Trail**: Dark-theme annotated PNG charts stored in `data/screenshots/{SYMBOL}/{YYYY}/{MM}/` and linked across 15 relational SQLite tables.
+- **Local TradingView-Style Chart Screenshots & SQLite Audit Trail**. Annotated charts under `data/screenshots/` link to the signals and trades stored in SQLite.
 - **Causal Backtesting & Trading Workstation**. Run a walk-forward simulator and inspect results alongside the live dashboard, operational controls, and trade journal.
 
 ## How the bot makes trading decisions
@@ -33,7 +33,7 @@ From the project root in Windows PowerShell, with 64-bit Python 3.11–3.14 and 
 
 The launcher prepares the project virtual environment, verifies dependencies, loads configuration, connects to MT5, initializes SQLite, and starts the local dashboard and trading engine together. The engine schedules the first automatic scan after four minutes and continues every 240 seconds. Use **Controls** to pause or stop the engine. In **Settings → Portfolio Risk**, set **Max Simultaneous Trades** and select **Apply Risk Settings** to apply the cap to the running engine. Press **Ctrl+C** in the launcher console to shut down the terminal.
 
-`run.bat` follows the account already signed in to MT5. Sign in to the intended demo or real account before launching and restart FX-Maestro after changing accounts. Both account types use the same strategy, risk, and management rules. CLI invocations with an explicit `--mode` require a matching account type.
+`run.bat` follows the account already signed in to MT5, including real accounts. Sign in to the intended account before launching. Restart FX-Maestro after switching accounts in MT5. Both account types use the same strategy, risk, and management rules. See [account selection and restart recovery](FX_TRADING_BOT_OPERATIONS_MANUAL.md#6-account-selection-and-restart-recovery) for launch variants and how offline closures appear in the journal.
 
 ### Individual commands
 
@@ -44,8 +44,8 @@ The launcher prepares the project virtual environment, verifies dependencies, lo
 # 2. Check MT5, symbol discovery, public news, and DB health
 python -m fx_trading_platform.main --healthcheck
 
-# 3. Run a single DEMO-safe scan cycle
-python -m fx_trading_platform.main --once
+# 3. Run a single scan and allow orders on a matching demo account
+python -m fx_trading_platform.main --once --mode DEMO
 
 # 4. Run causal walk-forward backtest on XAUUSD
 python -m fx_trading_platform.main --backtest XAUUSD
@@ -61,7 +61,7 @@ See [FX_TRADING_BOT_IMPLEMENTATION_REPORT.md](FX_TRADING_BOT_IMPLEMENTATION_REPO
 
 See [Financial Engineering in FX-Maestro](FINANCIAL_ENGINEERING.md) for the intelligence, research, execution quality, and review workflows, and the [upgrade report](FINANCIAL_ENGINEERING_REPORT.md) for verification results and limitations.
 
-The bot refreshes setup evidence and score calibration as reviewed trade history grows. Recent, consistently adverse setup evidence can defer marginal DEMO entries. LIVE displays advisory evidence from its own history. See [Learning from completed trades](FINANCIAL_ENGINEERING.md#learning-from-completed-trades).
+Reviewed DEMO and LIVE trades contribute to the shared setup-experience filter. Consistently adverse evidence can defer marginal entries in either mode when that filter is enabled. Fills, performance reports and score calibration stay separate by ledger. See [Learning from completed trades](FINANCIAL_ENGINEERING.md#learning-from-completed-trades).
 
 See [Open-position intelligence](OPEN_POSITION_MANAGEMENT.md) for thesis monitoring, adaptive management, broker confirmation, recovery, and validation.
 
@@ -80,7 +80,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Build-Installer.ps1
 The build creates `dist\FX-Maestro-Setup.exe` with Python and the application dependencies bundled. Setup installs the Microsoft Edge WebView2 Runtime if needed and may require internet access for that step. Use `-Python` or `-InnoCompiler` to specify executable paths on your build machine.
 
 1. Run Setup as an administrator. Select **Start the FX-Maestro service automatically after Windows boots** for delayed automatic startup. Leave it unchecked to control the service manually.
-2. Create `%ProgramData%\FX-Maestro\.env` using the `.env.example` shipped in the program directory. Set the MT5 terminal path and broker account settings. The service uses the **Local Service** Windows account, which has its own MT5 profile.
+2. Create `%ProgramData%\FX-Maestro\.env` using the `.env.example` shipped in the program directory. Set the MT5 terminal path, broker account settings and matching `TRADING_MODE`. The service uses the **Local Service** Windows account, which has its own MT5 profile and configuration.
 3. Start or restart **FX-Maestro Trading Service** in Windows Services after configuring the account. For manual startup you can also run `Start-Service FXMaestro` in an administrator PowerShell session.
 4. Open FX-Maestro from Start or the desktop. While the dashboard connects, the startup window illustrates how market data flows through signal analysis, risk checks, and trade monitoring. When the dashboard opens, it fills the app window. The engine continues running when you close it.
 
@@ -106,6 +106,7 @@ The import backs up the installed database before adding closed trades and linke
 | --- | --- |
 | The startup screen reports that the service is stopped | Open `services.msc`, select **FX-Maestro Trading Service**, and start it. Review its startup type if it should start at boot. |
 | The startup animation persists | Inspect `%ProgramData%\FX-Maestro\logs`. Verify that MetaTrader 5 can initialize from the service account and that the installed `.env` points to the intended terminal and broker. |
+| `run.bat` reports a history lookup missing `date_from` and `date_to` | Use a checkout containing the production history-adapter fix in `851b0ac` or later. Startup can then look up missing positions by their MT5 position ID. |
 | The desktop window reports a WebView2 error | Check that the Microsoft Edge WebView2 Runtime is installed, then reopen FX-Maestro. |
 | The trading engine appears paused or stopped inside the dashboard | Open **Controls** and inspect the bot state. Windows service state and bot scanning state are independent. |
 

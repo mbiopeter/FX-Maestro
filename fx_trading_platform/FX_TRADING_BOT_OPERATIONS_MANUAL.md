@@ -88,7 +88,7 @@ Default conservative risk limits (configurable in `.env` or Settings):
 - Max simultaneous positions: `5`
 - Daily loss limit: `3.0%`
 - Max drawdown: `8.0%`
-- Minimum Risk/Reward: `1:2.0`
+- Minimum reward-to-risk for entry: `1.5` in the settings model, or `2.0` if you use the supplied `.env.example` value. Instrument rules can require more.
 - Max consecutive losses before guard triggers: `4`
 - Gold (`XAUUSD`) trading hours: `01:00–21:00 UTC` (excludes rollover widening) and max spread `$0.55`.
 
@@ -108,9 +108,23 @@ Use **Performance > Run Causal Historical Backtest** for a single replay or use 
 
 Replay uses the previous M5 spread when present and the broker specification as a fallback. It assumes stops execute first when OHLC touches both stop and target, applies adverse slippage to stops and market orders, and charges commission and prorated swap. It processes management at the next M5 open with information available at that time. It approximates broker margin and does not reproduce an account's changing tick values, bid/ask paths within candles, or order-book fills.
 
-## 6. Switching to LIVE Trading
+## 6. Account selection and restart recovery
 
-Sign in to the intended MetaTrader account, then run `run.bat`. The launcher uses the signed-in account and selects DEMO or LIVE before reconciling trades. Restart FX-Maestro after changing accounts. Explicit CLI `--mode` flags and the installed Windows service use configured mode matching. The same strategy, management and risk rules apply in both modes, with separate ledgers for fills and account results.
+Sign in to the intended MetaTrader account before launching. The same strategies, setup-experience filter, risk checks and management rules apply on demo and real accounts. Fills and account results stay in their respective DEMO and LIVE ledgers.
+
+| Launch method | Account selection |
+| --- | --- |
+| `.\run.bat` or `python -m fx_trading_platform.main --terminal` | Attaches without sending configured `MT5_LOGIN`, `MT5_PASSWORD` or `MT5_SERVER`. Reads the signed-in account and selects DEMO or LIVE before reconciliation. |
+| `--terminal --mode DEMO` or `--terminal --mode LIVE` | Requires an account whose type matches the explicit mode. Uses configured MT5 connection settings. |
+| Standalone `--run`, `--once`, `--dashboard` or installed Windows service | Uses its configured connection and mode, with DEMO as the mode default. The installed service uses its separate Windows account and MT5 profile. |
+
+`run.bat` binds the running process to the startup account. If you change accounts in MT5, close FX-Maestro and launch it again. The automatic launcher needs no LIVE confirmation token. The selected MT5 account still needs trading permission for orders.
+
+### Trades that close while FX-Maestro is offline
+
+At startup and on subsequent scans, FX-Maestro compares tracked open trades in the active ledger with MT5 positions. It looks up a missing position by its MT5 position ID and marks the local trade **Closed** once the entry and exit deals account for the full volume. Until the final deal appears, the next reconciliation checks again.
+
+In **Journal**, select the original execution ledger. The trade preserves gross realized P&L, commission, swap, the final exit price and time, and the broker's comment when provided. Earlier partial exits contribute to the totals. Net result and realized R use the recorded costs and original risk where available. Broker-held protection continues to apply while the application is offline. See [broker confirmation and recovery](OPEN_POSITION_MANAGEMENT.md#broker-confirmation-and-recovery) for pending amendments and [learning from completed trades](FINANCIAL_ENGINEERING.md#learning-from-completed-trades) for reviewed outcomes.
 
 ---
 
@@ -126,7 +140,10 @@ Sign in to the intended MetaTrader account, then run `run.bat`. The launcher use
 
 | Symptom | Cause | Resolution |
 |---|---|---|
-| `SAFETY BLOCK` reporting a mode mismatch | The MT5 account type differs from the selected mode | Match `TRADING_MODE` to the intended MT5 account and restart |
+| Account unavailable or `SAFETY BLOCK` after changing MT5 login | The running bot is bound to the account it started with | Restart `run.bat` with the intended account already signed in |
+| `SAFETY BLOCK` on an explicitly configured launch | The MT5 account type differs from the selected mode or trading is disabled | Check the login, selected mode and MT5 trading permission |
+| Position is absent in MT5 but remains open in Journal | The history lookup has yet to account for the entire position volume | Check MT5 account history and allow the next reconciliation to check the final deal |
+| `history_deals_get()` reports missing `date_from` and `date_to` | An older production adapter requires dates for a position-ID lookup | Use `851b0ac` or a later revision and restart |
 | `Account equity too small for min lot 0.01` | Equity * `risk_per_trade_pct` is smaller than 1 micro-lot risk at SL distance | Fund DEMO/LIVE account appropriately or review risk settings |
 | `MT5 initialize failed` | MT5 terminal not running or wrong `MT5_TERMINAL_PATH` | Launch `terminal64.exe`, log in, and enable Algo Trading |
 | News `UNAVAILABLE` | Public RSS feeds unreachable or offline | Check internet/firewall; bot continues safely without assuming neutral news |

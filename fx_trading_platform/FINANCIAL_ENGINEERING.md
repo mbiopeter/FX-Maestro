@@ -33,7 +33,16 @@ Intrabar stop and target outcomes become available for replay research at the ba
 
 Each market scan refreshes setup evidence from broker-reconciled trades with a recorded entry regime, original risk and reviewed outcome. Setup ratings use reviewed trades from both DEMO and LIVE, while their fills, financial reporting and calibration remain separate. The learner matches the lead strategy, instrument and regime, measures net results in units of original risk, and weights UTC decision days equally. The latest 180 UTC dates are divided into three chronological 60-day windows. Each needs at least ten distinct decision days. A support or caution rating requires all three windows to show the same material direction and pass a dispersion check. Sparse, mixed or aging evidence loses its influence.
 
+| Setup rating | Decision rule |
+| --- | --- |
+| **Collecting** | At least one window has fewer than ten eligible decision days. |
+| **Caution** | All three window means are below −0.10R per decision day, and the combined dispersion check supports caution. |
+| **Support** | All three window means are above +0.10R per decision day, and the combined dispersion check supports the result. |
+| **Mixed** | All windows meet the sample requirement, and neither directional rating passes. |
+
 Both DEMO and LIVE can defer otherwise approved entries when their score is below the normal approval threshold plus 2.5 points and comparable history shows caution. The added threshold is capped at 100. The original signal and reason for deferral are recorded, and the setting is available under **Settings → Strategies → Signal thresholds**. Existing entry criteria and broker controls continue to apply.
+
+For example, with an approval threshold of 80 and the experience filter enabled, a caution-rated setup scoring 81 is deferred in either execution mode. A score of 82.5 meets the experience check and proceeds to the usual entry checks. Support does not lower the approval score or increase position size. The **Journal → Post-trade reviews** section shows the outcomes that feed this process. See [startup recovery](FX_TRADING_BOT_OPERATIONS_MANUAL.md#trades-that-close-while-fx-maestro-is-offline) for closures that occur while the bot is offline.
 
 Score calibration runs automatically during scans once at least 120 reviewed observations are available and retries after 20 more observations. Models are versioned in SQLite. Automatic estimates require an accepted, in-range model fitted within the last 90 days. **Performance → Quantitative research and execution quality** lists learned setup ratings and calibration results. **Intelligence** shows evidence for the current approved signal, and **Positions** preserves evidence available at entry.
 

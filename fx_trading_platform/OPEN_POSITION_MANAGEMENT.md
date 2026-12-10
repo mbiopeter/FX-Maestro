@@ -9,9 +9,9 @@ Adaptive management, dynamic management, break-even, reversal exits, partial tak
 | Health | Meaning |
 | --- | --- |
 | **HEALTHY** | Original protection holds and available analysis lacks material opposing confirmation. A normal pullback or isolated momentum loss can leave the position healthy. |
-| **STRENGTHENING** | The position is profitable by at least 1R, with at least three supportive observations across timeframe alignment, structure, momentum and strong fundamental context. |
+| **STRENGTHENING** | The position is profitable and has at least three supportive observations across timeframe alignment, structure, momentum and strong fundamental context, with no material opposing technical evidence or recorded momentum deterioration. |
 | **DETERIORATING** | Opposing technical evidence, several weaker opposing observations, or a closed test of the original boundary calls for monitoring. |
-| **INVALIDATED** | The original stop or closer valid entry-scenario boundary has been breached on the configured number of consecutive completed M5 candles. The state persists for that position. A discretionary exit also requires confirmed opposing evidence and the existing reversal switch. |
+| **INVALIDATED** | Completed M5 candles confirmed a breach of the original stop or a closer recorded boundary, or the enabled setup-specific rule confirmed invalidation. The state persists for that position. A discretionary exit also requires confirmed opposing evidence and the reversal switch. |
 
 Evidence confidence is a deterministic strength score. The journal records the evidence and observation timestamp. When the original protective stop cannot be recovered, the assessment reports it as unavailable for automated decisions.
 
@@ -19,13 +19,24 @@ Evidence confidence is a deterministic strength score. The journal records the e
 
 1. **Emergency controls and broker protection.** A disabled mutation gate, unavailable broker state, invalid executable spread, or a quote already at the broker’s stop or target prevents a discretionary mutation. The existing emergency close control is a separate operator action. Existing account drawdown and exposure settings retain their entry-side behavior.
 2. **Confirmed exits.** With adaptive actions enabled, a confirmed thesis breach takes priority once M5 evidence satisfies the configured confirmation and reversal thresholds. The shared reversal policy remains available. A stagnation exit additionally requires at least 60 minutes without a new quarter-R improvement on closed candles and repeated opposing evidence.
-3. **Structural protection.** Break-even can move the stop to entry after a favourable structure break or a post-entry swing that supports that protection. Trailing uses a buffered higher low for a BUY or lower high for a SELL. The stop must reach entry or better and improve protection by the required ATR and tick spacing.
-4. **Profit management.** Confirmed continuation can extend TP to a further swing, liquidity or zone objective. A one-time partial exit requires proximity to a structural objective or confirmed opposition. A contraction also requires confirmed opposition. Broker spacing and volume rules apply.
-5. **Hold.** The current broker bracket remains in place when evidence is insufficient. Calendar blackouts suppress adaptive trailing and profit adjustments while eligible protective exits and break-even retain their priority.
+3. **Break-even.** A favourable structure break or a post-entry swing can justify moving the stop to entry.
+4. **Target expansion and trailing.** A confirmed continuation can extend TP to a further swing, liquidity or zone objective, with a tighter SL in the same request when a qualifying stop is available. Otherwise, standalone trailing can advance the stop behind a buffered higher low for a BUY or lower high for a SELL. The stop must reach entry or better and improve protection by the required ATR and tick spacing.
+5. **Partial profit and target adjustment.** A one-time partial exit requires proximity to a structural objective or confirmed opposition. A target contraction also requires confirmed opposition. Broker spacing and volume rules apply.
+6. **Hold.** The current broker bracket stays in place when evidence is insufficient. Calendar blackouts suppress adaptive trailing and profit adjustments while eligible exits and break-even retain their priority.
 
 ## Dynamic management
 
 **Settings > Trade Management > Dynamic management** groups the switches and ATR spacing. The portfolio reward-to-risk minimum is an entry filter. R remains available to measure outcomes and excursions.
+
+| Setting | Fresh configuration |
+| --- | --- |
+| Reversal confidence, evidence types and consecutive completed M5 candles | 65 points, 3 types and 2 candles |
+| Distance from TP at which expansion is considered | 1.5 M5 ATR |
+| Minimum TP expansion and minimum SL improvement | 0.5 M5 ATR each, with a one-tick floor |
+| Structure buffer | 0.5 M5 ATR, with a two-tick floor |
+| Partial take-profit | Enabled in **Portfolio Risk**, with 50% of the position requested once, subject to legal broker volumes |
+
+ATR measures typical price movement. One R represents the original risk distance for price tracking or the original risk amount for realized performance. Earlier saved R-based controls no longer set bracket prices. Existing saved switches still control which actions are enabled.
 
 - **Extend an approaching target.** The default evaluation window starts 1.5 M5 ATR before the existing TP. The required consecutive completed M5 candles must support continuation through directional structure, Heikin-Ashi bodies and wicks, MACD and directional strength, and acceptable volatility. The next objective comes from H1/H4/D1 swing, liquidity or zone levels. The minimum extension defaults to half an ATR, with a floor of one tick.
 - **Protect profits.** A confirmed post-entry higher low for a BUY or lower high for a SELL can advance the SL. The default buffer is half an M5 ATR, with a floor of two ticks. The minimum improvement defaults to half an ATR. A qualifying extension can advance SL and TP in one MT5 request. If a fresh structural stop is unavailable, an extension requires an already profitable broker stop.
@@ -51,6 +62,8 @@ In replay, **Setup thesis exit comparison** reports the first closing disagreeme
 The management executor routes every mutation through the centralized position risk gate and MT5 preflight. Before transmission it rechecks the exact broker position, account identity and trading authorization, refreshes the executable quote, and checks the emergency gate. Stop and target changes require a broker position read-back showing the requested prices. Reductions require position-specific closing deals linked by the broker deal ID or request tag and a broker volume read consistent with the reduction. Verified partial fills record the actual volume. A confirmed partial take counts as the planned partial even when the broker fills less than requested.
 
 Each mutation has a durable intent keyed by trade, action and evaluation window. Pending and uncertain intents block additional requests for that position. Restart recovery reads broker state and deals and can resolve a lost acknowledgement without resending. When broker evidence remains incomplete, the intent stays uncertain and the panel shows it. Automatic expiry or operator override for unresolved intents is outside this implementation. Broker-held SL and TP continue to apply while the application is disconnected.
+
+For a position that has fully closed while the bot was offline, see [trades that close while FX-Maestro is offline](FX_TRADING_BOT_OPERATIONS_MANUAL.md#trades-that-close-while-fx-maestro-is-offline). A completed last deal closes the ledger record. Confirmation of a pending amendment is tracked separately from settlement of the trade.
 
 ## Implementation report
 

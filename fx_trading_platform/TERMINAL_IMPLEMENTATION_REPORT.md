@@ -6,7 +6,7 @@ Run `.\run.bat` from the repository root. The batch file prepares the project vi
 
 The automatic cadence is 240 seconds from scheduler startup and remains at 240 seconds after an operator stop and restart. APScheduler coalesces missed runs and permits one running scheduled job. A second launcher or continuous scheduler targeting the same database is rejected by an OS file lease. A separate per-database scan lease and an in-process lock cover manual and scheduled scans, including scans from another CLI process. The OS releases the leases when a process exits.
 
-Startup defaults to DEMO. LIVE startup requires a matching MT5 account. The existing trade execution checks remain in place. The orchestrator's MT5 adapter also checks account type at order submission, which applies the mode match to position-management orders and explicitly requested closes. Strategies, signal scoring, position sizing, risk limits, historical simulation, and the SQLite schema retain their existing implementations.
+The source launcher derives DEMO or LIVE from the MT5 account signed in at startup and binds the process to that login and server. Explicit mode and service launches require the configured account type to match. The MT5 adapter checks account identity where bound, mode and trading permission at order submission, including position-management orders and operator-requested closes. The production history adapter supports position-ID and date-range lookups, so startup reconciliation can recover a closure before scheduled scanning begins. See the [operator workflow](FX_TRADING_BOT_OPERATIONS_MANUAL.md#6-account-selection-and-restart-recovery).
 
 ## Dashboard
 
@@ -35,6 +35,8 @@ Streamlit timed fragments update the quotes, overview, positions, and news/calen
 | `TERMINAL_IMPLEMENTATION_REPORT.md` | Architecture, verification and limitations. |
 
 ## Verification
+
+The account-selection and history-adapter update in `851b0ac` passed 121 tests, including source entry-point startup against simulated signed-in DEMO and LIVE accounts through the production MT5 adapter. Both cases recovered a trade closed while the bot was offline. The earlier terminal-upgrade checks below describe their original test run.
 
 | Check | Result |
 | --- | --- |

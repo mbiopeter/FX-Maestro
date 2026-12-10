@@ -5,7 +5,7 @@
 This report documents the architecture, implemented modules, analytical models, safety controls, verification results, and known limitations of the `fx_trading_platform` automated Forex and Gold (`XAUUSD`) trading system.
 
 - **Environment**: Windows, Python 3.14.10 (`.venv`), `MetaTrader5==5.0.6231`, `pandas==3.1.2`, `numpy==2.5.5`, `pydantic==2.14.4`, `streamlit==1.68.0`, `plotly==7.2.0`, `mplfinance==0.12.10b0`, `matplotlib==3.11.2`, `apscheduler==3.11.3`, `pytest==9.2.0`.
-- **Execution Safety**: `TradingMode.DEMO` is strictly the default. When connected to the live `ExnessKE-MT5Real9` terminal (`trade_mode=2`), `OrderExecutor` enforces a hard `SAFETY BLOCK` preventing any order submission unless `TRADING_MODE=LIVE` is selected for that account.
+- **Execution safety**. The source launcher selects DEMO or LIVE from the signed-in MT5 account. Explicit mode and service launches require the configured mode to match the account. Order execution checks the mode before transmission. See the [current startup workflow](FX_TRADING_BOT_OPERATIONS_MANUAL.md#6-account-selection-and-restart-recovery).
 
 ---
 
@@ -112,7 +112,7 @@ BUY and SELL rules mirror each other. Rules and regime labels use closed M15 dat
 
 ### Reversal scoring and execution
 
-The shared policy uses structural stop and target prices, rounded to the broker tick grid. The executor sizes from refreshed executable prices and checks that the existing structural bracket still passes broker and reward-to-risk rules. It records verified post-fill protection. Ticket, symbol, magic number, tradability, spread, and broker stop/freeze limits guard position operations. DEMO remains the default and a matching LIVE mode is required for real-account operations.
+The shared policy uses structural stop and target prices, rounded to the broker tick grid. The executor sizes from refreshed executable prices and checks that the existing structural bracket still passes broker and reward-to-risk rules. It records verified post-fill protection. Ticket, symbol, magic number, account mode, tradability, spread, and broker stop/freeze limits guard position operations.
 
 The reversal score uses opposing BOS/CHoCH (35), an opposing liquidity sweep (25), opposing displacement (25) or price action (20), deteriorating MACD and RSI (15), an opposing actionable signal (15), adverse volatility expansion (10), and adverse fundamental context with adequate quality (10). It caps the score at 100 and requires technical evidence and consecutive closed candles. The same candle cannot increment the confirmation count twice. A score below threshold, an unfavorable spread, or a gap in confirmation prevents a reversal exit. The bot records the evidence and achieved R on automatic exit attempts, including broker failures.
 
