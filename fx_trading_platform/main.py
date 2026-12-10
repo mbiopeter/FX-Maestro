@@ -16,7 +16,8 @@ from fx_trading_platform.config import TradingMode, load_settings
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="FX-Maestro")
-    parser.add_argument("--mode", choices=["DEMO", "LIVE"], default=None, help="Override trading mode (DEMO default)")
+    parser.add_argument("--mode", choices=["DEMO", "LIVE"], default=None,
+                        help="Require the selected account type. The terminal defaults to the signed-in MT5 account.")
     parser.add_argument("--once", action="store_true", help="Run a single scan/analysis/execution cycle and exit")
     parser.add_argument("--run", action="store_true", help="Run continuously using APScheduler")
     parser.add_argument("--interval", type=int, default=60, help="Scheduler cycle interval in seconds")
@@ -36,7 +37,7 @@ def main() -> int:
             settings = load_settings()
             if args.mode:
                 settings.trading_mode = TradingMode(args.mode)
-            return launch_terminal(settings)
+            return launch_terminal(settings, follow_mt5_account=args.mode is None)
         except KeyboardInterrupt:
             return 0
         except Exception as exc:

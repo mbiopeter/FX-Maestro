@@ -1,6 +1,7 @@
 """Regression coverage for the shared terminal lifecycle and dashboard routes."""
 
 import json
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Event, Thread
@@ -10,10 +11,11 @@ import pytest
 from streamlit.testing.v1 import AppTest
 from streamlit.web import bootstrap
 
+from fx_trading_platform import main as cli
 from fx_trading_platform.application import terminal
 from fx_trading_platform.application.orchestrator import BotStatus, CycleSummary, TradingOrchestrator
 from fx_trading_platform.config import AppSettings, TradingMode
-from fx_trading_platform.mt5.client import TIMEFRAME_MAP
+from fx_trading_platform.mt5.client import RealMT5Backend, TIMEFRAME_MAP
 from fx_trading_platform.tests.mock_mt5 import MockMT5Backend, MockMT5Config, generate_synthetic_ohlcv
 
 
@@ -76,6 +78,59 @@ def test_service_terminal_starts_with_a_fresh_data_directory(tmp_path, monkeypat
     assert options["server_address"] == "127.0.0.1"
     assert options["server_port"] == 18753
     assert options["server_baseUrlPath"] == "fx-maestro"
+
+
+@pytest.mark.parametrize("account_type, expected_mode", [(0, TradingMode.DEMO), (2, TradingMode.LIVE)])
+def test_terminal_uses_signed_in_account_and_reconciles_offline_closure(tmp_path, monkeypatch, account_type, expected_mode):
+    configured_mode = TradingMode.DEMO if expected_mode == TradingMode.LIVE else TradingMode.LIVE
+    settings = AppSettings(base_dir=tmp_path, trading_mode=configured_mode,
+                           mt5={"login": 123, "password": "unused", "server": "unused"})
+    native = MockMT5Backend(MockMT5Config(trade_mode=account_type))
+    backend = RealMT5Backend.__new__(RealMT5Backend)
+    backend._mt5 = native
+    request = {"action": 1, "symbol": "EURUSDm", "type": 0, "volume": .02,
+               "sl": 1.083, "tp": 1.089, "magic": settings.mt5.magic_number}
+    opened = native.order_send(request)
+    native.simulate_position_close(opened.order, close_price=request["tp"], reason="TP")
+
+    original_initialize = native.initialize
+
+    def attach(**kwargs):
+        assert not {"login", "password", "server"}.intersection(kwargs)
+        return original_initialize(**kwargs)
+
+    monkeypatch.setattr(native, "initialize", attach)
+
+    def build_orchestrator(settings):
+        settings.notifications.desktop_enabled = False
+        orch = TradingOrchestrator(settings=settings, mt5_backend=backend,
+                                   news_http_getter=lambda *_: "<rss><channel></channel></rss>",
+                                   calendar_http_getter=lambda *_: "[]")
+        orch.repository.insert_trade({"trade_id": "closed-offline", "ticket": opened.order,
+                                      "magic_number": request["magic"], "symbol": "EURUSD", "broker_symbol": "EURUSDm",
+                                      "direction": "BUY", "volume": .02, "entry_price": opened.price,
+                                      "sl_price": request["sl"], "tp_price": request["tp"],
+                                      "mode": expected_mode.value, "strategy_name": "trend_following"})
+        return orch
+
+    def run_dashboard(*_):
+        orch = terminal.active_orchestrator
+        assert orch.settings.trading_mode == expected_mode
+        assert orch.position_monitor.mode == expected_mode.value
+        trade, = orch.repository.get_trades(mode=expected_mode.value)
+        assert trade["status"] == "CLOSED" and trade["profit"] == native._deals[-1].profit > 0
+        account = native.account_info()
+        account.login += 1
+        monkeypatch.setattr(native, "account_info", lambda: account)
+        assert "SAFETY BLOCK" in orch.mt5_client.order_send(request).comment
+        assert len(native.sent_requests) == 1
+
+    monkeypatch.setattr(terminal, "TradingOrchestrator", build_orchestrator)
+    monkeypatch.setattr(bootstrap, "load_config_options", lambda **_: None)
+    monkeypatch.setattr(bootstrap, "run", run_dashboard)
+    monkeypatch.setattr(cli, "load_settings", lambda: settings)
+    monkeypatch.setattr(sys, "argv", ["fx-maestro", "--terminal"])
+    assert cli.main() == 0
 
 
 def test_manual_and_scheduled_scans_do_not_overlap(tmp_path, monkeypatch):

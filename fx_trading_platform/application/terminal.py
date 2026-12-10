@@ -11,7 +11,7 @@ SCAN_INTERVAL_SECONDS = 240
 active_orchestrator: TradingOrchestrator | None = None
 
 
-def launch_terminal(settings: AppSettings, *, service: bool = False) -> int:
+def launch_terminal(settings: AppSettings, *, service: bool = False, follow_mt5_account: bool = False) -> int:
     from streamlit.web import bootstrap
 
     global active_orchestrator
@@ -22,17 +22,21 @@ def launch_terminal(settings: AppSettings, *, service: bool = False) -> int:
         raise RuntimeError("The terminal is already running for this database.")
 
     with lease:
+        if follow_mt5_account:
+            settings = settings.model_copy(update={"mt5": settings.mt5.model_copy(update={
+                "login": None, "password": None, "server": None,
+            })})
         orch = TradingOrchestrator(settings=settings)
         if service:
             orch.notifier.desktop_toasts_in_dashboard = True
         try:
             if not orch.repository.health_check()["ok"]:
                 raise RuntimeError(f"SQLite integrity check failed for {db_path}.")
-            if not orch.start(interval_seconds=SCAN_INTERVAL_SECONDS):
+            if not orch.start(interval_seconds=SCAN_INTERVAL_SECONDS, follow_mt5_account=follow_mt5_account):
                 raise RuntimeError(orch.start_error or "The trading engine failed to start.")
             active_orchestrator = orch
             print(
-                f"FX-Maestro ready for dashboard startup | {settings.trading_mode.value} | "
+                f"FX-Maestro ready for dashboard startup | {orch.settings.trading_mode.value} | "
                 f"{len(orch.symbol_mapper.mapped_symbols)} mapped instruments | "
                 f"scans every {SCAN_INTERVAL_SECONDS} seconds",
                 flush=True,

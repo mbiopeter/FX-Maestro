@@ -161,12 +161,21 @@ class TradingOrchestrator:
         self._latest_fund_summaries: dict[str, str] = {}
         self._latest_news_headlines: list[str] = []
 
-    def initialize(self) -> bool:
+    def initialize(self, *, follow_mt5_account: bool = False) -> bool:
         """Connect to MT5, discover broker symbols, and run startup position reconciliation."""
         ok = self.mt5_client.connect()
         if not ok:
             self.notifier.notify("MT5 Disconnected", self.mt5_client.last_error_msg or "Failed to connect", "ERROR")
             return False
+
+        if follow_mt5_account:
+            account = self.mt5_client.get_account_info()
+            if account is None:
+                self.mt5_client.last_error_msg = "Unable to identify the signed-in MT5 account."
+                return False
+            self.mt5_client.bind_account(account)
+            self.settings.trading_mode = TradingMode.for_account(account.is_real)
+            self.position_monitor.mode = self.settings.trading_mode.value
 
         self.symbol_mapper.discover(include_exotics=self.settings.enable_exotic_pairs)
         self.position_monitor.reconcile(manage=False)
@@ -175,7 +184,7 @@ class TradingOrchestrator:
         self._persist_control_state()
         return True
 
-    def start(self, interval_seconds: int | None = None) -> bool:
+    def start(self, interval_seconds: int | None = None, *, follow_mt5_account: bool = False) -> bool:
         """Start background trading scheduler."""
         with self._scheduler_lock:
             self.start_error = None
@@ -186,9 +195,10 @@ class TradingOrchestrator:
                     self.start_error = "A trading engine already owns this database."
                     return False
                 try:
-                    if not self.mt5_client.is_connected and not self.initialize():
-                        self.start_error = self.mt5_client.last_error_msg or "MT5 connection failed."
-                        return False
+                    if follow_mt5_account or not self.mt5_client.is_connected:
+                        if not self.initialize(follow_mt5_account=follow_mt5_account):
+                            self.start_error = self.mt5_client.last_error_msg or "MT5 connection failed."
+                            return False
                     account = self.mt5_client.get_account_info()
                     if account is None or TradingMode.for_account(account.is_real) != self.settings.trading_mode:
                         self.start_error = f"Sign in to an MT5 account matching {self.settings.trading_mode.value} mode."

@@ -33,7 +33,7 @@ From the project root in Windows PowerShell, with 64-bit Python 3.11–3.14 and 
 
 The launcher prepares the project virtual environment, verifies dependencies, loads configuration, connects to MT5, initializes SQLite, and starts the local dashboard and trading engine together. The engine schedules the first automatic scan after four minutes and continues every 240 seconds. Use **Controls** to pause or stop the engine. In **Settings → Portfolio Risk**, set **Max Simultaneous Trades** and select **Apply Risk Settings** to apply the cap to the running engine. Press **Ctrl+C** in the launcher console to shut down the terminal.
 
-The default mode is **DEMO**. For real-account execution, select `TRADING_MODE=LIVE` and sign in to the matching real MT5 account. Both modes use the same strategy, risk, and management rules. The confirmation token is obsolete.
+`run.bat` follows the account already signed in to MT5. Sign in to the intended demo or real account before launching and restart FX-Maestro after changing accounts. Both account types use the same strategy, risk, and management rules. CLI invocations with an explicit `--mode` require a matching account type.
 
 ### Individual commands
 

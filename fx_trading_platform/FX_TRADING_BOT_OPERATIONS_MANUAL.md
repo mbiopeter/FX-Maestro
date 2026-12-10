@@ -22,7 +22,7 @@ Run the launcher from the repository root. Optional overrides can go in the root
 
 ---
 
-## 3. Running in DEMO Mode (Default)
+## 3. Starting FX-Maestro
 
 Open PowerShell in the project root and run:
 
@@ -32,7 +32,7 @@ Open PowerShell in the project root and run:
 
 The launcher creates or reuses `.venv`, checks the dependency manifest and package compatibility, and installs missing dependencies. Python then loads settings, initializes and checks SQLite, connects to MT5, discovers broker instruments, refreshes intelligence, and starts the dashboard and scheduler in the same process. Open the localhost URL printed in the console if the dashboard does not open automatically.
 
-- The default mode is **DEMO**. Order submission and automated scans require the selected mode to match the MT5 account type.
+- `run.bat` follows the account signed in to MT5 at launch. It selects **DEMO** or **LIVE** before checking open positions and starting scheduled trading.
 - The scheduler starts its first scan after **240 seconds** and repeats every four minutes. Restarting the engine from **Controls** retains the cadence.
 - A scan blocked before work begins by an unavailable MT5 connection or an occupied scan lock gets one retry after 15 seconds when it fits before the next regular scan. A scan that already processed instruments is not replayed. The footer clock and countdown update every second while the dashboard is open.
 - A second launcher or scheduler targeting the same database fails with an ownership message. If a scan is already running, a competing manual scan reports that it was skipped.
@@ -110,7 +110,7 @@ Replay uses the previous M5 spread when present and the broker specification as 
 
 ## 6. Switching to LIVE Trading
 
-Sign in to a real MetaTrader account, select `TRADING_MODE=LIVE` in the environment or `--mode LIVE` at launch, and restart FX-Maestro. The selected account must have trading permission. The same strategy, management, and risk rules apply in both modes, including minimum volume and account exposure checks. Each ledger retains its own fills and account results.
+Sign in to the intended MetaTrader account, then run `run.bat`. The launcher uses the signed-in account and selects DEMO or LIVE before reconciling trades. Restart FX-Maestro after changing accounts. Explicit CLI `--mode` flags and the installed Windows service use configured mode matching. The same strategy, management and risk rules apply in both modes, with separate ledgers for fills and account results.
 
 ---
 

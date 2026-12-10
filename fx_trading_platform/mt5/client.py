@@ -105,10 +105,14 @@ class RealMT5Backend:
     def orders_get(self, **kwargs: Any) -> tuple[Any, ...] | None:
         return self._mt5.orders_get(**kwargs)
 
-    def history_deals_get(self, date_from: datetime, date_to: datetime, **kwargs: Any) -> tuple[Any, ...] | None:
-        if "position" in kwargs:
-            return self._mt5.history_deals_get(position=kwargs["position"])
-        return self._mt5.history_deals_get(date_from, date_to, **kwargs)
+    def history_deals_get(
+        self, date_from: datetime | None = None, date_to: datetime | None = None, *, position: int | None = None,
+    ) -> tuple[Any, ...] | None:
+        if position is not None:
+            return self._mt5.history_deals_get(position=position)
+        if date_from is None or date_to is None:
+            raise ValueError("A history date range or position ID is required")
+        return self._mt5.history_deals_get(date_from, date_to)
 
     def order_check(self, request: dict[str, Any]) -> Any:
         return self._mt5.order_check(request)
@@ -127,6 +131,7 @@ class MT5Client:
         self.settings = settings
         self._backend: MT5BackendProtocol = backend or RealMT5Backend()
         self._order_mode = order_mode
+        self._bound_account: tuple[int, str] | None = None
         self._connected = False
         self.last_error_msg: str | None = None
 
@@ -215,13 +220,21 @@ class MT5Client:
             build=int(getattr(raw, "build", 0)),
         )
 
+    def bind_account(self, account: AccountInfoData) -> None:
+        """Keep the current process on the same account until the next launch."""
+        self._bound_account = (account.login, account.server)
+
     def get_account_info(self) -> AccountInfoData | None:
         raw = self._backend.account_info()
         if raw is None:
             return None
+        login = int(getattr(raw, "login", 0))
+        server = str(getattr(raw, "server", ""))
+        if self._bound_account is not None and (login, server) != self._bound_account:
+            return None
         return AccountInfoData(
-            login=int(getattr(raw, "login", 0)),
-            server=str(getattr(raw, "server", "")),
+            login=login,
+            server=server,
             currency=str(getattr(raw, "currency", "USD")),
             balance=float(getattr(raw, "balance", 0.0)),
             equity=float(getattr(raw, "equity", 0.0)),
