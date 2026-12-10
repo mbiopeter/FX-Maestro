@@ -6,6 +6,7 @@ from math import isclose
 from typing import Callable
 from uuid import uuid4
 
+from fx_trading_platform.config.settings import TradingMode
 from fx_trading_platform.database.repository import TradingRepository
 from fx_trading_platform.market_data.data_service import MarketSnapshot
 from fx_trading_platform.mt5.client import MT5Client
@@ -25,12 +26,12 @@ def _equal(a: float, b: float) -> bool:
 class ManagementExecutor:
     def __init__(
         self, mt5: MT5Client, repository: TradingRepository,
-        can_manage: Callable[[], bool], permit_live: Callable[[], bool],
+        can_manage: Callable[[], bool], order_mode: Callable[[], TradingMode],
     ) -> None:
         self.mt5 = mt5
         self.repo = repository
         self.can_manage = can_manage
-        self.permit_live = permit_live
+        self.order_mode = order_mode
 
     def recover(self, trade: dict, position: PositionInfoData | None, now: datetime) -> str | None:
         pending = self.repo.pending_management_intent(trade["trade_id"])
@@ -55,7 +56,7 @@ class ManagementExecutor:
         if snapshot is None or snapshot.is_stale or not snapshot.market_open or snapshot.broker_symbol != position.symbol:
             return None
         account = self.mt5.get_account_info()
-        if not account or not account.trade_allowed or (account.is_real and not self.permit_live()):
+        if not account or not account.trade_allowed or TradingMode.for_account(account.is_real) != self.order_mode():
             return None
         buy = position.direction == "BUY"
         quote = snapshot.tick.bid if buy else snapshot.tick.ask
@@ -108,7 +109,7 @@ class ManagementExecutor:
         if not ok:
             return self._reject(trade, pending, {"retcode": code, "comment": reason}, now)
         if (not actual or not current_account or [current_account.login, current_account.server] != request_data["account"]
-                or not current_account.trade_allowed or (current_account.is_real and not self.permit_live())
+                or not current_account.trade_allowed or TradingMode.for_account(current_account.is_real) != self.order_mode()
                 or not self.can_manage()):
             return self._reject(trade, pending, {"retcode": -1, "comment": "Position or emergency state changed"}, now)
         if not (_equal(actual.sl, position.sl) and _equal(actual.tp, position.tp) and _equal(actual.volume, position.volume)):

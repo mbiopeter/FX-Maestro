@@ -18,7 +18,7 @@ from fx_trading_platform.charting import ChartScreenshotGenerator
 from fx_trading_platform.backtesting import BacktestConfig, BacktestEngine, BacktestResult, WalkForwardReport
 from fx_trading_platform.backtesting.backtest_engine import management_metrics
 from fx_trading_platform.backtesting.archived_context import archived_context_provider
-from fx_trading_platform.config import AppSettings, load_settings
+from fx_trading_platform.config import AppSettings, TradingMode, load_settings
 from fx_trading_platform.config.settings import apply_analysis_configuration
 from fx_trading_platform.config.logging_config import configure_logging
 from fx_trading_platform.currency_strength import CurrencyStrengthEngine
@@ -26,7 +26,7 @@ from fx_trading_platform.database import TradingRepository
 from fx_trading_platform.economic_calendar import EconomicCalendarService
 from fx_trading_platform.execution import OrderExecutor
 from fx_trading_platform.financial_engineering.director import FinancialAnalysis, FinancialEngineerIntelligenceDirector
-from fx_trading_platform.financial_engineering.experience import entry_experience, learn_setups
+from fx_trading_platform.financial_engineering.experience import EXECUTION_MODES, entry_experience, learn_setups
 from fx_trading_platform.financial_engineering.optimization import (
     ConfigurationProposal, StrategyPeriodChange, assess_proposal, configuration_baseline,
 )
@@ -86,7 +86,7 @@ class TradingOrchestrator:
         self.notifier = NotificationService(self.settings.notifications)
         self.mt5_client = MT5Client(
             self.settings.mt5, backend=mt5_backend,
-            live_orders_confirmed=self.settings.is_live_explicitly_confirmed,
+            order_mode=lambda: self.settings.trading_mode,
         )
         self.symbol_mapper = SymbolMapper(self.mt5_client)
         self.market_data = MarketDataService(
@@ -141,7 +141,6 @@ class TradingOrchestrator:
             management=self.settings.trade_management,
             market_data=self.market_data,
             can_manage=lambda: self.status != BotStatus.EMERGENCY_STOPPED,
-            permit_live=self.settings.is_live_explicitly_confirmed,
             clock=(lambda: datetime.now(timezone.utc)) if mt5_backend is None else None,
         )
 
@@ -189,6 +188,10 @@ class TradingOrchestrator:
                 try:
                     if not self.mt5_client.is_connected and not self.initialize():
                         self.start_error = self.mt5_client.last_error_msg or "MT5 connection failed."
+                        return False
+                    account = self.mt5_client.get_account_info()
+                    if account is None or TradingMode.for_account(account.is_real) != self.settings.trading_mode:
+                        self.start_error = f"Sign in to an MT5 account matching {self.settings.trading_mode.value} mode."
                         return False
                     if interval_seconds is not None:
                         self.scan_interval_seconds = interval_seconds
@@ -451,6 +454,13 @@ class TradingOrchestrator:
             self._last_cycle = summary
             return summary
 
+        acct = self.mt5_client.get_account_info()
+        if acct is None or TradingMode.for_account(acct.is_real) != self.settings.trading_mode:
+            summary = CycleSummary(ref_now.strftime("%Y-%m-%dT%H:%M:%SZ"), True, 0, 0, 0, 0, 0,
+                                   [f"MT5 account unavailable or does not match {self.settings.trading_mode.value} mode."])
+            self._last_cycle = summary
+            return summary
+
         if not self.symbol_mapper.mapped_symbols:
             self.symbol_mapper.discover(include_exotics=self.settings.enable_exotic_pairs)
 
@@ -472,7 +482,6 @@ class TradingOrchestrator:
         fresh_analysis: set[str] = set()
 
         # Record account snapshot
-        acct = self.mt5_client.get_account_info()
         if acct is not None:
             daily_dd, max_dd = self.risk_manager.update_equity_baselines(acct, ref_now)
             bot_pos = self.mt5_client.get_positions(magic=self.settings.mt5.magic_number)
@@ -561,7 +570,9 @@ class TradingOrchestrator:
         try:
             quantitative_rows = self.repository.get_quantitative_observations(mode, ref_now)
             cohorts = self.financial_director.quantitative.edge.cohorts(quantitative_rows, ref_now, mode)
-            experiences = learn_setups(quantitative_rows, ref_now, mode)
+            other_mode = next(candidate for candidate in EXECUTION_MODES if candidate != mode)
+            other_rows = self.repository.get_quantitative_observations(other_mode, ref_now)
+            experiences = learn_setups([*quantitative_rows, *other_rows], ref_now, EXECUTION_MODES)
         except Exception:
             logger.exception("Could not load advisory quantitative history")
             cohorts = {}
@@ -686,7 +697,7 @@ class TradingOrchestrator:
             if sig.decision in (SignalDecision.BUY, SignalDecision.SELL):
                 if learning and learning["defer"]:
                     financial_analyses[sym] = replace(
-                        financial_analyses[sym], execution_outcome="DEMO entry deferred by recent setup experience."
+                        financial_analyses[sym], execution_outcome="Entry deferred by recent setup experience."
                     )
                     continue
                 actionable += 1
@@ -845,7 +856,6 @@ class TradingOrchestrator:
         return {
             "bot_status": self.status.value,
             "trading_mode": self.settings.trading_mode.value,
-            "live_confirmed": self.settings.is_live_explicitly_confirmed(),
             "mt5_connected": self.mt5_client.is_connected,
             "mt5_server": acct.server if acct else None,
             "mt5_account_mode": ("DEMO" if acct.is_demo else "REAL") if acct else None,

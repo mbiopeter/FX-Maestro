@@ -6,7 +6,7 @@ Run `.\run.bat` from the repository root. The batch file prepares the project vi
 
 The automatic cadence is 240 seconds from scheduler startup and remains at 240 seconds after an operator stop and restart. APScheduler coalesces missed runs and permits one running scheduled job. A second launcher or continuous scheduler targeting the same database is rejected by an OS file lease. A separate per-database scan lease and an in-process lock cover manual and scheduled scans, including scans from another CLI process. The OS releases the leases when a process exits.
 
-Startup defaults to DEMO. LIVE startup requires the project's existing explicit confirmation. The existing trade execution checks remain in place. The orchestrator's MT5 adapter also checks account type at order submission, which applies the confirmation requirement to position-management orders and explicitly requested closes. Strategies, signal scoring, position sizing, risk limits, historical simulation, and the SQLite schema retain their existing implementations.
+Startup defaults to DEMO. LIVE startup requires a matching MT5 account. The existing trade execution checks remain in place. The orchestrator's MT5 adapter also checks account type at order submission, which applies the mode match to position-management orders and explicitly requested closes. Strategies, signal scoring, position sizing, risk limits, historical simulation, and the SQLite schema retain their existing implementations.
 
 ## Dashboard
 
@@ -26,7 +26,7 @@ Streamlit timed fragments update the quotes, overview, positions, and news/calen
 | `application/lease.py` | Nonblocking OS file leases for runtime ownership. |
 | `application/orchestrator.py` | Scheduler ownership, manual/scheduled scan exclusion, shutdown handling and cadence reporting. |
 | `config/settings.py` | Reads existing flat overrides from the project environment file, with process variables taking precedence. |
-| `mt5/client.py` | Applies LIVE confirmation at the shared orchestrator's broker order boundary. |
+| `mt5/client.py` | Checks the selected account mode at the shared orchestrator's broker order boundary. |
 | `dashboard/app.py` | Reuses the launcher-managed orchestrator. |
 | `dashboard/pages_impl.py` | Horizontal routes, automated refresh, quote and position updates, gold, exposure, sessions, strength and ticker. |
 | `dashboard/theme.py` | Dark terminal styling and responsive account cards. |
@@ -43,7 +43,7 @@ Streamlit timed fragments update the quotes, overview, positions, and news/calen
 | Scheduling | Real scan snapshots were written at 12:00:42 and 12:04:42 UTC. Both scans processed 28 mapped instruments. The first scan took about 3½ minutes to populate historical data. |
 | Intelligence | The live smoke database recorded eight currency-strength ranks, 44 news articles, and 104 economic events. |
 | Dashboard | Streamlit AppTest traversed all ten views, observed a quote update and verified rendered strength, news and calendar entries. |
-| Duplicate launch and unconfirmed LIVE | The Windows launcher rejected a competing instance and returned a clear error for a LIVE request without explicit confirmation. |
+| Duplicate launch and mismatched account | The Windows launcher rejected a competing instance and returns a clear error when the connected account type differs from the selected mode. |
 | Order verification | The isolated real-terminal scheduling test produced zero new execution records. Broker execution and management safety were covered with the existing mock-backed tests and a real-account send rejection test. |
 
 ## Remaining limitations

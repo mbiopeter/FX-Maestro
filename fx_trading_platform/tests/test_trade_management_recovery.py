@@ -4,15 +4,16 @@ from types import SimpleNamespace
 import pytest
 
 from fx_trading_platform.application.orchestrator import TradingOrchestrator
-from fx_trading_platform.config.settings import AppSettings
-from fx_trading_platform.tests.mock_mt5 import MockMT5Backend
+from fx_trading_platform.config.settings import AppSettings, TradingMode
+from fx_trading_platform.tests.mock_mt5 import MockMT5Backend, MockMT5Config
 from fx_trading_platform.trade_monitoring.management import ManagementDecision, ReversalEvidence
 
 
 @pytest.fixture
-def broker_trade(tmp_path):
-    backend = MockMT5Backend()
-    settings = AppSettings(base_dir=tmp_path)
+def broker_trade(tmp_path, request):
+    mode = getattr(request, "param", TradingMode.DEMO)
+    backend = MockMT5Backend(MockMT5Config(trade_mode=2 if mode == TradingMode.LIVE else 0))
+    settings = AppSettings(base_dir=tmp_path, trading_mode=mode)
     orch = TradingOrchestrator(settings, mt5_backend=backend)
     assert orch.mt5_client.connect()
     mapped = orch.symbol_mapper.discover()["EURUSD"]
@@ -27,14 +28,14 @@ def broker_trade(tmp_path):
         "trade_id": "managed", "ticket": order.order, "magic_number": settings.mt5.magic_number, "symbol": "EURUSD",
         "broker_symbol": symbol, "direction": "BUY", "volume": .04, "entry_price": 1.10012,
         "sl_price": 1.09912, "tp_price": 1.10312, "strategy_name": "smc",
-        "opened_at": backend._now.isoformat(),
+        "opened_at": backend._now.isoformat(), "mode": mode.value,
     })
     tick.ask, tick.bid = 1.10192, 1.1018
     return orch, backend, mapped
 
 
 def submit(orch, mapped, now, decision):
-    trade = orch.repository.get_open_trades("DEMO")[0]
+    trade = orch.repository.get_open_trades(orch.settings.trading_mode.value)[0]
     position = orch.mt5_client.get_positions(magic=orch.settings.mt5.magic_number)[0]
     return orch.position_monitor._executor.submit(
         trade, position, decision, (now - timedelta(minutes=5)).isoformat(), now,
@@ -47,10 +48,11 @@ def action(name, **kwargs):
     return ManagementDecision(name, 1.7, ReversalEvidence(), 0, **kwargs)
 
 
+@pytest.mark.parametrize("broker_trade", [TradingMode.DEMO, TradingMode.LIVE], indirect=True)
 def test_combined_expansion_blocks_further_requests_until_both_prices_are_verified(broker_trade, monkeypatch):
     orch, backend, mapped = broker_trade
     now = backend._now
-    trade = orch.repository.get_open_trades("DEMO")[0]
+    trade = orch.repository.get_open_trades(orch.settings.trading_mode.value)[0]
     orch.position_monitor.record_entry(trade["trade_id"], now, None, None, None)
     original_send = backend.order_send
 

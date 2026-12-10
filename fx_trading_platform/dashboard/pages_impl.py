@@ -882,8 +882,7 @@ def _page_configuration(st: Any, orch: TradingOrchestrator) -> None:
     settings = orch.settings
     st.subheader("System Configuration")
     st.caption(
-        f"Mode {settings.trading_mode.value} | LIVE confirmation "
-        f"{'present' if settings.is_live_explicitly_confirmed() else 'absent'}"
+        f"Mode {settings.trading_mode.value} | Orders require a matching MT5 account type"
     )
     risk_tab, strategy_tab, management_tab, news_tab, runtime_tab = st.tabs(
         ["Portfolio Risk", "Strategies", "Trade Management", "News & Sessions", "Runtime"]
@@ -971,7 +970,7 @@ def _strategy_settings(st: Any, orch: TradingOrchestrator) -> None:
         standard = st.number_input("Minimum signal score", 0.0, 100.0, float(signals.min_signal_score), 1.0)
         counter = st.number_input("Minimum countertrend score", 50.0, 100.0, float(signals.countertrend_min_score), 1.0)
         allow = st.checkbox("Allow confirmed countertrend setups", signals.allow_countertrend)
-        demo_filter = st.checkbox("Use recent setup experience to defer marginal DEMO entries",
+        demo_filter = st.checkbox("Use recent setup experience to defer marginal entries",
                                   signals.demo_experience_filter)
     if st.button("Save strategy settings", type="primary"):
         updated = type(signals).model_validate({
@@ -999,7 +998,7 @@ def _trade_management_settings(st: Any, orch: TradingOrchestrator) -> None:
         bars = right.number_input("Consecutive confirming M5 candles", 2, 5, model.confirmation_bars)
         breakeven = right.checkbox("Enable break-even protection", model.breakeven_enabled)
         adaptive = left.checkbox("Enable adaptive position management", model.adaptive_management_enabled)
-        shadow = right.checkbox("Compare setup-specific exits in DEMO and replay", model.setup_thesis_shadow_enabled)
+        shadow = right.checkbox("Compare setup-specific exits", model.setup_thesis_shadow_enabled)
         target_left, target_right = st.columns(2)
         target = target_left.number_input("Minimum take-profit target (R)", 1.0, 10.0, float(model.target_rr), 0.1)
         maximum_target = target_right.number_input("Maximum take-profit target (R)", 1.0, 10.0, float(model.max_target_rr), 0.1)

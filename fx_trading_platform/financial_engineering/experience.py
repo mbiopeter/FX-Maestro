@@ -1,4 +1,4 @@
-"""Recent, mode-specific evidence from confirmed closed trades."""
+"""Recent setup evidence from confirmed closed trades."""
 
 from collections import defaultdict
 from dataclasses import asdict, dataclass
@@ -8,6 +8,8 @@ from statistics import mean, stdev
 from typing import Iterable
 
 from fx_trading_platform.financial_engineering.quantitative import QuantitativeObservation
+
+EXECUTION_MODES = ("DEMO", "LIVE")
 
 
 @dataclass(frozen=True)
@@ -20,13 +22,14 @@ class SetupExperience:
 
 
 def learn_setups(
-    rows: Iterable[QuantitativeObservation], as_of: datetime, mode: str,
+    rows: Iterable[QuantitativeObservation], as_of: datetime, mode: str | tuple[str, ...],
 ) -> dict[tuple[str, str, str], SetupExperience]:
     """Require agreement across three 60-day periods, weighting active days equally."""
     groups = defaultdict(lambda: [defaultdict(list) for _ in range(3)])
+    modes = (mode,) if isinstance(mode, str) else mode
     start = as_of.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=179)
     for row in rows:
-        if row.mode != mode or row.realized_r is None or not start <= row.decision_at <= row.outcome_at < as_of:
+        if row.mode not in modes or row.realized_r is None or not start <= row.decision_at <= row.outcome_at < as_of:
             continue
         if not row.strategy or not row.symbol or row.regime in ("", "UNAVAILABLE", "UNKNOWN"):
             continue
@@ -63,8 +66,8 @@ def entry_experience(
     if lesson is None:
         return {"assessment": "COLLECTING", "trades": 0, "decision_days": 0, "defer": False}
     adjusted = min(100.0, threshold + 2.5)
-    return {**asdict(lesson), "demo_review_score": adjusted,
-            "defer": mode == "DEMO" and enabled and lesson.assessment == "CAUTION" and score < adjusted}
+    return {**asdict(lesson), "review_score": adjusted,
+            "defer": mode in EXECUTION_MODES and enabled and lesson.assessment == "CAUTION" and score < adjusted}
 
 
 def summarize_exit_lessons(rows: Iterable[dict]) -> list[dict]:

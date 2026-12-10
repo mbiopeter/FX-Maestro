@@ -10,7 +10,7 @@ from typing import Any
 
 import pandas as pd
 
-from fx_trading_platform.config.settings import MT5Settings
+from fx_trading_platform.config.settings import MT5Settings, TradingMode
 from fx_trading_platform.mt5.models import (
     AccountInfoData,
     DealInfoData,
@@ -122,11 +122,11 @@ class MT5Client:
 
     def __init__(
         self, settings: MT5Settings, backend: MT5BackendProtocol | None = None,
-        *, live_orders_confirmed: Callable[[], bool] | None = None,
+        *, order_mode: Callable[[], TradingMode] | None = None,
     ) -> None:
         self.settings = settings
         self._backend: MT5BackendProtocol = backend or RealMT5Backend()
-        self._live_orders_confirmed = live_orders_confirmed
+        self._order_mode = order_mode
         self._connected = False
         self.last_error_msg: str | None = None
 
@@ -453,10 +453,10 @@ class MT5Client:
         return retcode == 0, retcode, comment
 
     def order_send(self, request: dict[str, Any]) -> OrderSendResultData:
-        if self._live_orders_confirmed is not None:
+        if self._order_mode is not None:
             account = self.get_account_info()
-            if account is None or (account.is_real and not self._live_orders_confirmed()):
-                message = "SAFETY BLOCK: Account unavailable or real-money orders lack explicit LIVE confirmation."
+            if account is None or not account.trade_allowed or TradingMode.for_account(account.is_real) != self._order_mode():
+                message = "SAFETY BLOCK: MT5 account unavailable, trading disabled, or account type differs from selected mode."
                 logger.warning(message)
                 return OrderSendResultData(retcode=10017, deal=0, order=0, volume=0.0, price=0.0, comment=message)
         res = self._backend.order_send(request)

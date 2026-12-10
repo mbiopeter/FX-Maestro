@@ -6,6 +6,7 @@ from pathlib import Path
 from threading import Event, Thread
 
 import pandas as pd
+import pytest
 from streamlit.testing.v1 import AppTest
 from streamlit.web import bootstrap
 
@@ -20,14 +21,15 @@ def make_orchestrator(settings):
     settings.notifications.desktop_enabled = False
     return TradingOrchestrator(
         settings=settings,
-        mt5_backend=MockMT5Backend(),
+        mt5_backend=MockMT5Backend(MockMT5Config(trade_mode=2 if settings.trading_mode == TradingMode.LIVE else 0)),
         news_http_getter=lambda url, timeout: "<rss><channel></channel></rss>",
         calendar_http_getter=lambda url, timeout: "[]",
     )
 
 
-def test_combined_terminal_lifecycle_and_duplicate_engine(tmp_path, monkeypatch):
-    settings = AppSettings(base_dir=tmp_path)
+@pytest.mark.parametrize("mode", [TradingMode.DEMO, TradingMode.LIVE])
+def test_combined_terminal_lifecycle_and_duplicate_engine(tmp_path, monkeypatch, mode):
+    settings = AppSettings(base_dir=tmp_path, trading_mode=mode)
     settings.ensure_directories()
     orch = make_orchestrator(settings)
     duplicate = make_orchestrator(settings)
@@ -38,7 +40,7 @@ def test_combined_terminal_lifecycle_and_duplicate_engine(tmp_path, monkeypatch)
     def check_server_start(path, *args):
         assert path.endswith("app.py")
         assert terminal.active_orchestrator is orch
-        assert orch.settings.trading_mode == TradingMode.DEMO
+        assert orch.settings.trading_mode == mode
         assert orch.mt5_client.is_connected
         job = orch._scheduler.get_job("trading_cycle")
         assert job.trigger.interval == timedelta(seconds=240)
@@ -126,16 +128,19 @@ def test_scheduler_retries_only_a_pre_scan_failure(tmp_path, monkeypatch):
         orch.stop(wait=True)
 
 
-def test_real_account_order_guard_covers_management_actions(tmp_path, monkeypatch):
-    backend = MockMT5Backend(MockMT5Config(trade_mode=2))
-    orch = TradingOrchestrator(settings=AppSettings(base_dir=tmp_path), mt5_backend=backend)
+@pytest.mark.parametrize("mode, account_type", [(TradingMode.DEMO, 2), (TradingMode.LIVE, 0)])
+def test_account_mode_guard_covers_management_actions(tmp_path, monkeypatch, mode, account_type):
+    backend = MockMT5Backend(MockMT5Config(trade_mode=account_type))
+    orch = TradingOrchestrator(settings=AppSettings(base_dir=tmp_path, trading_mode=mode), mt5_backend=backend)
     assert orch.mt5_client.connect()
 
     def unexpected_order(request):
-        raise AssertionError("A DEMO client forwarded a real-account order")
+        raise AssertionError("The client forwarded an order to a mismatched account")
 
     monkeypatch.setattr(backend, "order_send", unexpected_order)
     assert "SAFETY BLOCK" in orch.mt5_client.order_send({"action": 6}).comment
+    assert not orch.start()
+    assert "matching" in orch.start_error
 
 
 def test_dashboard_routes_and_live_data(tmp_path, monkeypatch):

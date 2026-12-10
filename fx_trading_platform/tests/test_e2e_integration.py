@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from fx_trading_platform.application.orchestrator import TradingOrchestrator
 from fx_trading_platform.config.settings import AppSettings, TradingMode
 from fx_trading_platform.dashboard.pages_impl import build_market_monitor_rows, build_overview_metrics
@@ -67,14 +69,15 @@ def _seed_bullish_gold_setup(backend: MockMT5Backend, now: datetime) -> None:
     backend._ticks["XAUUSDm"].time = int(now.timestamp())
 
 
-def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path, monkeypatch):
-    """Verifies all 17 acceptance criteria end-to-end on a simulated DEMO MT5 account."""
+@pytest.mark.parametrize("mode", [TradingMode.DEMO, TradingMode.LIVE])
+def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path, monkeypatch, mode):
+    """Run the same acceptance flow on simulated demo and real accounts."""
     now = datetime(2026, 12, 8, 14, 5, tzinfo=timezone.utc)
-    backend = MockMT5Backend(MockMT5Config(trade_mode=0, balance=10_000.0))
+    backend = MockMT5Backend(MockMT5Config(trade_mode=2 if mode == TradingMode.LIVE else 0, balance=10_000.0))
     backend._now = now
     _seed_bullish_gold_setup(backend, now)
 
-    settings = AppSettings(base_dir=tmp_path, trading_mode=TradingMode.DEMO)
+    settings = AppSettings(base_dir=tmp_path, trading_mode=mode)
     settings.signals.min_signal_score = 70.0
     settings.sessions.enforce_sessions = True
 
@@ -108,7 +111,7 @@ def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path, monkeyp
         deferred = orch.run_cycle(now_utc=now, instruments_limit=["XAUUSD"])
         report = orch.latest_financial_analyses["XAUUSD"]
         assert report.experience["defer"] and deferred.trades_executed == 0
-        assert report.execution_outcome == "DEMO entry deferred by recent setup experience."
+        assert report.execution_outcome == "Entry deferred by recent setup experience."
         signal = orch.repository.get_signal(report.signal_id)
         assert json.loads(signal["evidence_json"])["historical_learning"]["defer"]
 
@@ -119,7 +122,7 @@ def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path, monkeyp
     assert cycle1.actionable_signals >= 1
     assert cycle1.trades_executed >= 1
 
-    open_trades = orch.repository.get_open_trades(mode="DEMO")
+    open_trades = orch.repository.get_open_trades(mode=mode.value)
     assert len(open_trades) >= 1
     gold_trade = next(t for t in open_trades if t["symbol"] == "XAUUSD")
     assert gold_trade["direction"] == "BUY"
@@ -130,7 +133,7 @@ def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path, monkeyp
     assert analysis["score"] > 0
     assert analysis["execution_outcome"].startswith("Executed ticket")
     assert analysis["experience"] == {"assessment": "COLLECTING", "trades": 0, "decision_days": 0, "defer": False}
-    executions = orch.repository.get_trade_executions("DEMO", trade_id=gold_trade["trade_id"])
+    executions = orch.repository.get_trade_executions(mode.value, trade_id=gold_trade["trade_id"])
     execution = next(row for row in executions if row["action_type"] == "OPEN_DEAL")
     quality = json.loads(execution["raw_json"])["execution_quality"]
     assert quality["spread_points"] > 0 and quality["send_ms"] >= 0 and quality["fill_verified"]
@@ -161,24 +164,24 @@ def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path, monkeyp
         calendar_http_getter=lambda url, t: E2E_CALENDAR,
     )
     assert orch_restarted.initialize() is True
-    assert len(orch_restarted.repository.get_open_trades(mode="DEMO")) == len(open_trades)
+    assert len(orch_restarted.repository.get_open_trades(mode=mode.value)) == len(open_trades)
 
     # Reconcile again when the broker makes the actual exit deal available.
     backend._deals.append(closing_deal)
     assert orch_restarted.initialize() is True
     assert orch_restarted.position_monitor.reconcile(now_utc=now).closed_detected == 0
 
-    closed_trades = orch_restarted.repository.get_trades(mode="DEMO")
+    closed_trades = orch_restarted.repository.get_trades(mode=mode.value)
     assert closed_trades[0]["status"] == "CLOSED"
     assert closed_trades[0]["profit"] == round(closing_deal.profit + partial.profit, 2)
     assert closed_trades[0]["commission"] == round(entry_commission + closing_deal.commission + partial.commission, 2)
     assert closed_trades[0]["swap"] == partial.swap
-    reviews = orch_restarted.repository.get_trade_reviews("DEMO")
+    reviews = orch_restarted.repository.get_trade_reviews(mode.value)
     assert len(reviews) == 1
     assert reviews[0]["trade_id"] == gold_trade["trade_id"]
     assert reviews[0]["entry_thesis"] and reviews[0]["execution_quality"]["fill_verified"]
 
-    perf = PerformanceAnalytics(orch_restarted.repository).compute(mode="DEMO")
+    perf = PerformanceAnalytics(orch_restarted.repository).compute(mode=mode.value)
     assert perf.total_trades == 1
     assert perf.win_rate == 100.0
     assert perf.net_profit > 0

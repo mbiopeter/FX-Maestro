@@ -48,7 +48,7 @@ The full Python baseline passed 62 tests in 90.77 seconds. The JavaScript trade 
 
 ## Safety and backward compatibility
 
-The strategy registry, six default strategies, opt-in settings, signal scoring rules, MT5 order routing, portfolio limits, closed-candle analysis, DEMO default, explicit LIVE confirmation, duplicate protection, emergency stop, and 240-second terminal scheduler remain in the original paths. The advisory layer can report disagreement and thesis invalidation. The existing signal, risk, and trade-management policies determine actual orders and exits.
+The strategy registry, six default strategies, opt-in settings, signal scoring rules, MT5 order routing, portfolio limits, closed-candle analysis, DEMO default, account-mode matching, duplicate protection, emergency stop, and 240-second terminal scheduler remain in the original paths. The advisory layer can report disagreement and thesis invalidation. The existing signal, risk, and trade-management policies determine actual orders and exits.
 
 Schema migrations add analysis snapshots, availability records, model versions, thesis transitions, post-trade reviews, proposals, and replay research archives. The live research view joins persisted outcomes with entry snapshots. No previous trade, signal, or configuration row is rewritten by migration.
 

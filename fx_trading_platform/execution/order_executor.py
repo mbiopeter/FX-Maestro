@@ -85,16 +85,12 @@ class OrderExecutor:
         if account is None:
             return ExecutionOutcome(False, None, None, 0.0, None, -1, "Unable to read MT5 account_info")
 
-        # CRITICAL SAFETY GUARD: Never send real-money orders unless BOTH settings & explicit token confirm LIVE
-        if account.is_real:
-            if self.settings.trading_mode != TradingMode.LIVE or not self.settings.is_live_explicitly_confirmed():
-                msg = (
-                    "SAFETY BLOCK: Connected MT5 account is REAL/LIVE, while bot is in DEMO mode "
-                    "or lacks explicit LIVE_TRADING_CONFIRMATION='I_CONFIRM_LIVE_TRADING'."
-                )
-                self._repo.insert_risk_event("LIVE_EXECUTION_BLOCKED", "CRITICAL", msg, "BLOCK_ORDER", mapped.definition.canonical)
-                logger.warning(msg)
-                return ExecutionOutcome(False, None, None, 0.0, None, -100, msg)
+        account_mode = TradingMode.for_account(account.is_real)
+        if account_mode != self.settings.trading_mode or account_mode != signal.mode:
+            msg = f"SAFETY BLOCK: MT5 account type {account_mode.value} differs from the selected mode or signal ledger."
+            self._repo.insert_risk_event("ACCOUNT_MODE_MISMATCH", "CRITICAL", msg, "BLOCK_ORDER", mapped.definition.canonical)
+            logger.warning(msg)
+            return ExecutionOutcome(False, None, None, 0.0, None, -100, msg)
 
         if not account.trade_allowed:
             return ExecutionOutcome(False, None, None, 0.0, None, -1, "MT5 account trade_allowed is False")

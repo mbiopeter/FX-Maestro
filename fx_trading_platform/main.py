@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -59,7 +60,7 @@ def main() -> int:
         cmd = [sys.executable, "-m", "streamlit", "run", str(app_path)]
         for option, value in streamlit_theme().items():
             cmd.extend([f"--{option}", value])
-        return subprocess.call(cmd)
+        return subprocess.call(cmd, env={**os.environ, "TRADING_MODE": settings.trading_mode.value})
 
     orch = TradingOrchestrator(settings=settings)
     if args.run and not (args.healthcheck or args.backtest or args.once):

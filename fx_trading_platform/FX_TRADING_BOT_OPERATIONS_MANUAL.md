@@ -32,7 +32,7 @@ Open PowerShell in the project root and run:
 
 The launcher creates or reuses `.venv`, checks the dependency manifest and package compatibility, and installs missing dependencies. Python then loads settings, initializes and checks SQLite, connects to MT5, discovers broker instruments, refreshes intelligence, and starts the dashboard and scheduler in the same process. Open the localhost URL printed in the console if the dashboard does not open automatically.
 
-- The default mode is **DEMO**. A connection to a real account can supply market data in DEMO mode. Sending orders to a real account, including order requests from position management, requires explicit LIVE configuration and confirmation.
+- The default mode is **DEMO**. Order submission and automated scans require the selected mode to match the MT5 account type.
 - The scheduler starts its first scan after **240 seconds** and repeats every four minutes. Restarting the engine from **Controls** retains the cadence.
 - A scan blocked before work begins by an unavailable MT5 connection or an occupied scan lock gets one retry after 15 seconds when it fits before the next regular scan. A scan that already processed instruments is not replayed. The footer clock and countdown update every second while the dashboard is open.
 - A second launcher or scheduler targeting the same database fails with an ownership message. If a scan is already running, a competing manual scan reports that it was skipped.
@@ -108,16 +108,9 @@ Use **Performance > Run Causal Historical Backtest** for a single replay or use 
 
 Replay uses the previous M5 spread when present and the broker specification as a fallback. It assumes stops execute first when OHLC touches both stop and target, applies adverse slippage to stops and market orders, and charges commission and prorated swap. It processes management at the next M5 open with information available at that time. It approximates broker margin and does not reproduce an account's changing tick values, bid/ask paths within candles, or order-book fills.
 
-## 6. Activating LIVE Trading (Explicit Confirmation Required)
+## 6. Switching to LIVE Trading
 
-By default, `TRADING_MODE=DEMO`. Even if you set `TRADING_MODE=LIVE`, `OrderExecutor` **refuses** to send orders to a `REAL` MT5 account unless:
-1. You have completed empirical backtesting AND DEMO forward-testing validation.
-2. In `.env`, you explicitly set BOTH:
-   ```ini
-   TRADING_MODE=LIVE
-   LIVE_TRADING_CONFIRMATION=I_CONFIRM_LIVE_TRADING
-   ```
-3. Account equity is sufficient for the broker's minimum `0.01` lot risk at the trade's Stop Loss distance (if equity is too small, `PortfolioRiskManager` rejects the trade rather than violating risk %).
+Sign in to a real MetaTrader account, select `TRADING_MODE=LIVE` in the environment or `--mode LIVE` at launch, and restart FX-Maestro. The selected account must have trading permission. The same strategy, management, and risk rules apply in both modes, including minimum volume and account exposure checks. Each ledger retains its own fills and account results.
 
 ---
 
@@ -133,7 +126,7 @@ By default, `TRADING_MODE=DEMO`. Even if you set `TRADING_MODE=LIVE`, `OrderExec
 
 | Symptom | Cause | Resolution |
 |---|---|---|
-| `SAFETY BLOCK: Connected MT5 account is REAL/LIVE...` | MT5 terminal is logged into a REAL account while bot is in `DEMO` mode | Switch MT5 terminal to a DEMO account for testing, or explicitly confirm LIVE mode only when ready |
+| `SAFETY BLOCK` reporting a mode mismatch | The MT5 account type differs from the selected mode | Match `TRADING_MODE` to the intended MT5 account and restart |
 | `Account equity too small for min lot 0.01` | Equity * `risk_per_trade_pct` is smaller than 1 micro-lot risk at SL distance | Fund DEMO/LIVE account appropriately or review risk settings |
 | `MT5 initialize failed` | MT5 terminal not running or wrong `MT5_TERMINAL_PATH` | Launch `terminal64.exe`, log in, and enable Algo Trading |
 | News `UNAVAILABLE` | Public RSS feeds unreachable or offline | Check internet/firewall; bot continues safely without assuming neutral news |

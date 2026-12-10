@@ -1,7 +1,7 @@
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
-from fx_trading_platform.financial_engineering.experience import entry_experience, learn_setups, summarize_exit_lessons
+from fx_trading_platform.financial_engineering.experience import EXECUTION_MODES, entry_experience, learn_setups, summarize_exit_lessons
 from fx_trading_platform.financial_engineering.quantitative import QuantitativeObservation
 
 
@@ -33,12 +33,15 @@ def test_learning_requires_recent_independent_days_and_mode_matched_available_ou
     assert learn_setups(changed, NOW, "DEMO")[KEY].assessment == "MIXED"
 
 
-def test_only_marginal_demo_entries_can_be_deferred():
-    lesson = learn_setups(rows_for_setup(), NOW, "DEMO")[KEY]
+def test_shared_experience_defers_marginal_entries_in_either_execution_mode():
+    rows = [replace(row, mode="LIVE") if index % 2 else row for index, row in enumerate(rows_for_setup())]
+    assert learn_setups(rows, NOW, "LIVE")[KEY].assessment == "COLLECTING"
+    lesson = learn_setups(rows, NOW, EXECUTION_MODES)[KEY]
+    assert lesson.assessment == "CAUTION"
     assert entry_experience(lesson, "DEMO", True, 76, 75)["defer"]
     assert not entry_experience(lesson, "DEMO", True, 77.5, 75)["defer"]
     assert not entry_experience(lesson, "DEMO", False, 76, 75)["defer"]
-    assert not entry_experience(lesson, "LIVE", True, 76, 75)["defer"]
+    assert entry_experience(lesson, "LIVE", True, 76, 75)["defer"]
     assert not entry_experience(lesson, "BACKTEST", True, 76, 75)["defer"]
     assert not entry_experience(None, "DEMO", True, 76, 75)["defer"]
 

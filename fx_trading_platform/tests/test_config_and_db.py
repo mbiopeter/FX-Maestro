@@ -35,20 +35,12 @@ def test_instrument_universe_defaults():
     assert gold is not None and gold.is_gold and gold.is_metal
 
 
-def test_demo_default_and_live_guard(tmp_path: Path):
+def test_demo_default_and_live_mode_selection(tmp_path: Path):
     settings = AppSettings(base_dir=tmp_path)
     assert settings.trading_mode == TradingMode.DEMO
-    assert not settings.is_live_explicitly_confirmed()
-
-    live_unconfirmed = AppSettings(base_dir=tmp_path, trading_mode=TradingMode.LIVE, live_trading_confirmation="YES")
-    assert not live_unconfirmed.is_live_explicitly_confirmed()
-
-    live_confirmed = AppSettings(
-        base_dir=tmp_path,
-        trading_mode=TradingMode.LIVE,
-        live_trading_confirmation="I_CONFIRM_LIVE_TRADING",
-    )
-    assert live_confirmed.is_live_explicitly_confirmed()
+    assert AppSettings(base_dir=tmp_path, trading_mode=TradingMode.LIVE).trading_mode == TradingMode.LIVE
+    assert TradingMode.for_account(is_real=False) == TradingMode.DEMO
+    assert TradingMode.for_account(is_real=True) == TradingMode.LIVE
 
 
 def test_sqlite_repository_crud_and_health(tmp_path: Path):

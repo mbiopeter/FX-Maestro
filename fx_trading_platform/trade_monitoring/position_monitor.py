@@ -10,7 +10,7 @@ from typing import Callable
 
 import pandas as pd
 
-from fx_trading_platform.config.settings import RiskSettings, TradeManagementSettings
+from fx_trading_platform.config.settings import RiskSettings, TradeManagementSettings, TradingMode
 from fx_trading_platform.database.repository import TradingRepository
 from fx_trading_platform.market_data.data_service import MarketDataService
 from fx_trading_platform.technical_analysis.mtf_analyzer import MultiTimeframeAnalyzer, TimeframeAnalysis
@@ -48,7 +48,6 @@ class PositionMonitor:
         management: TradeManagementSettings | None = None,
         market_data: MarketDataService | None = None,
         can_manage: Callable[[], bool] | None = None,
-        permit_live: Callable[[], bool] | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._mt5 = mt5_client
@@ -64,7 +63,7 @@ class PositionMonitor:
         self._intelligence = TradeManagementIntelligenceEngine()
         self._clock = clock
         self._can_manage = can_manage or (lambda: True)
-        self._executor = ManagementExecutor(mt5_client, repository, self._can_manage, permit_live or (lambda: False))
+        self._executor = ManagementExecutor(mt5_client, repository, self._can_manage, lambda: TradingMode(self.mode))
 
     @property
     def management(self) -> TradeManagementSettings:
@@ -81,6 +80,9 @@ class PositionMonitor:
     ) -> ReconciliationSummary:
         """Synchronize SQLite open trades with live MT5 positions & deal history."""
         if not self._mt5.ensure_connected():
+            return ReconciliationSummary(0, 0, 0, 0)
+        account = self._mt5.get_account_info()
+        if account is None or TradingMode.for_account(account.is_real) != self.mode:
             return ReconciliationSummary(0, 0, 0, 0)
 
         ref_now = now_utc or datetime.now(timezone.utc)
@@ -233,7 +235,7 @@ class PositionMonitor:
             context, snap.spec, now,
             spread_ok=0 < snap.spread_pips_or_points <= mapped.definition.max_spread_pips_or_points,
             bar=current if isinstance(current, TimeframeAnalysis) else None, bar_key=key, evidence=evidence,
-            contiguous=contiguous, emergency=not self._can_manage(), shadow=self.mode == "DEMO",
+            contiguous=contiguous, emergency=not self._can_manage(), shadow=True,
             previous_bar=previous if isinstance(previous, TimeframeAnalysis) else None,
         )
         document = {**asdict(report), "market": describe_market(context), "quote": quote,

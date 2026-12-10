@@ -7,7 +7,7 @@ from typing import Any
 
 from fx_trading_platform.application.orchestrator import TradingOrchestrator
 from fx_trading_platform.backtesting.backtest_engine import BacktestResult
-from fx_trading_platform.financial_engineering.experience import learn_setups, summarize_exit_lessons
+from fx_trading_platform.financial_engineering.experience import EXECUTION_MODES, learn_setups, summarize_exit_lessons
 from fx_trading_platform.strategies.additional import ADDITIONAL_STRATEGIES
 
 
@@ -139,7 +139,14 @@ def render_quantitative_research(st: Any, orch: TradingOrchestrator) -> None:
                 } for (dimension, name), edge in sorted(cohorts.items())], width="stretch", hide_index=True)
             else:
                 st.caption("No closed trades with usable decision-time evidence for this ledger.")
-            lessons = learn_setups(observations, now, mode)
+            if mode in EXECUTION_MODES:
+                other_mode = next(candidate for candidate in EXECUTION_MODES if candidate != mode)
+                other_rows = orch.repository.get_quantitative_observations(other_mode, now)
+                lessons = learn_setups([*observations, *other_rows], now, EXECUTION_MODES)
+                if lessons:
+                    st.caption("Setup experience uses reviewed DEMO and LIVE trades together.")
+            else:
+                lessons = learn_setups(observations, now, mode)
             if lessons:
                 st.dataframe([{
                     "Strategy": strategy, "Symbol": symbol, "Regime": regime,

@@ -14,7 +14,11 @@ if TYPE_CHECKING:
 
 
 class TradingMode(str, Enum):
-    """Execution mode: DEMO is strictly default; LIVE requires explicit confirmation."""
+    """Execution ledger and expected MetaTrader account type."""
+
+    @classmethod
+    def for_account(cls, is_real: bool) -> "TradingMode":
+        return cls.LIVE if is_real else cls.DEMO
 
     DEMO = "DEMO"
     LIVE = "LIVE"
@@ -191,7 +195,6 @@ class AppSettings(BaseSettings):
     )
 
     trading_mode: TradingMode = TradingMode.DEMO
-    live_trading_confirmation: str = ""
     enable_exotic_pairs: bool = False
 
     base_dir: Path = Field(default_factory=lambda: Path(__file__).resolve().parent.parent)
@@ -231,13 +234,6 @@ class AppSettings(BaseSettings):
     @property
     def resolved_logs_dir(self) -> Path:
         return self.resolve_path(self.logs_dir)
-
-    def is_live_explicitly_confirmed(self) -> bool:
-        """LIVE execution requires BOTH trading_mode=LIVE and explicit confirmation token."""
-        return (
-            self.trading_mode == TradingMode.LIVE
-            and self.live_trading_confirmation.strip() == "I_CONFIRM_LIVE_TRADING"
-        )
 
     def ensure_directories(self) -> None:
         """Create required data and log directories."""

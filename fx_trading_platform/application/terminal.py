@@ -4,7 +4,7 @@ from pathlib import Path
 
 from fx_trading_platform.application.lease import try_lease
 from fx_trading_platform.application.orchestrator import TradingOrchestrator
-from fx_trading_platform.config import AppSettings, TradingMode
+from fx_trading_platform.config import AppSettings
 from fx_trading_platform.dashboard.theme import streamlit_theme
 
 SCAN_INTERVAL_SECONDS = 240
@@ -15,9 +15,6 @@ def launch_terminal(settings: AppSettings, *, service: bool = False) -> int:
     from streamlit.web import bootstrap
 
     global active_orchestrator
-    if settings.trading_mode == TradingMode.LIVE and not settings.is_live_explicitly_confirmed():
-        raise RuntimeError("LIVE mode requires explicit confirmation. Use DEMO or check your configuration.")
-
     settings.ensure_directories()
     db_path = settings.resolved_db_path
     lease = try_lease(db_path.with_suffix(db_path.suffix + ".terminal.lock"))
