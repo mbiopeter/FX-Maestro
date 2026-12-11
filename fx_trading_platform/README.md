@@ -73,7 +73,7 @@ sudo sh service.sh logs -n 100 --no-pager
 
 The health check reports the signed-in account mode, dependencies and database health without scheduling a scan or sending an order. Sign in to the account you want in MT5 and save the sign-in in this Wine prefix. Automatic account selection uses the saved MT5 account. Explicit `--mode DEMO` and `--mode LIVE` still check the requested account mode.
 
-Close the interactive FX-Maestro and desktop MT5 before starting the service. The service scans every four minutes using the existing risk checks, locks, and position reconciliation. It selects the account at startup and logs whether it is in DEMO or LIVE mode. **A signed-in real account can receive real orders.** To switch accounts, stop FX-Maestro, sign in to the desired account in MT5, and restart FX-Maestro. The service runs without a dashboard. Stop it before opening the interactive terminal in the same prefix. The existing interactive dashboard command is `sh run.sh`.
+Close the interactive FX-Maestro and desktop MT5 before starting the service. After boot, open [the FX-Maestro dashboard](http://127.0.0.1:8501) in a browser on the same machine. The service hosts the same dashboard as `sh run.sh` and shares its running engine with the dashboard controls. If you already enabled startup at boot, run `sudo sh service.sh restart` once to load the update. The service scans every four minutes using the existing risk checks, locks, and position reconciliation. It selects the account at startup and logs whether it is in DEMO or LIVE mode. **A signed-in real account can receive real orders.** To switch accounts, stop FX-Maestro, sign in to the desired account in MT5, and restart FX-Maestro.
 
 | Action | Command |
 | --- | --- |
@@ -88,6 +88,8 @@ Close the interactive FX-Maestro and desktop MT5 before starting the service. Th
 | Read the previous boot's application logs | `sudo sh service.sh logs -b -1` |
 | Read systemd's service lifecycle messages | `sudo journalctl -u fx-maestro.service -b` |
 | Stop, disable and remove the unit | `sudo sh service.sh uninstall` |
+
+If the dashboard is still loading, follow startup with `sudo sh service.sh logs -f`. Once the dashboard is ready, `curl -fsS http://127.0.0.1:8501/_stcore/health` returns `ok`. The listener uses the local address and requires port 8501. Closing the browser leaves the service and scheduled scans running.
 
 The service allows a newly opened terminal up to 20 seconds to sign in to the broker after MT5 initializes. It restarts 30 seconds after an unexpected exit. The scheduler retries MT5 connectivity during an outage and reconciles positions when cycles resume. On an orderly stop, it waits for the in-flight cycle and disconnects from MT5. systemd cleans up remaining processes after the supervisor exits or the two-minute stop deadline is reached. Paused and emergency-stopped states in the database are restored by the boot engine. Reinstallation and removal preserve the database, Wine prefix, logs and any administrator drop-ins.
 
