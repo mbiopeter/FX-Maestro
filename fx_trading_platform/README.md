@@ -89,7 +89,7 @@ Close the interactive FX-Maestro and desktop MT5 before starting the service. Th
 | Read systemd's service lifecycle messages | `sudo journalctl -u fx-maestro.service -b` |
 | Stop, disable and remove the unit | `sudo sh service.sh uninstall` |
 
-The service restarts 30 seconds after an unexpected exit. The scheduler retries MT5 connectivity during an outage and reconciles positions when cycles resume. On an orderly stop, it waits for the in-flight cycle and disconnects from MT5. systemd cleans up remaining processes after the supervisor exits or the two-minute stop deadline is reached. Paused and emergency-stopped states in the database are restored by the boot engine. Reinstallation and removal preserve the database, Wine prefix, logs and any administrator drop-ins.
+The service allows a newly opened terminal up to 20 seconds to sign in to the broker after MT5 initializes. It restarts 30 seconds after an unexpected exit. The scheduler retries MT5 connectivity during an outage and reconciles positions when cycles resume. On an orderly stop, it waits for the in-flight cycle and disconnects from MT5. systemd cleans up remaining processes after the supervisor exits or the two-minute stop deadline is reached. Paused and emergency-stopped states in the database are restored by the boot engine. Reinstallation and removal preserve the database, Wine prefix, logs and any administrator drop-ins.
 
 If startup fails, check both journals in the table and the rotating application log in the configured logs directory. Run the service's headless health check while the service is stopped.
 

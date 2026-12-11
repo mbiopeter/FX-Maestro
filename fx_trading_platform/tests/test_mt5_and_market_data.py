@@ -10,6 +10,7 @@ from fx_trading_platform.config.settings import MT5Settings
 from fx_trading_platform.database import TradingRepository
 from fx_trading_platform.market_data import MarketDataService
 from fx_trading_platform.mt5 import MT5Client, SymbolMapper
+from fx_trading_platform.mt5 import client as mt5_module
 from fx_trading_platform.tests.mock_mt5 import MockMT5Backend, MockMT5Config
 
 
@@ -104,3 +105,17 @@ def test_wine_uses_configured_mt5_executable_and_rejects_missing_override(tmp_pa
     assert not client.connect()
     assert calls == [str(executable)]
     assert "MT5_TERMINAL_PATH" in client.last_error_msg
+
+
+def test_boot_connection_allows_terminal_time_to_sign_in(monkeypatch):
+    backend = MockMT5Backend()
+    client = MT5Client(MT5Settings(), backend=backend)
+    account_info = backend.account_info
+    waits = []
+
+    monkeypatch.setattr(mt5_module, "sleep", waits.append)
+    monkeypatch.setattr(backend, "account_info", lambda: account_info() if waits else None)
+
+    assert client.connect(broker_wait_seconds=20)
+    assert waits == [1]
+    assert client.is_connected

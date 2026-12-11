@@ -166,7 +166,7 @@ class TradingOrchestrator:
         require_account_mode: bool = False,
     ) -> bool:
         """Connect to MT5, discover broker symbols, and run startup position reconciliation."""
-        ok = self.mt5_client.connect()
+        ok = self.mt5_client.connect(broker_wait_seconds=20 if require_account_mode else 0)
         if not ok:
             self.notifier.notify("MT5 Disconnected", self.mt5_client.last_error_msg or "Failed to connect", "ERROR")
             return False

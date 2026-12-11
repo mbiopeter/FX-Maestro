@@ -7,6 +7,7 @@ import os
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
+from time import sleep
 from typing import Any
 
 import pandas as pd
@@ -159,8 +160,8 @@ class MT5Client:
                 return candidate
         return None
 
-    def connect(self) -> bool:
-        """Initialize connection to the running or configured MT5 terminal."""
+    def connect(self, *, broker_wait_seconds: int = 0) -> bool:
+        """Initialize MT5 and optionally give a freshly opened terminal time to log in."""
         kwargs: dict[str, Any] = {"timeout": self.settings.timeout_ms}
         if self.settings.login and self.settings.password and self.settings.server:
             kwargs["login"] = self.settings.login
@@ -188,9 +189,16 @@ class MT5Client:
             logger.error(self.last_error_msg)
             return False
 
-        term = self.get_terminal_info()
-        acct = self.get_account_info()
-        if term is None or not term.connected or acct is None:
+        acct = None
+        for attempt in range(broker_wait_seconds + 1):
+            term = self.get_terminal_info()
+            if term is not None and term.connected:
+                acct = self.get_account_info()
+                if acct is not None:
+                    break
+            if attempt < broker_wait_seconds:
+                sleep(1)
+        if acct is None:
             self._connected = False
             self.last_error_msg = "MT5 terminal initialized but not connected to broker server"
             logger.warning(self.last_error_msg)
