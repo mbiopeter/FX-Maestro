@@ -74,7 +74,11 @@ See the [signal engine](signals/signal_engine.py), [entry confirmer](signals/ent
 
 ### Structural entry bracket
 
-The stop uses the setup's invalidation proposal, a confirmed swing or a protective supply/demand boundary with room for volatility. The target uses forward swing, liquidity or zone levels. In price discovery the policy can project a confirmed swing range beyond its breached boundary.
+The stop uses the setup's invalidation proposal, a confirmed swing or a protective supply/demand boundary with room for volatility. The target uses forward swing, liquidity or zone levels. When no forward objective exists and the bid has broken the highest high or lowest low of the available closed H1, H4 and D1 history, the system projects a price-discovery target. This check requires D1 history and uses the bars available at the decision time.
+
+The projection starts at `1.60 + 0.65 × technical strength + 0.55 × fundamental strength` R. Technical strength combines signed D1 and higher-timeframe direction, H1 direction scaled by ADX, and H1 MACD histogram normalized by ATR. Fundamental strength is the trade-aligned instrument bias weighted by data quality, using the same FX or gold context as signal scoring. If fundamental data is unavailable, the projection is capped at 1.80R.
+
+Target distance is the smaller of projected R times distance to the structural stop and four H1 ATRs. The calculator rounds the target toward entry on the broker's tick grid and checks the actual R:R against the existing minimum. Signals record the strength inputs and cap in **Structural SL and TP**. The projection is a heuristic and its coefficients are uncalibrated.
 
 The portfolio and instrument reward-to-risk floors reject unsuitable brackets. The signal score still governs entry approval. DEMO, LIVE and replay keep the structural prices and recheck their validity at the executable entry quote.
 

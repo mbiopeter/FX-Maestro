@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 
 from fx_trading_platform.config.settings import RiskSettings, TradeManagementSettings
+from fx_trading_platform.fundamental_analysis.fundamental_engine import InstrumentFundamentalContext
 from fx_trading_platform.mt5.models import SymbolSpec
 from fx_trading_platform.signals.entry_confirmation import confirmed_m5_retest
 from fx_trading_platform.signals.signal_engine import _confirmed_objective_clearance
@@ -46,22 +47,61 @@ def test_bracket_prices_are_chosen_from_structure_and_reward_floor_only_filters(
     assert plan.tp2_price is None
 
 
-def test_price_discovery_projects_a_swing_range_and_missing_structure_rejects():
+@pytest.mark.parametrize("side", [1, -1])
+def test_price_discovery_combines_strength_and_applies_floor_without_moving_stop(side):
     bars = pd.DataFrame({"open": [1.1]*30, "close": [1.1]*30, "low": [1.0998]*30, "high": [1.1002]*30})
-    mtf = MultiTimeframeAnalyzer().analyze_all("EURUSD", {"H1": bars})
-    ref = mtf.timeframes["H1"]
-    structure = replace(ref.structure, swings=[], last_swing_high=1.101, last_swing_low=1.097)
-    ref = replace(ref, structure=structure, liquidity=replace(ref.liquidity, nearest_bsl_target=None),
-                  supply_demand=replace(ref.supply_demand, nearest_supply=None))
-    signal = StrategyResult("breakout_retest", "BUY", None, 1.1005, 1.1005, None, None, "H1", .9)
+    mtf = MultiTimeframeAnalyzer().analyze_all("EURUSD", {"H1": bars, "H4": bars, "D1": bars})
+    outlook = "BULLISH" if side > 0 else "BEARISH"
+    for timeframe, frame in mtf.timeframes.items():
+        mtf.timeframes[timeframe] = replace(
+            frame, indicators=replace(frame.indicators, trend_direction=outlook, atr_14=.001,
+                                      macd_hist=0, adx_14=35),
+            structure=replace(frame.structure, trend=outlook, swings=[], last_swing_high=1.1002, last_swing_low=1.0998),
+        )
+    mtf = replace(mtf, htf_bias=outlook)
+    entry = 1.1 + side * .0008
+    stop = 1.1 + side * .0001
+    direction = "BUY" if side > 0 else "SELL"
+    strategy = StrategyResult("breakout_retest", direction, None, stop, stop, None, None, "H1", .9)
+    aligned = InstrumentFundamentalContext("EURUSD", outlook, side * .1, True, "", 1)
+    opposing = replace(aligned, outlook="BEARISH" if side > 0 else "BULLISH", bias_score=-side * .64)
     calculator = SLTPCalculator()
-    plan = calculator.calculate("BUY", 1.1012, signal, replace(mtf, timeframes={"H1": ref}), SPEC)
-    assert plan.valid and plan.target_basis == "H1 measured swing range"
-    assert plan.tp1_price == pytest.approx(1.10496)
 
-    missing = replace(ref, structure=replace(structure, last_swing_high=None))
-    plan = calculator.calculate("BUY", 1.1012, signal, replace(mtf, timeframes={"H1": missing}), SPEC)
-    assert not plan.valid and plan.reason == "No broker-valid structural objective"
+    def plan(fundamentals, **overrides):
+        return calculator.calculate(direction, entry, strategy, mtf, SPEC, **{
+            "fundamentals": fundamentals, "discovery_bid": entry, **overrides,
+        })
+
+    strong, weak = plan(aligned), plan(opposing)
+    assert strong.valid and strong.target_basis == "Price-discovery market strength"
+    assert weak.reason == "Price-discovery target offers 1.80R below minimum 2.00"
+    assert not weak.valid
+    assert strong.sl_price == weak.sl_price
+    assert strong.sl_price == pytest.approx(stop)
+    assert strong.risk_reward == pytest.approx(2.2, abs=.02)
+    assert weak.risk_reward == pytest.approx(1.8, abs=.02)
+    assert strong.diagnostics["price_discovery"]["fundamental_strength"] > 0
+    assert weak.diagnostics["price_discovery"]["fundamental_strength"] < 0
+    assert plan(None).diagnostics["price_discovery"]["projected_rr"] <= 1.8
+    assert not plan(aligned, discovery_bid=1.1).valid
+    assert not plan(aligned, min_risk_reward=2.5).valid
+    assert plan(opposing, min_risk_reward=1.5).valid
+
+    h1 = mtf.timeframes["H1"]
+    mtf.timeframes["H1"] = replace(h1, indicators=replace(h1.indicators, adx_14=15, atr_14=.0002))
+    capped = plan(aligned)
+    assert capped.diagnostics["price_discovery"]["technical_strength"] < strong.diagnostics["price_discovery"]["technical_strength"]
+    assert capped.reward_distance <= .0008 + 1e-9
+    assert not capped.valid
+    mtf.timeframes["H1"] = h1
+
+    # Unbroken H4/D1 levels keep the existing structural target policy.
+    higher = mtf.timeframes["H4"]
+    field = "last_swing_high" if side > 0 else "last_swing_low"
+    mtf.timeframes["H4"] = replace(higher, structure=replace(higher.structure, **{field: entry + side * .002}))
+    structural = plan(aligned)
+    assert "price_discovery" not in structural.diagnostics
+    assert structural.diagnostics["tp1"]["sources"][0]["timeframe"] == "H4"
 
 
 @pytest.mark.parametrize("side", [1, -1])

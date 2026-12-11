@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field, replace
 
+from fx_trading_platform.fundamental_analysis.fundamental_engine import InstrumentFundamentalContext
 from fx_trading_platform.mt5.models import SymbolSpec
 from fx_trading_platform.strategies.base import StrategyResult
 from fx_trading_platform.technical_analysis.mtf_analyzer import MTFAnalysisResult
@@ -88,7 +89,8 @@ def reprice_structural_bracket(
     if ratio <= 0:
         reason = "Saved structural bracket is outside broker distance at the retest"
     elif not valid:
-        reason = f"Nearest structural objective offers {ratio:.2f}R below minimum {minimum_rr:.2f}"
+        label = "Price-discovery target" if "price_discovery" in plan.diagnostics else "Nearest structural objective"
+        reason = f"{label} offers {ratio:.2f}R below minimum {minimum_rr:.2f}"
     diagnostics = {**plan.diagnostics, "entry": float(entry), "minimum_rr": float(minimum_rr)}
     if diagnostics.get("stop"):
         diagnostics["stop"] = {**diagnostics["stop"], "distance": float(risk)}
@@ -104,8 +106,52 @@ def reprice_structural_bracket(
                    reason=reason, diagnostics=diagnostics)
 
 
+def _bounded(value: float, low: float, high: float) -> float:
+    return min(high, max(low, value)) if math.isfinite(value) else 0.0
+
+
+def _discovery_extreme(mtf: MTFAnalysisResult, side: int) -> float | None:
+    """Find the record in the available closed higher-timeframe history."""
+    extremes = {}
+    for timeframe in ("H1", "H4", "D1"):
+        candles = mtf.closed_candles.get(timeframe)
+        if candles is None or candles.empty:
+            continue
+        extreme = candles["high"].max() if side > 0 else candles["low"].min()
+        if math.isfinite(extreme) and extreme > 0:
+            extremes[timeframe] = float(extreme)
+    if "D1" not in extremes:
+        return None
+    return (max if side > 0 else min)(extremes.values())
+
+
+def _discovery_strength(
+    mtf: MTFAnalysisResult, side: int, fundamentals: InstrumentFundamentalContext | None,
+) -> dict:
+    # ADX scales the signed H1 trend. MACD/ATR makes momentum comparable across instruments.
+    biases = {"BULLISH": 1, "BEARISH": -1}
+    h1 = mtf.timeframes["H1"].indicators
+    trend = side * biases.get(h1.trend_direction, 0)
+    adx = _bounded((h1.adx_14 - 15) / 20, 0, 1)
+    momentum = _bounded(side * h1.macd_hist / (0.15 * h1.atr_14), -1, 1)
+    technical = (0.30 * side * biases.get(mtf.daily_bias, 0)
+                 + 0.25 * side * biases.get(mtf.htf_bias, 0)
+                 + 0.30 * trend * adx + 0.15 * momentum)
+    has_fundamentals = bool(fundamentals and fundamentals.has_data and fundamentals.outlook != "UNAVAILABLE"
+                            and math.isfinite(fundamentals.bias_score)
+                            and 0 < fundamentals.news_quality_score <= 1)
+    fundamental = 0.0
+    if has_fundamentals:
+        fundamental = _bounded(side * fundamentals.bias_score, -1, 1) * fundamentals.news_quality_score
+    projected_rr = 1.6 + 0.65 * technical + 0.55 * fundamental
+    if not has_fundamentals:
+        projected_rr = min(projected_rr, 1.8)
+    return {"technical_strength": float(technical), "fundamental_strength": float(fundamental),
+            "fundamentals_available": has_fundamentals, "projected_rr": float(projected_rr)}
+
+
 class SLTPCalculator:
-    """Use setup invalidation, opposing structure, and measured swing ranges."""
+    """Use setup invalidation, opposing structure, and price-discovery projections."""
 
     def __init__(self, *, setup_stop: bool = False) -> None:
         self.setup_stop = setup_stop
@@ -120,6 +166,8 @@ class SLTPCalculator:
         min_risk_reward: float = 2.0,
         gold_sl_buffer: float | None = None,
         respect_invalidation: bool = False,
+        fundamentals: InstrumentFundamentalContext | None = None,
+        discovery_bid: float | None = None,
     ) -> SLTPPlan:
         side = 1 if direction == "BUY" else -1
         ref = mtf.timeframes.get("H1") or next(iter(mtf.timeframes.values()))
@@ -166,21 +214,29 @@ class SLTPCalculator:
 
         levels = objective_sources(mtf, side, entry_price, frames=("H1", "H4", "D1", ref.timeframe))
         basis = "Opposing swing, liquidity, or supply/demand"
-        if not levels:
-            # In price discovery project one closed swing range beyond the breached swing.
-            high, low = structure.last_swing_high, structure.last_swing_low
-            if high is not None and low is not None and high > low:
-                broken = high if side > 0 else low
-                if side * (entry_price - broken) >= 0:
-                    levels = {float(broken + side * (high - low)): [
-                        {"timeframe": ref.timeframe, "type": "measured swing range"}
-                    ]}
-                    basis = f"{ref.timeframe} measured swing range"
-        target_buffer = max(.1 * atr, spec.trade_tick_size)
         targets: dict[float, list[dict]] = {}
+        target_buffer = max(.1 * atr, spec.trade_tick_size)
         for level, sources in levels.items():
             price = round_behind_level(level - side * target_buffer, side, spec)
             targets.setdefault(price, []).extend({"level": level, **source} for source in sources)
+        if not levels and discovery_bid is not None and "H1" in mtf.timeframes and risk > 0:
+            extreme = _discovery_extreme(mtf, side)
+            h1_atr = float(mtf.timeframes["H1"].indicators.atr_14)
+            if (extreme is not None and math.isfinite(discovery_bid) and side * (discovery_bid - extreme) > 0
+                    and math.isfinite(h1_atr) and h1_atr > 0):
+                strength = _discovery_strength(mtf, side, fundamentals)
+                max_distance = 4 * h1_atr
+                distance = min(risk * strength["projected_rr"], max_distance)
+                raw_target = entry_price + side * distance
+                basis = "Price-discovery market strength"
+                diagnostics["price_discovery"] = {
+                    **strength, "observed_extreme": extreme, "bid": float(discovery_bid),
+                    "h1_atr": h1_atr, "max_target_distance": max_distance,
+                }
+                if raw_target > 0:
+                    price = round_behind_level(raw_target, side, spec)
+                    targets[price] = [{"level": float(raw_target), "timeframe": "H1/H4/D1",
+                                       "type": "market-strength projection"}]
         executable = []
         for target in sorted(targets, reverse=side < 0):
             rr = entry_reward_to_risk(side, entry_price, entry_price, stop, target, spec)
@@ -201,7 +257,8 @@ class SLTPCalculator:
         second_price = second["price"] if second else None
         if rr + 1e-6 < min_risk_reward:
             return SLTPPlan(False, stop, target, second_price, risk, reward, rr,
-                            f"Nearest structural objective offers {rr:.2f}R below minimum {min_risk_reward:.2f}",
+                            f"{'Price-discovery target' if not levels else 'Nearest structural objective'} "
+                            f"offers {rr:.2f}R below minimum {min_risk_reward:.2f}",
                             basis, diagnostics)
         return SLTPPlan(True, stop, target, second_price, risk, reward, rr, "Valid structural bracket",
                         basis, diagnostics)

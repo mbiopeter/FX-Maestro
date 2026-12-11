@@ -244,6 +244,8 @@ class SignalEngine:
             spec=snapshot.spec,
             respect_invalidation=lead.strategy_name in new_engine_names,
             gold_sl_buffer=gold_report.sl_buffer_dollars if gold_report else None,
+            fundamentals=fundamental_ctx,
+            discovery_bid=snapshot.tick.bid,
         )
         sl_tp: SLTPPlan = self.sl_tp_calculator.calculate(
             **plan_inputs, min_risk_reward=instrument_floor,
