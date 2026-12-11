@@ -142,7 +142,6 @@ SHELL_CSS = """
     }
     .st-key-price_workspace [data-testid="stHeading"] h3 { margin-bottom: .9rem; }
     .session-strip[aria-label="Indicative market sessions"] { margin-block: .65rem; }
-    .st-key-terminal_nav [data-testid="stSegmentedControl"] { justify-self: end; }
     .st-key-calendar_scroll, .st-key-news_scroll,
     [data-testid="stLayoutWrapper"]:has(> :is(.st-key-calendar_scroll, .st-key-news_scroll)) {
         overscroll-behavior-y: contain;
@@ -195,21 +194,55 @@ SHELL_CSS = """
             width: 100%;
             max-width: 100%;
         }
+        [data-testid="stButton"] button,
+        [data-testid="stPopover"] button { min-height: 2.25rem; }
+        .account-grid > div { min-width: 0; overflow-wrap: anywhere; }
+    }
+    @media (max-width: 760px) {
         .st-key-terminal_nav {
             flex-direction: column;
             align-items: stretch;
             padding-inline: .45rem;
         }
-        .st-key-terminal_nav [data-testid="stSegmentedControl"] { justify-self: start; }
-        [data-testid="stSegmentedControl"] button,
-        [data-testid="stButton"] button,
-        [data-testid="stPopover"] button { min-height: 2.25rem; }
-        .st-key-expanded_chart { top: anchor(--terminal-chrome bottom, 9rem); }
-        .workstation-footer {
-            bottom: env(safe-area-inset-bottom, 0px);
-            padding-inline: .45rem;
+        .st-key-terminal_nav .terminal-brand { margin-bottom: 0; }
+        .st-key-terminal_nav [data-testid="stLayoutWrapper"],
+        .st-key-terminal_nav [data-testid="stButtonGroup"] {
+            width: 100%;
+            min-width: 0;
+            max-width: 100%;
         }
-        .account-grid > div { min-width: 0; overflow-wrap: anywhere; }
+        .st-key-terminal_nav [aria-label="Terminal navigation"] {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(min(100%, 5.5rem), 1fr));
+            gap: .25rem;
+            width: 100%;
+            max-width: 100%;
+        }
+        .st-key-terminal_nav [data-variant="segmented_control"] {
+            min-width: 0;
+            min-height: 2.75rem;
+            padding-inline: .2rem;
+            font-size: .8rem;
+        }
+        .st-key-terminal_nav [data-variant="segmented_control"] p {
+            white-space: normal;
+            overflow-wrap: anywhere;
+        }
+        .st-key-expanded_chart {
+            top: anchor(--terminal-chrome bottom, 14rem);
+            bottom: env(safe-area-inset-bottom, 0px);
+        }
+        [data-testid="stMainBlockContainer"] { padding-bottom: env(safe-area-inset-bottom, 0px); }
+        .workstation-footer {
+            position: static;
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+            gap: .35rem .65rem;
+            padding: .55rem .45rem;
+            white-space: normal;
+            overflow-wrap: anywhere;
+        }
+        .workstation-footer strong { margin-inline-start: 0; }
     }
 </style>
 """
