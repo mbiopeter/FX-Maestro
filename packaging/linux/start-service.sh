@@ -38,7 +38,7 @@ stop() {
 trap stop TERM INT
 
 case "${1:-}" in
-    '') set -- --terminal ;;
+    '') set -- --run --interval 240 ;;
     --healthcheck) set -- --healthcheck ;;
     *) exit 2 ;;
 esac

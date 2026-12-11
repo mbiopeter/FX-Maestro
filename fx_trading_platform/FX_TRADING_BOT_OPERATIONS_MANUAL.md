@@ -52,7 +52,7 @@ Individual commands remain available for diagnostics or standalone use:
 
 Use `run.bat` when the dashboard needs to control the continuously running engine. A separately launched dashboard creates its own service instance.
 
-On Ubuntu, the [boot service](README.md#automatic-startup-on-ubuntu) starts the shared engine and dashboard before desktop login. Open [the dashboard](http://127.0.0.1:8501) in a browser on the host. Use `sh service.sh status` to check the service and **Controls** to check the engine. To update a running installation after pulling changes, use `sudo sh service.sh restart`.
+On Ubuntu, run `sudo sh service.sh stop` from the repository root to stop the background trading engine until the next boot or manual start. Use `sudo sh service.sh disable --now` to stop it and turn off automatic startup. Check the service state with `sh service.sh status`. See the [Ubuntu boot service instructions](README.md#automatic-startup-on-ubuntu) for log commands.
 
 ---
 

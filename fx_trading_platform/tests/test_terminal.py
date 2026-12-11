@@ -446,8 +446,7 @@ def test_boot_engine_reconnects_only_to_its_original_demo_account(tmp_path, monk
 
 
 @pytest.mark.parametrize("mode", [TradingMode.DEMO, TradingMode.LIVE])
-@pytest.mark.parametrize("command", ["--run", "--terminal"])
-def test_boot_cli_follows_signed_in_account_and_waits_for_stop_file(tmp_path, monkeypatch, mode, command):
+def test_boot_cli_follows_signed_in_account_and_waits_for_stop_file(tmp_path, monkeypatch, mode):
     configured_mode = TradingMode.LIVE if mode == TradingMode.DEMO else TradingMode.DEMO
     settings = AppSettings(base_dir=tmp_path, trading_mode=configured_mode,
                            mt5={"login": 123, "password": "unused", "server": "unused"})
@@ -471,29 +470,12 @@ def test_boot_cli_follows_signed_in_account_and_waits_for_stop_file(tmp_path, mo
         return orch
 
     monkeypatch.setattr(cli, "TradingOrchestrator", build_orchestrator)
-    monkeypatch.setattr(terminal, "TradingOrchestrator", build_orchestrator)
     monkeypatch.setattr(cli.time, "sleep", lambda _: stop_file.touch())
     monkeypatch.setattr(sys, "argv", ["fx-maestro", "--once"])
     assert cli.main() == 2
-    if command == "--terminal":
-        def check_dashboard_config(*, flag_options):
-            assert flag_options["server_address"] == "127.0.0.1"
-            assert flag_options["server_port"] == 8501
-            assert flag_options["server_headless"] is True
-
-        async def serve_dashboard(app_path, marker):
-            assert app_path.name == "app.py"
-            assert terminal.active_orchestrator is orch
-            assert marker == stop_file
-            assert orch._scheduler.get_job("trading_cycle").trigger.interval == timedelta(seconds=240)
-            marker.touch()
-
-        monkeypatch.setattr(bootstrap, "load_config_options", check_dashboard_config)
-        monkeypatch.setattr(terminal, "_serve_until_stopped", serve_dashboard)
-    args = ["--run", "--interval", "240"] if command == "--run" else ["--terminal"]
-    monkeypatch.setattr(sys, "argv", ["fx-maestro", *args])
+    monkeypatch.setattr(sys, "argv", ["fx-maestro", "--run", "--interval", "240"])
     assert cli.main() == 0
-    assert orch.settings.trading_mode == mode
+    assert settings.trading_mode == mode
     assert orch.position_monitor.mode == mode.value
     assert stop_file.is_file()
     assert orch.next_scan_at is None

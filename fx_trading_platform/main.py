@@ -33,9 +33,9 @@ def main() -> int:
     linux_wine = os.environ.get("FX_MAESTRO_WINE_LINUX") == "1"
     stop_path = os.environ.get("FX_MAESTRO_STOP_FILE") if linux_wine else None
     stop_file = Path(stop_path) if stop_path else None
-    if stop_file and (sum((args.run, args.terminal, args.healthcheck)) != 1
-                      or args.once or args.dashboard or args.backtest):
-        print("The Linux service requires --terminal, --run, or --healthcheck.", file=sys.stderr)
+    if stop_file and (not (args.run or args.healthcheck)
+                      or args.once or args.terminal or args.dashboard or args.backtest):
+        print("The Linux service requires --run or --healthcheck.", file=sys.stderr)
         return 2
 
     if args.terminal:
@@ -45,7 +45,7 @@ def main() -> int:
             settings = load_settings()
             if args.mode:
                 settings.trading_mode = TradingMode(args.mode)
-            return launch_terminal(settings, follow_mt5_account=args.mode is None, stop_file=stop_file)
+            return launch_terminal(settings, follow_mt5_account=args.mode is None)
         except KeyboardInterrupt:
             return 0
         except Exception as exc:
