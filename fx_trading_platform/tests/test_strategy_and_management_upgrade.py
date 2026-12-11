@@ -157,7 +157,7 @@ def test_legacy_direction_and_shared_m5_entry_gate(strategy_class, side, spec):
     now = pd.Timestamp("2026-04-08T10:00:00Z")
     m5 = pd.DataFrame({
         "timestamp": [now - timedelta(minutes=10), now - timedelta(minutes=5)],
-        "open": [100, 100 - side],
+        "open": [100 - 0.25 * side, 100 - side],
         "close": [100 - side, 100 + side],
     })
     engine = SignalEngine(
@@ -176,6 +176,11 @@ def test_legacy_direction_and_shared_m5_entry_gate(strategy_class, side, spec):
     signal = evaluate(m5)
     assert signal.decision == SignalDecision(direction)
     assert signal.evidence["m5_pullback_confirmation_bar"] == m5.timestamp.iloc[-1].isoformat()
+    assert signal.evidence["m5_pullback_reclaim_level"] == m5.open.iloc[0]
+    assert evaluate(m5.assign(close=[100 - side, m5.open.iloc[0]])).decision == SignalDecision.WAIT
+    lost_reclaim = evaluate(m5.assign(open=[100 + 0.25 * side, 100 - side]))
+    assert lost_reclaim.decision == SignalDecision.WAIT
+    assert "lost the M5 reclaim" in lost_reclaim.reason
     assert evaluate(m5, now - timedelta(seconds=1)).decision == SignalDecision.WAIT
     assert evaluate(m5, now + timedelta(minutes=5)).decision == SignalDecision.WAIT
     assert evaluate(m5.iloc[:0]).decision == SignalDecision.WAIT

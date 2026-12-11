@@ -445,7 +445,7 @@ class TradingOrchestrator:
                 lease = try_lease(path.with_suffix(path.suffix + ".cycle.lock"))
                 if lease is not None:
                     with lease:
-                        return self._run_cycle(ref_now, instruments_limit, scheduled=scheduled)
+                        return self._run_cycle(ref_now, instruments_limit, scheduled=scheduled, execution_time=now_utc)
             finally:
                 self._cycle_lock.release()
         return CycleSummary(
@@ -455,6 +455,7 @@ class TradingOrchestrator:
 
     def _run_cycle(
         self, ref_now: datetime, instruments_limit: list[str] | None, *, scheduled: bool,
+        execution_time: datetime | None = None,
     ) -> CycleSummary:
         errors: list[str] = []
 
@@ -725,7 +726,7 @@ class TradingOrchestrator:
                     signal=sig,
                     mapped=mapped,
                     emergency_stop=(self.status == BotStatus.EMERGENCY_STOPPED),
-                    now_utc=ref_now,
+                    now_utc=execution_time,
                 )
                 analysis = financial_analyses.get(sym)
                 if analysis is not None:

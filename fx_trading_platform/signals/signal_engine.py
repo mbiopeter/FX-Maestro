@@ -14,7 +14,9 @@ from fx_trading_platform.financial_engineering.setup_thesis import entry_thesis
 from fx_trading_platform.fundamental_analysis.fundamental_engine import InstrumentFundamentalContext
 from fx_trading_platform.gold_analysis.gold_engine import GoldIntelligenceReport
 from fx_trading_platform.market_data.data_service import MarketSnapshot
-from fx_trading_platform.signals.entry_confirmation import EntryConfirmationResult, EntryConfirmer, confirmed_m5_pullback
+from fx_trading_platform.signals.entry_confirmation import (
+    EntryConfirmationResult, EntryConfirmer, confirmed_m5_pullback, pullback_still_confirmed,
+)
 from fx_trading_platform.signals.sl_tp_calculator import SLTPCalculator, SLTPPlan
 from fx_trading_platform.strategies import BaseStrategy, StrategyResult, enabled_strategies
 from fx_trading_platform.strategies.additional import CandleStrategy
@@ -162,7 +164,7 @@ class SignalEngine:
 
         # Entry confirmation on M5/M1
         entry_conf: EntryConfirmationResult = self.entry_confirmer.confirm(direction, defn, mtf, snapshot)
-        pullback_bar = confirmed_m5_pullback(mtf, direction, now)
+        pullback = confirmed_m5_pullback(mtf, direction, now)
         candle_setup_agrees = any(result.strategy_name in new_engine_names for result in chosen_group)
         if not entry_conf.spread_ok:
             safety_failures.append("; ".join(entry_conf.reasons))
@@ -290,9 +292,12 @@ class SignalEngine:
         if safety_failures:
             decision = SignalDecision.REJECT
             reason = "REJECTED: " + "; ".join(safety_failures)
-        elif pullback_bar is None:
+        elif pullback is None:
             decision = SignalDecision.WAIT
             reason = "WAIT: Closed M5 pullback and reclaim pending."
+        elif not pullback_still_confirmed(direction, snapshot.tick.bid, pullback.level):
+            decision = SignalDecision.WAIT
+            reason = "WAIT: Current bid has lost the M5 reclaim level."
         elif not entry_conf.confirmed:
             decision = SignalDecision.WAIT
             reason = "WAIT: " + "; ".join(entry_conf.reasons)
@@ -324,7 +329,8 @@ class SignalEngine:
             "fundamental_conflict": fund_conflicts,
             "currency_strength_diff": currency_strength_diff,
             "entry_reasons": entry_conf.reasons,
-            "m5_pullback_confirmation_bar": pullback_bar,
+            "m5_pullback_confirmation_bar": pullback.bar_open if pullback else None,
+            "m5_pullback_reclaim_level": pullback.level if pullback else None,
             "gold_report": gold_report.__dict__ if gold_report else None,
             "score_breakdown": breakdown,
             "safety_failures": safety_failures,

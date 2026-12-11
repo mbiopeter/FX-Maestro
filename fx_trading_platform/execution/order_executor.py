@@ -17,6 +17,7 @@ from fx_trading_platform.market_data.data_service import MarketDataService
 from fx_trading_platform.mt5.client import MT5Client
 from fx_trading_platform.mt5.symbol_mapper import MappedSymbol
 from fx_trading_platform.risk_management.risk_manager import PortfolioRiskManager, RiskValidationResult
+from fx_trading_platform.signals.entry_confirmation import pullback_still_confirmed
 from fx_trading_platform.signals.sl_tp_calculator import entry_reward_to_risk
 from fx_trading_platform.signals.signal_engine import SignalDecision, UnifiedSignal
 
@@ -108,6 +109,14 @@ class OrderExecutor:
             )
 
         spec = snapshot.spec
+        reclaim_level = signal.evidence.get("m5_pullback_reclaim_level")
+        if reclaim_level is not None:
+            confirmed_at = datetime.fromisoformat(signal.evidence["m5_pullback_confirmation_bar"])
+            quote_time = max(snapshot.tick.time, now_utc or datetime.now(timezone.utc))
+            if (quote_time >= confirmed_at + timedelta(minutes=10)
+                    or not pullback_still_confirmed(signal.direction, snapshot.tick.bid, reclaim_level)):
+                return ExecutionOutcome(False, None, None, 0.0, None, -1,
+                                        "M5 reclaim expired or failed at the current bid")
         intended_entry = signal.entry_price
         live_entry = spec.normalize_price(snapshot.tick.ask if signal.direction == "BUY" else snapshot.tick.bid)
         if signal.sl_price is None or signal.tp1_price is None:

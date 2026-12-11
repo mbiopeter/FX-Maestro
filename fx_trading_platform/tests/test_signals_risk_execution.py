@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -241,6 +241,23 @@ def test_live_account_safety_block_and_demo_execution_lifecycle(tmp_path: Path):
     mapped_demo = mapper_demo.discover()
     md_demo = MarketDataService(demo_client, repo)
     exec_demo = OrderExecutor(settings_demo, demo_client, md_demo, rm, repo)
+
+    friday = datetime(2026, 12, 11, 20, 30, tzinfo=timezone.utc)
+    fx = mapped_demo["EURUSD"]
+    weekday_risk = PortfolioRiskManager(settings_demo.risk, SessionSettings(), repo, settings_demo.mt5.magic_number)
+    friday_risk = weekday_risk.validate_trade(dummy_signal, fx.definition, fx.spec,
+                                             demo_client.get_account_info(), [], now_utc=friday)
+    assert friday_risk.approved, friday_risk.reasons
+
+    live_bid = md_demo.get_live_snapshot(fx, now_utc=demo_backend._now).tick.bid
+    for age, level in [(5, live_bid), (10, live_bid - fx.spec.point)]:
+        pending = replace(dummy_signal, evidence={
+            "m5_pullback_confirmation_bar": (demo_backend._now - timedelta(minutes=age)).isoformat(),
+            "m5_pullback_reclaim_level": level,
+        })
+        rejected = exec_demo.execute_signal(pending, fx, now_utc=demo_backend._now)
+        assert "M5 reclaim expired or failed" in rejected.message
+    assert not demo_backend.sent_requests
 
     out1 = exec_demo.execute_signal(dummy_signal, mapped_demo["EURUSD"], now_utc=demo_backend._now)
     assert out1.executed is True

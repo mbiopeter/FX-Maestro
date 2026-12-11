@@ -176,8 +176,6 @@ class PortfolioRiskManager:
 
         # 1. Session check
         if self.sessions.enforce_sessions:
-            if dt.weekday() == 4 and dt.hour >= self.sessions.avoid_friday_late_utc_hour:
-                reasons.append("Late Friday session restriction active")
             if defn.is_gold and not (self.sessions.gold_utc_start_hour <= dt.hour < self.sessions.gold_utc_end_hour):
                 reasons.append(f"Outside Gold trading hours ({self.sessions.gold_utc_start_hour}-{self.sessions.gold_utc_end_hour} UTC)")
             elif not defn.is_gold and not (self.sessions.forex_utc_start_hour <= dt.hour <= self.sessions.forex_utc_end_hour):

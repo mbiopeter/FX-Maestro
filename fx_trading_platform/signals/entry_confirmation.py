@@ -12,28 +12,41 @@ from fx_trading_platform.market_data.data_service import MarketSnapshot
 from fx_trading_platform.technical_analysis.mtf_analyzer import MTFAnalysisResult, TimeframeAnalysis
 
 
+M5_INTERVAL = pd.Timedelta(minutes=5)
+
+
+@dataclass(frozen=True)
+class PullbackConfirmation:
+    bar_open: str
+    level: float
+
+
+def pullback_still_confirmed(direction: str, bid: float, level: float) -> bool:
+    """MT5 OHLC and the current bid use the same price basis."""
+    return bid > level if direction == "BUY" else bid < level
+
+
 def confirmed_m5_pullback(
     mtf: MTFAnalysisResult, direction: str, now_utc: datetime,
-) -> str | None:
-    """Return the confirmation bar's open time for a fresh M5 pullback and reclaim."""
+) -> PullbackConfirmation | None:
+    """Require a fresh closed M5 bar to close through the pullback's open."""
     candles = mtf.closed_candles.get("M5")
     if candles is None or len(candles) < 2:
         return None
 
-    interval = pd.Timedelta(minutes=5)
     pullback, reclaim = candles.iloc[-2], candles.iloc[-1]
     pullback_at, reclaim_at = pd.to_datetime([pullback.timestamp, reclaim.timestamp], utc=True)
     now = pd.to_datetime(now_utc, utc=True)
-    if reclaim_at - pullback_at != interval or not reclaim_at + interval <= now < reclaim_at + 2 * interval:
+    if reclaim_at - pullback_at != M5_INTERVAL or not reclaim_at + M5_INTERVAL <= now < reclaim_at + 2 * M5_INTERVAL:
         return None
 
     side = 1 if direction == "BUY" else -1
     if (
         side * (pullback.close - pullback.open) < 0
         and side * (reclaim.close - reclaim.open) > 0
-        and side * (reclaim.close - pullback.open) >= 0
+        and pullback_still_confirmed(direction, reclaim.close, pullback.open)
     ):
-        return reclaim_at.isoformat()
+        return PullbackConfirmation(reclaim_at.isoformat(), float(pullback.open))
     return None
 
 

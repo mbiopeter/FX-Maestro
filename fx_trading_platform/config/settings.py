@@ -143,7 +143,6 @@ class SessionSettings(BaseModel):
     forex_utc_end_hour: int = 23
     gold_utc_start_hour: int = 1   # Avoid wide rollover hour (22:00-01:00 UTC)
     gold_utc_end_hour: int = 21
-    avoid_friday_late_utc_hour: int = 20
 
 
 class NewsSettings(BaseModel):

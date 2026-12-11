@@ -903,13 +903,11 @@ def _page_configuration(st: Any, orch: TradingOrchestrator) -> None:
         )
         refresh = st.number_input("News Refresh Interval (min)", min_value=1, value=news.refresh_interval_minutes)
         enforce = st.checkbox("Enforce Trading Sessions", value=settings.sessions.enforce_sessions)
-        friday = st.number_input("Friday Entry Cutoff (UTC hour)", 0, 23, settings.sessions.avoid_friday_late_utc_hour)
         if st.form_submit_button("Apply News & Session Settings"):
             news.blackout_before_high_impact_minutes = before
             news.blackout_after_high_impact_minutes = after
             news.refresh_interval_minutes = refresh
             settings.sessions.enforce_sessions = enforce
-            settings.sessions.avoid_friday_late_utc_hour = friday
             st.toast("News and session settings applied.", icon=":material/check_circle:")
     with runtime_tab:
         st.caption("These settings come from startup configuration.")
