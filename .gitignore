@@ -5,6 +5,7 @@ __pycache__/
 *.so
 .Python
 .venv/
+.venv-wine/
 venv/
 env/
 *.egg-info/

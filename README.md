@@ -2,9 +2,10 @@
 
 <img src="fx_trading_platform/dashboard/assets/fx-maestro.png" alt="FX-Maestro logo" width="96">
 
-FX-Maestro is a Windows desktop trading workstation for Forex and gold, backed by a MetaTrader 5 trading service.
+FX-Maestro is a trading workstation for Forex and gold, backed by MetaTrader 5. Run it on Windows or use Wine on Linux and macOS.
 
 - [Build, install, and update the Windows desktop app](fx_trading_platform/README.md#windows-desktop-installer)
+- [Run on Linux or macOS](fx_trading_platform/README.md#linux-and-macos)
 - [Explore the dashboard with screenshots](fx_trading_platform/README.md#dashboard-walkthrough)
 - [Run from source and execute the test suite](fx_trading_platform/README.md#quick-start)
 - [Choose the MetaTrader account and understand startup recovery](fx_trading_platform/FX_TRADING_BOT_OPERATIONS_MANUAL.md#6-account-selection-and-restart-recovery)

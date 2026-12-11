@@ -35,6 +35,31 @@ The launcher prepares the project virtual environment, verifies dependencies, lo
 
 `run.bat` follows the account already signed in to MT5, including real accounts. Sign in to the intended account before launching. Restart FX-Maestro after switching accounts in MT5. Both account types use the same strategy, risk, and management rules. See [account selection and restart recovery](FX_TRADING_BOT_OPERATIONS_MANUAL.md#6-account-selection-and-restart-recovery) for launch variants and how offline closures appear in the journal.
 
+### Linux and macOS
+
+FX-Maestro uses MetaQuotes' Windows x64 Python package for broker access. Run Windows x64 Python and the MT5 desktop terminal in the same Wine prefix. [MetaTrader5 package files](https://pypi.org/project/metatrader5/5.0.6231/#files)
+
+1. Install MT5 using the platform instructions and sign in to a demo account. Enable algorithmic trading and allow trading through the external Python API in MT5. The standard prefix on Linux is `$HOME/.mt5`. On macOS it is typically `$HOME/Library/Application Support/net.metaquotes.wine.metatrader5`. Set `FX_WINE` to the Wine executable if Wine is outside your shell's PATH. [MT5 on Linux](https://www.metatrader5.com/en/terminal/help/start_advanced/install_linux) · [MT5 on macOS](https://www.metatrader5.com/en/terminal/help/start_advanced/install_mac)
+2. Download the Windows x64 Python installer for Python 3.11–3.14. From your shell, run it in the **same prefix** as MT5. Select a custom installation path of `C:\Python312` for Python 3.12 and include pip. [Python downloads for Windows](https://www.python.org/downloads/windows/)
+
+   ```sh
+   export WINEPREFIX="$HOME/.mt5"  # Linux default. Use your actual prefix.
+   "${FX_WINE:-wine}" /path/to/python-3.12-amd64.exe
+   ```
+
+3. In the repository root, run the health check, then start the demo terminal. Set `FX_WINE_PYTHON` to the Windows path to `python.exe` if you chose a different install directory. The launcher creates `.venv-wine` and installs dependencies on first use.
+
+   ```sh
+   sh run.sh --healthcheck --mode DEMO
+   sh run.sh
+   ```
+
+4. Open `http://127.0.0.1:8501` in your regular browser. Press **Ctrl+C** in the shell to stop FX-Maestro. For other CLI commands, pass the flags after `sh run.sh`.
+
+Use an x64-capable Wine build. On Apple Silicon, the MT5 terminal and Windows Python both need to run as x64 applications through the Wine distribution's translation layer. The Windows installer and service are specific to Windows.
+
+Friday follows the normal UTC session windows. Orders still require an open broker market and must pass the same spread, news, and portfolio checks as on other trading days.
+
 ### Individual commands
 
 ```powershell
