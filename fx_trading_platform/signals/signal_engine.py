@@ -95,8 +95,12 @@ class SignalEngine:
         sig_id = f"sig-{defn.canonical}-{uuid.uuid4().hex[:10]}"
         w = self.settings.weights
 
-        # Evaluate enabled independent strategies
+        daily_bias = mtf.daily_bias
+        daily_direction = {"BULLISH": "BUY", "BEARISH": "SELL"}.get(daily_bias)
+
+        # Keep only daily-aligned setups before resolving strategy consensus.
         active_results: list[StrategyResult] = []
+        daily_blocked = False
         active_engines = self.strategies
         new_engine_names = {strat.name for strat in active_engines if isinstance(strat, CandleStrategy)}
         for strat in active_engines:
@@ -106,9 +110,18 @@ class SignalEngine:
             side = 1 if res.direction == "BUY" else -1
             if res.invalidation_price is not None and side * (snapshot.tick.mid - res.invalidation_price) <= 0:
                 continue
+            if res.direction != daily_direction:
+                daily_blocked = True
+                continue
             active_results.append(res)
 
         if not active_results:
+            reason = "No strategy produced an active directional setup."
+            if daily_blocked:
+                reason = (
+                    f"WAIT: Closed D1 bias permits {daily_direction} setups only."
+                    if daily_direction else "WAIT: A directional closed D1 bias is required."
+                )
             return UnifiedSignal(
                 signal_id=sig_id,
                 canonical_symbol=defn.canonical,
@@ -125,8 +138,8 @@ class SignalEngine:
                 risk_reward=None,
                 timeframe="H1",
                 score_breakdown={},
-                evidence={"htf_bias": mtf.htf_bias, "primary_bias": mtf.primary_bias},
-                reason="No strategy produced an active directional setup.",
+                evidence={"daily_bias": daily_bias, "htf_bias": mtf.htf_bias, "primary_bias": mtf.primary_bias},
+                reason=reason,
                 mode=mode.value,
                 created_at=now_iso,
             )
@@ -321,6 +334,7 @@ class SignalEngine:
             "position_thesis": entry_thesis(lead, mtf),
             "approval_threshold": threshold,
             "candidate_evidence": {r.strategy_name: r.evidence for r in chosen_group},
+            "daily_bias": daily_bias,
             "htf_bias": mtf.htf_bias,
             "primary_bias": mtf.primary_bias,
             "entry_bias": mtf.entry_bias,

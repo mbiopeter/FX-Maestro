@@ -92,7 +92,8 @@ def test_range_strategy_reaches_entry_gate_with_neutral_higher_timeframes(spec):
     frame = setup_bars("bbrevert")
     h1 = MultiTimeframeAnalyzer().analyze_timeframe("H1", frame)
     sideway_m15 = replace(h1, timeframe="M15", condition=MarketCondition.SIDEWAYS)
-    mtf = MTFAnalysisResult("EURUSD", {"H1": h1, "M15": sideway_m15}, "NEUTRAL", "NEUTRAL",
+    daily = replace(h1, timeframe="D1", structure=replace(h1.structure, trend="BULLISH"))
+    mtf = MTFAnalysisResult("EURUSD", {"D1": daily, "H1": h1, "M15": sideway_m15}, "NEUTRAL", "NEUTRAL",
                             "NEUTRAL", 0.25, MarketCondition.SIDEWAYS, False, {"M15": frame})
     now = frame.timestamp.iloc[-1] + timedelta(minutes=15)
     price = frame.close.iloc[-1]
@@ -145,7 +146,8 @@ def test_legacy_direction_and_shared_m5_entry_gate(strategy_class, side, spec):
         supply_demand=replace(h1.supply_demand, nearest_demand=zone if buy else None,
                               nearest_supply=None if buy else zone, in_demand_zone=buy, in_supply_zone=not buy),
     )
-    mtf = MTFAnalysisResult("EURUSD", {"H1": h1}, bias, bias, bias, 1.0, MarketCondition(bias), False)
+    daily = replace(h1, timeframe="D1")
+    mtf = MTFAnalysisResult("EURUSD", {"D1": daily, "H1": h1}, bias, bias, bias, 1.0, MarketCondition(bias), False)
     strategy = strategy_class()
     setup = strategy.evaluate(mtf, 100)
     assert setup.direction == direction
@@ -169,12 +171,23 @@ def test_legacy_direction_and_shared_m5_entry_gate(strategy_class, side, spec):
                               TickData(spec.broker_symbol, 100, 100, 100, now), 0, 0, False, True, 0)
     fund = InstrumentFundamentalContext("EURUSD", bias, 0.5, True, "", 1)
 
-    def evaluate(frame, at=now):
+    def evaluate(frame, at=now, analysis=mtf):
         return engine.evaluate(get_instrument_definition("EURUSD"), snapshot,
-                               replace(mtf, closed_candles={"M5": frame}), fund, 0, now_utc=at)
+                               replace(analysis, closed_candles={"M5": frame}), fund, 0, now_utc=at)
 
     signal = evaluate(m5)
     assert signal.decision == SignalDecision(direction)
+    assert signal.evidence["daily_bias"] == bias
+    opposite = "BEARISH" if buy else "BULLISH"
+    for blocked_daily in (opposite, "NEUTRAL", None):
+        frames = {"H1": h1}
+        if blocked_daily:
+            frames["D1"] = replace(daily, indicators=replace(daily.indicators, trend_direction=blocked_daily),
+                                   structure=replace(daily.structure, trend=blocked_daily))
+        blocked = evaluate(m5, analysis=replace(mtf, timeframes=frames))
+        assert blocked.decision == SignalDecision.WAIT
+        assert blocked.evidence["daily_bias"] == (blocked_daily or "NEUTRAL")
+        assert "D1 bias" in blocked.reason
     assert signal.evidence["m5_pullback_confirmation_bar"] == m5.timestamp.iloc[-1].isoformat()
     assert signal.evidence["m5_pullback_reclaim_level"] == m5.open.iloc[0]
     assert evaluate(m5.assign(close=[100 - side, m5.open.iloc[0]])).decision == SignalDecision.WAIT

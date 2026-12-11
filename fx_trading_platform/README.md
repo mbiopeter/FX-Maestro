@@ -25,13 +25,17 @@ The [Strategies and Decision Guide](STRATEGIES_AND_DECISIONS.md) lists all 19 st
 
 ## Quick Start
 
-From the project root in Windows PowerShell, with 64-bit Python 3.11–3.14 and MetaTrader 5 installed:
+Start MT5, sign in to the intended account, and keep it open. In MT5, enable algorithmic trading and clear **Disable automated trading through the external Python API** if you want FX-Maestro to place orders.
+
+### Windows
+
+Install x64 Python 3.11–3.14 and MetaTrader 5. From the repository root in PowerShell, run:
 
 ```powershell
 .\run.bat
 ```
 
-The launcher prepares the project virtual environment, verifies dependencies, loads configuration, connects to MT5, initializes SQLite, and starts the local dashboard and trading engine together. The engine schedules the first automatic scan after four minutes and continues every 240 seconds. Use **Controls** to pause or stop the engine. In **Settings → Portfolio Risk**, set **Max Simultaneous Trades** and select **Apply Risk Settings** to apply the cap to the running engine. Press **Ctrl+C** in the launcher console to shut down the terminal.
+The launcher prepares `.venv`, installs dependencies as needed, and starts the engine and local dashboard. Open `http://127.0.0.1:8501` if the dashboard does not open automatically. Press **Ctrl+C** in PowerShell to stop the terminal. If you installed the packaged desktop app instead, open **FX-Maestro** from the Start menu. [Windows desktop installer](#windows-desktop-installer)
 
 `run.bat` follows the account already signed in to MT5, including real accounts. Sign in to the intended account before launching. Restart FX-Maestro after switching accounts in MT5. Both account types use the same strategy, risk, and management rules. See [account selection and restart recovery](FX_TRADING_BOT_OPERATIONS_MANUAL.md#6-account-selection-and-restart-recovery) for launch variants and how offline closures appear in the journal.
 
@@ -39,26 +43,34 @@ The launcher prepares the project virtual environment, verifies dependencies, lo
 
 FX-Maestro uses MetaQuotes' Windows x64 Python package for broker access. Run Windows x64 Python and the MT5 desktop terminal in the same Wine prefix. [MetaTrader5 package files](https://pypi.org/project/metatrader5/5.0.6231/#files)
 
-1. Install MT5 using the platform instructions and sign in to a demo account. Enable algorithmic trading and allow trading through the external Python API in MT5. The standard prefix on Linux is `$HOME/.mt5`. On macOS it is typically `$HOME/Library/Application Support/net.metaquotes.wine.metatrader5`. Set `FX_WINE` to the Wine executable if Wine is outside your shell's PATH. [MT5 on Linux](https://www.metatrader5.com/en/terminal/help/start_advanced/install_linux) · [MT5 on macOS](https://www.metatrader5.com/en/terminal/help/start_advanced/install_mac)
-2. Download the Windows x64 Python installer for Python 3.11–3.14. From your shell, run it in the **same prefix** as MT5. Select a custom installation path of `C:\Python312` for Python 3.12 and include pip. [Python downloads for Windows](https://www.python.org/downloads/windows/)
+Download the Windows x64 Python installer for Python 3.11–3.14. The examples use Python 3.12. In the installer, select a custom installation path of `C:\Python312` and include pip. If you choose a different directory, export `FX_WINE_PYTHON` with the Windows path to its `python.exe`. [Python downloads for Windows](https://www.python.org/downloads/windows/)
 
-   ```sh
-   export WINEPREFIX="$HOME/.mt5"  # Linux default. Use your actual prefix.
-   "${FX_WINE:-wine}" /path/to/python-3.12-amd64.exe
-   ```
+#### Linux
 
-3. In the repository root, run the health check, then start the demo terminal. Set `FX_WINE_PYTHON` to the Windows path to `python.exe` if you chose a different install directory. The launcher creates `.venv-wine` and installs dependencies on first use.
+Install MT5 using the MetaQuotes Linux installer and sign in to a demo account. Its standard Wine prefix is `$HOME/.mt5`. Run the Python installer in that prefix, then run the health check and start the terminal from the repository root. Replace the installer path with your download's actual path. [MT5 on Linux](https://www.metatrader5.com/en/terminal/help/start_advanced/install_linux)
 
-   ```sh
-   sh run.sh --healthcheck --mode DEMO
-   sh run.sh
-   ```
+```sh
+export WINEPREFIX="$HOME/.mt5"
+wine /path/to/python-3.12-amd64.exe
+sh run.sh --healthcheck --mode DEMO
+sh run.sh
+```
 
-4. Open `http://127.0.0.1:8501` in your regular browser. Press **Ctrl+C** in the shell to stop FX-Maestro. For other CLI commands, pass the flags after `sh run.sh`.
+#### macOS
 
-Use an x64-capable Wine build. On Apple Silicon, the MT5 terminal and Windows Python both need to run as x64 applications through the Wine distribution's translation layer. The Windows installer and service are specific to Windows.
+Install the macOS edition of MT5 and sign in to a demo account. Use the Wine prefix created by that installer and set `FX_WINE` to the path to its Wine executable, or to an x64-capable Wine executable that can use the same prefix. On Apple Silicon, Wine must be able to run both MT5 and Windows Python as x64 applications. Run these commands from the repository root with your actual Wine executable and Python installer paths. [MT5 on macOS](https://www.metatrader5.com/en/terminal/help/start_advanced/install_mac)
 
-Friday follows the normal UTC session windows. Orders still require an open broker market and must pass the same spread, news, and portfolio checks as on other trading days.
+```sh
+export WINEPREFIX="$HOME/Library/Application Support/net.metaquotes.wine.metatrader5"
+export FX_WINE="/path/to/wine"
+"$FX_WINE" /path/to/python-3.12-amd64.exe
+sh run.sh --healthcheck --mode DEMO
+sh run.sh
+```
+
+On Linux and macOS, set the same Wine environment in each new shell. Run the Python installer once. The launcher creates `.venv-wine` on first use and defaults to **DEMO**. Open `http://127.0.0.1:8501` in your browser. Press **Ctrl+C** in the shell to stop FX-Maestro. For other CLI commands, pass the flags after `sh run.sh`.
+
+On all three systems, the terminal schedules its first automatic scan after four minutes and continues every 240 seconds. Use **Controls** in the dashboard to pause or stop scans. Friday follows the normal UTC session windows. Orders still require an open broker market and must pass the same spread, news, and portfolio checks as on other trading days.
 
 ### Individual commands
 
