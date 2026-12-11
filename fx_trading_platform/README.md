@@ -91,6 +91,10 @@ Close the interactive FX-Maestro and desktop MT5 before starting the service. Th
 
 From the repository root, run `sudo sh service.sh stop` to stop the trading engine now and keep automatic startup enabled for the next boot. Run `sudo sh service.sh disable --now` to stop the engine and disable automatic startup. Check the result with `sh service.sh status`. A stopped service shows `inactive (dead)`.
 
+###### Verify MT5 startup
+
+The service starts MetaTrader 5 in its private Wine display if the terminal is closed, then connects to the saved broker account. After starting or restarting the service, run `sudo sh service.sh logs -b -n 100 --no-pager` and look for `Connected to MT5` and the expected DEMO or LIVE mode.
+
 The service allows a newly opened terminal up to 20 seconds to sign in to the broker after MT5 initializes. It restarts 30 seconds after an unexpected exit. The scheduler retries MT5 connectivity during an outage and reconciles positions when cycles resume. On an orderly stop, it waits for the in-flight cycle and disconnects from MT5. systemd cleans up remaining processes after the supervisor exits or the two-minute stop deadline is reached. Paused and emergency-stopped states in the database are restored by the boot engine. Reinstallation and removal preserve the database, Wine prefix, logs and any administrator drop-ins.
 
 If startup fails, check both journals in the table and the rotating application log in the configured logs directory. Run the service's headless health check while the service is stopped.
