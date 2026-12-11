@@ -25,7 +25,7 @@ def streamlit_theme() -> dict[str, str]:
 
 SHELL_CSS = """
 <style>
-    [data-testid="stAppHeader"] { display: none; }
+    [data-testid="stHeader"] { display: none; }
     .stApp :where(*, *::before, *::after),
     [data-baseweb="popover"], [data-baseweb="popover"] *,
     [data-baseweb="menu"], [data-baseweb="menu"] * { border-radius: 0 !important; }
@@ -38,6 +38,11 @@ SHELL_CSS = """
         background: var(--bg, var(--st-background-color, Canvas));
     }
     .st-key-terminal_nav { padding: .45rem .65rem; }
+    @media (width > 760px) {
+        .st-key-terminal_mobile_nav,
+        [data-testid="stLayoutWrapper"]:has(> .st-key-terminal_mobile_nav),
+        [data-testid="stPopoverBody"]:has(.st-key-terminal_mobile_routes) { display: none; }
+    }
     .st-key-terminal_chrome { anchor-name: --terminal-chrome; }
     .st-key-expanded_chart {
         position: fixed;
@@ -199,34 +204,21 @@ SHELL_CSS = """
         .account-grid > div { min-width: 0; overflow-wrap: anywhere; }
     }
     @media (max-width: 760px) {
-        .st-key-terminal_nav {
-            flex-direction: column;
-            align-items: stretch;
-            padding-inline: .45rem;
-        }
+        .st-key-terminal_nav { padding-inline: .45rem; }
         .st-key-terminal_nav .terminal-brand { margin-bottom: 0; }
-        .st-key-terminal_nav [data-testid="stLayoutWrapper"],
-        .st-key-terminal_nav [data-testid="stButtonGroup"] {
-            width: 100%;
-            min-width: 0;
-            max-width: 100%;
+        .st-key-terminal_desktop_nav,
+        [data-testid="stLayoutWrapper"]:has(> .st-key-terminal_desktop_nav) { display: none; }
+        .st-key-terminal_mobile_nav [data-testid="stPopover"] button,
+        .st-key-terminal_mobile_routes button { min-height: 2.75rem; }
+        .st-key-terminal_mobile_routes {
+            width: min(16rem, calc(100vw - 3rem));
+            max-height: min(28rem, 65dvh);
+            overflow-y: auto;
+            overscroll-behavior: contain;
         }
-        .st-key-terminal_nav [aria-label="Terminal navigation"] {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(min(100%, 5.5rem), 1fr));
-            gap: .25rem;
-            width: 100%;
-            max-width: 100%;
-        }
-        .st-key-terminal_nav [data-variant="segmented_control"] {
-            min-width: 0;
-            min-height: 2.75rem;
-            padding-inline: .2rem;
-            font-size: .8rem;
-        }
-        .st-key-terminal_nav [data-variant="segmented_control"] p {
-            white-space: normal;
-            overflow-wrap: anywhere;
+        .st-key-terminal_mobile_routes button {
+            justify-content: flex-start;
+            padding-inline: .75rem;
         }
         .st-key-expanded_chart {
             top: anchor(--terminal-chrome bottom, 14rem);

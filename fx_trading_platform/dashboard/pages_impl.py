@@ -168,13 +168,39 @@ def render_dashboard(orch: TradingOrchestrator) -> None:
     def ticker() -> None:
         _render_ticker(st, orch)
 
+    def close_mobile_menu() -> None:
+        st.session_state.terminal_mobile_menu = False
+
+    def select_mobile_page(destination: str) -> None:
+        st.session_state.terminal_navigation = destination
+        close_mobile_menu()
+
     with st.container(key="terminal_chrome", gap=None):
-        with st.container(key="terminal_nav", horizontal=True, horizontal_alignment="distribute", vertical_alignment="center", gap="xsmall"):
+        with st.container(
+            key="terminal_nav", horizontal=True, horizontal_alignment="distribute",
+            vertical_alignment="center", gap="xsmall",
+        ):
             st.markdown(brand_markup(), unsafe_allow_html=True)
-            page = st.segmented_control(
-                "Terminal navigation", list(pages), default="Overview", key="terminal_navigation",
-                wrap=True, selection_mode="single", required=True, label_visibility="collapsed",
-            )
+            with st.container(key="terminal_desktop_nav", width="content"):
+                page = st.segmented_control(
+                    "Terminal navigation", list(pages), default="Overview", key="terminal_navigation",
+                    wrap=True, selection_mode="single", required=True, label_visibility="collapsed",
+                    on_change=close_mobile_menu,
+                )
+            with st.container(key="terminal_mobile_nav", width="content"):
+                menu = st.popover(
+                    "Menu", icon=":material/menu:", key="terminal_mobile_menu", on_change="rerun",
+                )
+                if menu.open:
+                    with menu, st.container(key="terminal_mobile_routes", gap="xxsmall"):
+                        for destination in pages:
+                            active = destination == page
+                            st.button(
+                                destination, key=f"terminal_route_{destination.lower()}", width="stretch",
+                                type="primary" if active else "tertiary",
+                                icon=":material/check:" if active else None,
+                                on_click=select_mobile_page, args=(destination,),
+                            )
         ticker()
     render = pages[page or "Overview"]
 
