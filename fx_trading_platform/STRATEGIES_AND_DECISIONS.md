@@ -82,6 +82,17 @@ The portfolio and instrument reward-to-risk floors reject unsuitable brackets. T
 
 Use the **Signals** page and the stored signal evidence to trace the outcome. Directional records include the lead strategy, agreeing and opposing strategies, fundamental summary, score breakdown, entry reasons, and safety failures. A scan that finds no directional setup returns `WAIT` without inserting a directional signal record.
 
+
+Expand **Structural SL and TP** in the selected signal. The evidence records the stop, the first two broker-valid targets, their structural sources and timeframes, the entry quote, and the reward-to-risk required and available. Rejected signals keep their candidate prices in this evidence.
+
+Use **Compare Entry Policies** in the historical backtest runner to compare the current policy with three replay variants on the same history and costs:
+
+- **M5 retest.** Wait for the very next closed M5 candle to touch and hold the reclaim level. Require a better executable quote and recheck the original stop and target against the current minimum R:R.
+- **M15/M30 setup stop.** When the lead setup comes from M15 or M30, use its invalidation with a quarter ATR buffer and a one-tick floor. Apply the current stop rules to other setup timeframes.
+- **H4/D1 target after clearance.** Require two consecutive closed M5 bars and the current bid beyond the nearest obstacle known before the breakout. Recalculate from the current quote and require the nearest broker-valid remaining target to have an H4 or D1 source.
+
+The comparison groups qualified and filled opportunities by symbol and UTC hour and reports stop and target exits, net P&L, average R, and drawdown. The three variants run only in historical replay.
+
 For open positions, the management policy can count adverse fundamentals as reversal evidence when context is available, news quality is at least 0.60, and the absolute bias is at least 0.35. Reversal exits still follow the management policy's confirmation rules.
 
 The backtester uses the same signal engine. A historical context provider can supply point-in-time fundamentals, currency strength, blackout status, and a gold report. Without that provider, the backtester scores fundamentals as unavailable. This matters when comparing a historical result with a live scan that had news and economic coverage.

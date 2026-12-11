@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
+
+import pandas as pd
 
 from fx_trading_platform.config.instruments import InstrumentDefinition
 from fx_trading_platform.config.settings import SignalSettings, TradingMode
@@ -15,12 +18,47 @@ from fx_trading_platform.fundamental_analysis.fundamental_engine import Instrume
 from fx_trading_platform.gold_analysis.gold_engine import GoldIntelligenceReport
 from fx_trading_platform.market_data.data_service import MarketSnapshot
 from fx_trading_platform.signals.entry_confirmation import (
-    EntryConfirmationResult, EntryConfirmer, confirmed_m5_pullback, pullback_still_confirmed,
+    EntryConfirmationResult, EntryConfirmer, PullbackConfirmation, confirmed_m5_pullback,
+    confirmed_m5_retest, fresh_m5_sequence, pullback_still_confirmed,
 )
-from fx_trading_platform.signals.sl_tp_calculator import SLTPCalculator, SLTPPlan
+from fx_trading_platform.signals.sl_tp_calculator import (
+    SLTPCalculator, SLTPPlan, objective_sources, reprice_structural_bracket,
+)
 from fx_trading_platform.strategies import BaseStrategy, StrategyResult, enabled_strategies
 from fx_trading_platform.strategies.additional import CandleStrategy
 from fx_trading_platform.technical_analysis.mtf_analyzer import MarketCondition, MTFAnalysisResult
+
+
+ReplayEntryPolicy = Literal["current", "m5_retest", "setup_stop", "cleared_objective"]
+
+
+def _confirmed_objective_clearance(
+    mtf: MTFAnalysisResult, prior_mtf: MTFAnalysisResult, direction: str, now: datetime, bid: float,
+    plan: SLTPPlan,
+) -> PullbackConfirmation | None:
+    target = plan.diagnostics.get("tp1")
+    if not target or not any(source["timeframe"] in ("H4", "D1") for source in target["sources"]):
+        return None
+    candles = fresh_m5_sequence(mtf, now)
+    if candles is None:
+        return None
+    prior, breakout, hold = candles.itertuples(index=False)
+    side = 1 if direction == "BUY" else -1
+    levels = objective_sources(prior_mtf, side, prior.close)
+    if not levels:
+        return None
+    obstacle = (min if side > 0 else max)(levels)
+    if all(side * (price - obstacle) > 0 for price in (breakout.close, hold.close, bid)):
+        return PullbackConfirmation(pd.to_datetime(hold.timestamp, utc=True).isoformat(), obstacle)
+    return None
+
+
+@dataclass(frozen=True)
+class ReclaimBracket:
+    setup: tuple[str, str, str]
+    bar_open: str
+    entry: float
+    plan: SLTPPlan
 
 
 class SignalDecision(str, Enum):
@@ -67,11 +105,16 @@ class SignalEngine:
         strategies: list[BaseStrategy] | None = None,
         entry_confirmer: EntryConfirmer | None = None,
         sl_tp_calculator: SLTPCalculator | None = None,
+        *,
+        replay_entry_policy: ReplayEntryPolicy = "current",
     ) -> None:
         self.settings = settings
         self._overrides = strategies
         self.entry_confirmer = entry_confirmer or EntryConfirmer()
-        self.sl_tp_calculator = sl_tp_calculator or SLTPCalculator()
+        self.replay_entry_policy = replay_entry_policy
+        self._reclaim_bracket: ReclaimBracket | None = None
+        self._clearance_history: deque[tuple[str, datetime, MTFAnalysisResult]] = deque(maxlen=2)
+        self.sl_tp_calculator = sl_tp_calculator or SLTPCalculator(setup_stop=replay_entry_policy == "setup_stop")
 
     @property
     def strategies(self) -> list[BaseStrategy]:
@@ -94,6 +137,15 @@ class SignalEngine:
         now_iso = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         sig_id = f"sig-{defn.canonical}-{uuid.uuid4().hex[:10]}"
         w = self.settings.weights
+
+        clearance_reference = None
+        if self.replay_entry_policy == "cleared_objective":
+            clearance_reference = next(
+                (history for symbol, timestamp, history in self._clearance_history
+                 if symbol == defn.canonical and timestamp == now - timedelta(minutes=10)),
+                None,
+            )
+            self._clearance_history.append((defn.canonical, now, mtf))
 
         daily_bias = mtf.daily_bias
         daily_direction = {"BULLISH": "BUY", "BEARISH": "SELL"}.get(daily_bias)
@@ -196,6 +248,38 @@ class SignalEngine:
         sl_tp: SLTPPlan = self.sl_tp_calculator.calculate(
             **plan_inputs, min_risk_reward=instrument_floor,
         )
+
+        confirmation_pending = "WAIT: Closed M5 pullback and reclaim pending."
+        if self.replay_entry_policy == "m5_retest":
+            setup = (defn.canonical, direction, lead.strategy_name)
+            original = self._reclaim_bracket
+            self._reclaim_bracket = None
+            if (
+                pullback and sl_tp.tp1_price and not safety_failures
+                and pullback_still_confirmed(direction, snapshot.tick.bid, pullback.level)
+            ):
+                self._reclaim_bracket = ReclaimBracket(setup, pullback.bar_open, entry_conf.entry_price, sl_tp)
+
+            pullback = confirmed_m5_retest(mtf, direction, now, snapshot.tick.bid)
+            confirmation_pending = "WAIT: Fresh M5 retest with a better entry pending."
+            side = 1 if direction == "BUY" else -1
+            if (
+                original and pullback and original.setup == setup and original.bar_open == pullback.reclaim_bar
+                and side * (original.entry - entry_conf.entry_price) > 0
+                and (lead.invalidation_price is None
+                     or side * (lead.invalidation_price - original.plan.sl_price) >= 0)
+            ):
+                quote = snapshot.tick.bid if side > 0 else snapshot.tick.ask
+                sl_tp = reprice_structural_bracket(original.plan, side, entry_conf.entry_price, quote,
+                                                   snapshot.spec, instrument_floor)
+            else:
+                pullback = None
+        elif self.replay_entry_policy == "cleared_objective":
+            pullback = (
+                _confirmed_objective_clearance(mtf, clearance_reference, direction, now, snapshot.tick.bid, sl_tp)
+                if clearance_reference is not None else None
+            )
+            confirmation_pending = "WAIT: Closed M5 clearance and hold of the prior objective pending."
 
         # Countertrend enforcement: requires reversal confirmation & higher score threshold
         is_countertrend = (
@@ -307,7 +391,7 @@ class SignalEngine:
             reason = "REJECTED: " + "; ".join(safety_failures)
         elif pullback is None:
             decision = SignalDecision.WAIT
-            reason = "WAIT: Closed M5 pullback and reclaim pending."
+            reason = confirmation_pending
         elif not pullback_still_confirmed(direction, snapshot.tick.bid, pullback.level):
             decision = SignalDecision.WAIT
             reason = "WAIT: Current bid has lost the M5 reclaim level."
@@ -349,6 +433,7 @@ class SignalEngine:
             "score_breakdown": breakdown,
             "safety_failures": safety_failures,
             "structural_target_basis": sl_tp.target_basis,
+            "structural_bracket": sl_tp.diagnostics,
             "minimum_target_rr": instrument_floor,
         }
 

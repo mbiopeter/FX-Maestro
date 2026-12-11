@@ -614,6 +614,10 @@ def _page_signals(st: Any, orch: TradingOrchestrator) -> None:
         st.caption(sel["reason"])
         evidence = _stored_details(sel.get("evidence_json"))
         if isinstance(evidence, dict):
+            bracket = evidence.pop("structural_bracket", None)
+            if bracket:
+                with st.expander("Structural SL and TP", expanded=sel["decision"] == "REJECT"):
+                    st.markdown(_detail_fields(bracket), unsafe_allow_html=True)
             weights = evidence.pop("score_breakdown", None)
             if weights:
                 with st.expander("Score Components", expanded=True):
@@ -859,6 +863,21 @@ def _page_performance(st: Any, orch: TradingOrchestrator) -> None:
         )
         run_backtest = action.button("Run Causal Historical Backtest", width="stretch")
         compare_management = action.button("Compare Management Policies", width="stretch")
+        compare_entries = action.button("Compare Entry Policies", width="stretch")
+    if compare_entries and orch.symbol_mapper.get(bt_sym):
+        st.session_state.pop("entry_policy_comparison", None)
+        with st.spinner("Replaying entry policies on the same history"):
+            try:
+                st.session_state["entry_policy_comparison"] = (bt_sym, orch.compare_entry_policies(bt_sym))
+            except ValueError as exc:
+                st.warning(str(exc))
+    entries = st.session_state.get("entry_policy_comparison")
+    if entries and entries[0] == bt_sym:
+        with st.expander("Entry policy comparison", expanded=True):
+            st.caption("All variants use the same history, costs and minimum R:R. "
+                       "Opportunities are grouped by symbol and UTC hour. "
+                       "A missed fill is an hour filled by the current policy and skipped by the variant.")
+            st.dataframe(entries[1], hide_index=True, width="stretch")
     if compare_management and orch.symbol_mapper.get(bt_sym):
         with st.spinner("Replaying both management policies on the same history"):
             try:

@@ -23,7 +23,7 @@ from fx_trading_platform.market_data.data_service import MarketSnapshot
 from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
 from fx_trading_platform.mt5.models import AccountInfoData, SymbolSpec, TickData
 from fx_trading_platform.risk_management.risk_manager import PortfolioRiskManager
-from fx_trading_platform.signals.signal_engine import SignalDecision, SignalEngine
+from fx_trading_platform.signals.signal_engine import ReplayEntryPolicy, SignalDecision, SignalEngine
 from fx_trading_platform.signals.sl_tp_calculator import entry_reward_to_risk
 from fx_trading_platform.strategies import BaseStrategy
 from fx_trading_platform.trade_monitoring.intelligence import (
@@ -41,6 +41,7 @@ class BacktestConfig:
     swap_per_lot_per_day: float = -1.5
     warmup_bars: int = 120
     leverage: int = 100
+    entry_policy: ReplayEntryPolicy = "current"
 
 
 @dataclass(frozen=True)
@@ -99,6 +100,8 @@ class BacktestResult:
     missing_timeframes: tuple[str, ...] = ()
     thesis_comparisons: list[dict] = field(default_factory=list)
     early_exit_outcomes: list[dict] = field(default_factory=list)
+    qualified_opportunities: frozenset[str] = frozenset()
+    filled_opportunities: frozenset[str] = frozenset()
 
     def quantitative_observations(self) -> list[QuantitativeObservation]:
         return [row for trade in self.trades if (row := _quantitative_observation(trade)) is not None]
@@ -315,11 +318,13 @@ class BacktestEngine:
             cfg.slippage_points, cfg.commission_per_lot
         ) < 0:
             raise ValueError("Backtest balance, leverage and warmup must be positive, and execution costs nonnegative")
+        if cfg.entry_policy not in ("current", "m5_retest", "setup_stop", "cleared_objective"):
+            raise ValueError(f"Unknown replay entry policy {cfg.entry_policy!r}")
         settings = self._settings_snapshot()
         if dynamic_policy is not None:
             settings.trade_management.adaptive_management_enabled = True
             settings.trade_management.dynamic_management_enabled = dynamic_policy
-        signal_engine = SignalEngine(settings.signals, self._strategies)
+        signal_engine = SignalEngine(settings.signals, self._strategies, replay_entry_policy=cfg.entry_policy)
         director = FinancialEngineerIntelligenceDirector()
         intelligence = TradeManagementIntelligenceEngine()
         enabled_strategies = tuple(strategy.name for strategy in signal_engine.strategies)
@@ -350,6 +355,7 @@ class BacktestEngine:
         trades: list[BacktestTrade] = []
         quantitative_rows: list[QuantitativeObservation] = []
         filled_opportunities: set[str] = set()
+        qualified_opportunities: set[str] = set()
         risk = PortfolioRiskManager(settings.risk, settings.sessions, SimulationRiskHistory(trades),
                                     settings.mt5.magic_number)
         pos: SimulatedPosition | None = None
@@ -470,6 +476,8 @@ class BacktestEngine:
                     min_risk_reward=settings.risk.min_risk_reward,
                     now_utc=now,
                 )
+                if sig.decision in (SignalDecision.BUY, SignalDecision.SELL):
+                    qualified_opportunities.add(sig.opportunity_key)
                 if analysis_observer is not None:
                     analysis = director.evaluate(
                         defn, snap, mtf, sig, external.fundamentals, external.currency_strength_diff,
@@ -632,7 +640,9 @@ class BacktestEngine:
                 early_outcomes.append({"entry": trade.entry_time, "exit": trade.exit_time, "reason": trade.exit_reason,
                                        "outcome": outcome.replace("Original ", "Current "), "hold_minus_exit": difference})
         return BacktestResult(self._compute_metrics(defn.canonical, trades, equity, cfg.initial_balance),
-                              trades, equity, thesis_comparisons=comparisons, early_exit_outcomes=early_outcomes)
+                              trades, equity, thesis_comparisons=comparisons, early_exit_outcomes=early_outcomes,
+                              qualified_opportunities=frozenset(qualified_opportunities),
+                              filled_opportunities=frozenset(filled_opportunities))
 
     def walk_forward(
         self,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 from fx_trading_platform.mt5.models import SymbolSpec
 from fx_trading_platform.strategies.base import StrategyResult
@@ -21,6 +21,7 @@ class SLTPPlan:
     risk_reward: float
     reason: str = ""
     target_basis: str = ""
+    diagnostics: dict = field(default_factory=dict)
 
 
 def round_behind_level(price: float, side: int, spec: SymbolSpec) -> float:
@@ -30,23 +31,37 @@ def round_behind_level(price: float, side: int, spec: SymbolSpec) -> float:
 
 def structural_objectives(mtf: MTFAnalysisResult | None, side: int, quote: float,
                           frames=("H1", "H4", "D1")) -> list[float]:
-    levels = set()
-    for timeframe in frames:
+    return sorted(objective_sources(mtf, side, quote, frames), reverse=side < 0)
+
+
+def objective_sources(mtf: MTFAnalysisResult | None, side: int, quote: float,
+                      frames=("H1", "H4", "D1")) -> dict[float, list[dict[str, str]]]:
+    levels: dict[float, list[dict[str, str]]] = {}
+    for timeframe in dict.fromkeys(frames):
         frame = mtf.timeframes.get(timeframe) if mtf else None
         if frame is None:
             continue
         structure = frame.structure
         if side > 0:
             zone = frame.supply_demand.nearest_supply
-            front = (structure.last_swing_high, frame.liquidity.nearest_bsl_target, zone.bottom if zone else None)
+            front = ((structure.last_swing_high, "swing high"),
+                     (frame.liquidity.nearest_bsl_target, "buy-side liquidity"),
+                     (zone.bottom if zone else None, "supply edge"))
+            swing_kind, swing_label = "HIGH", "swing high"
         else:
             zone = frame.supply_demand.nearest_demand
-            front = (structure.last_swing_low, frame.liquidity.nearest_ssl_target, zone.top if zone else None)
-        swings = (item.price for item in structure.swings if item.kind == ("HIGH" if side > 0 else "LOW"))
-        for price in (*front, *swings):
+            front = ((structure.last_swing_low, "swing low"),
+                     (frame.liquidity.nearest_ssl_target, "sell-side liquidity"),
+                     (zone.top if zone else None, "demand edge"))
+            swing_kind, swing_label = "LOW", "swing low"
+        swings = ((item.price, swing_label) for item in structure.swings if item.kind == swing_kind)
+        for price, kind in (*front, *swings):
             if price is not None and math.isfinite(price) and side * (price - quote) > 0:
-                levels.add(price)
-    return sorted(levels, reverse=side < 0)
+                sources = levels.setdefault(float(price), [])
+                source = {"timeframe": timeframe, "type": kind}
+                if source not in sources:
+                    sources.append(source)
+    return levels
 
 
 def entry_reward_to_risk(side: int, entry: float, quote: float, stop: float,
@@ -61,8 +76,39 @@ def entry_reward_to_risk(side: int, entry: float, quote: float, stop: float,
     return reward / risk
 
 
+def reprice_structural_bracket(
+    plan: SLTPPlan, side: int, entry: float, quote: float, spec: SymbolSpec, minimum_rr: float,
+) -> SLTPPlan:
+    """Re-evaluate a saved bracket at a later quote while keeping its structural prices."""
+    risk = side * (entry - plan.sl_price)
+    reward = side * (plan.tp1_price - entry)
+    ratio = entry_reward_to_risk(side, entry, quote, plan.sl_price, plan.tp1_price, spec)
+    valid = ratio > 0 and ratio + 1e-6 >= minimum_rr
+    reason = "Valid structural bracket"
+    if ratio <= 0:
+        reason = "Saved structural bracket is outside broker distance at the retest"
+    elif not valid:
+        reason = f"Nearest structural objective offers {ratio:.2f}R below minimum {minimum_rr:.2f}"
+    diagnostics = {**plan.diagnostics, "entry": float(entry), "minimum_rr": float(minimum_rr)}
+    if diagnostics.get("stop"):
+        diagnostics["stop"] = {**diagnostics["stop"], "distance": float(risk)}
+    for label in ("tp1", "tp2"):
+        target = diagnostics.get(label)
+        if target:
+            price = target["price"]
+            diagnostics[label] = {
+                **target, "distance": float(side * (price - entry)),
+                "rr": float(entry_reward_to_risk(side, entry, quote, plan.sl_price, price, spec)),
+            }
+    return replace(plan, valid=valid, risk_distance=risk, reward_distance=reward, risk_reward=ratio,
+                   reason=reason, diagnostics=diagnostics)
+
+
 class SLTPCalculator:
     """Use setup invalidation, opposing structure, and measured swing ranges."""
+
+    def __init__(self, *, setup_stop: bool = False) -> None:
+        self.setup_stop = setup_stop
 
     def calculate(
         self,
@@ -82,20 +128,43 @@ class SLTPCalculator:
         structure = ref.structure
         swing = structure.last_swing_low if side > 0 else structure.last_swing_high
         zone = ref.supply_demand.nearest_demand if side > 0 else ref.supply_demand.nearest_supply
-        candidates = [strategy.proposed_sl, swing - side * buffer if swing else None,
-                      (zone.bottom if side > 0 else zone.top) - side * buffer if zone else None]
-        stops = [price for price in candidates if price is not None and math.isfinite(price) and price > 0
+        candidates = [
+            (strategy.proposed_sl, strategy.timeframe, "strategy stop"),
+            (swing - side * buffer if swing else None, ref.timeframe, "swing stop"),
+            ((zone.bottom if side > 0 else zone.top) - side * buffer if zone else None,
+             ref.timeframe, "zone stop"),
+        ]
+        if self.setup_stop and strategy.timeframe in ("M15", "M30"):
+            level = strategy.invalidation_price
+            setup_frame = mtf.timeframes.get(strategy.timeframe)
+            if level is None or setup_frame is None:
+                return SLTPPlan(False, 0, 0, None, 0, 0, 0, "Missing M15/M30 setup invalidation")
+            setup_buffer = max(spec.trade_tick_size, 0.25 * setup_frame.indicators.atr_14)
+            candidates = [(level - side * setup_buffer, strategy.timeframe, "setup invalidation with ATR buffer")]
+        stops = [(float(price), timeframe, kind) for price, timeframe, kind in candidates
+                 if price is not None and math.isfinite(price) and price > 0
                  and side * (entry_price - price) > spec.min_stop_distance()]
         if not stops:
-            return SLTPPlan(False, 0, 0, None, 0, 0, 0, "No broker-valid structural stop")
-        spaced = [price for price in stops if side * (entry_price - price) >= .6 * atr]
-        stop = (max if side > 0 else min)(spaced or stops)
+            return SLTPPlan(False, 0, 0, None, 0, 0, 0, "No broker-valid structural stop",
+                            diagnostics={"reference_timeframe": ref.timeframe, "entry": float(entry_price),
+                                         "minimum_rr": float(min_risk_reward)})
+        spaced = [item for item in stops if side * (entry_price - item[0]) >= .6 * atr]
+        stop, stop_tf, stop_kind = (max if side > 0 else min)(spaced or stops, key=lambda item: item[0])
         if respect_invalidation and strategy.invalidation_price is not None:
-            stop = (min if side > 0 else max)(stop, strategy.invalidation_price)
+            if side * (stop - strategy.invalidation_price) > 0:
+                stop, stop_tf, stop_kind = strategy.invalidation_price, strategy.timeframe, "setup invalidation"
         stop = round_behind_level(stop, side, spec)
         risk = side * (entry_price - stop)
+        diagnostics = {
+            "reference_timeframe": ref.timeframe,
+            "entry": float(entry_price),
+            "minimum_rr": float(min_risk_reward),
+            "stop": {"price": stop, "timeframe": stop_tf, "type": stop_kind, "distance": float(risk)},
+            "tp1": None,
+            "tp2": None,
+        }
 
-        levels = structural_objectives(mtf, side, entry_price, frames=("H1", "H4", "D1", ref.timeframe))
+        levels = objective_sources(mtf, side, entry_price, frames=("H1", "H4", "D1", ref.timeframe))
         basis = "Opposing swing, liquidity, or supply/demand"
         if not levels:
             # In price discovery project one closed swing range beyond the breached swing.
@@ -103,19 +172,36 @@ class SLTPCalculator:
             if high is not None and low is not None and high > low:
                 broken = high if side > 0 else low
                 if side * (entry_price - broken) >= 0:
-                    levels = [broken + side * (high - low)]
+                    levels = {float(broken + side * (high - low)): [
+                        {"timeframe": ref.timeframe, "type": "measured swing range"}
+                    ]}
                     basis = f"{ref.timeframe} measured swing range"
         target_buffer = max(.1 * atr, spec.trade_tick_size)
-        targets = sorted({round_behind_level(level - side * target_buffer, side, spec) for level in levels},
-                         reverse=side < 0)
-        ratios = [(target, entry_reward_to_risk(side, entry_price, entry_price, stop, target, spec)) for target in targets]
-        executable = [(target, rr) for target, rr in ratios if rr > 0]
+        targets: dict[float, list[dict]] = {}
+        for level, sources in levels.items():
+            price = round_behind_level(level - side * target_buffer, side, spec)
+            targets.setdefault(price, []).extend({"level": level, **source} for source in sources)
+        executable = []
+        for target in sorted(targets, reverse=side < 0):
+            rr = entry_reward_to_risk(side, entry_price, entry_price, stop, target, spec)
+            if rr > 0:
+                executable.append({
+                    "price": target, "rr": float(rr), "distance": float(side * (target - entry_price)),
+                    "sources": targets[target],
+                })
+                if len(executable) == 2:
+                    break
         if not executable:
-            return SLTPPlan(False, stop, 0, None, risk, 0, 0, "No broker-valid structural objective")
-        target, rr = executable[0]
-        reward = side * (target - entry_price)
-        second = executable[1][0] if len(executable) > 1 else None
+            return SLTPPlan(False, stop, 0, None, risk, 0, 0, "No broker-valid structural objective",
+                            basis, diagnostics)
+        first = executable[0]
+        second = executable[1] if len(executable) > 1 else None
+        diagnostics.update(tp1=first, tp2=second)
+        target, rr, reward = first["price"], first["rr"], first["distance"]
+        second_price = second["price"] if second else None
         if rr + 1e-6 < min_risk_reward:
-            return SLTPPlan(False, stop, target, second, risk, reward, rr,
-                            f"Nearest structural objective offers {rr:.2f}R below minimum {min_risk_reward:.2f}", basis)
-        return SLTPPlan(True, stop, target, second, risk, reward, rr, "Valid structural bracket", basis)
+            return SLTPPlan(False, stop, target, second_price, risk, reward, rr,
+                            f"Nearest structural objective offers {rr:.2f}R below minimum {min_risk_reward:.2f}",
+                            basis, diagnostics)
+        return SLTPPlan(True, stop, target, second_price, risk, reward, rr, "Valid structural bracket",
+                        basis, diagnostics)

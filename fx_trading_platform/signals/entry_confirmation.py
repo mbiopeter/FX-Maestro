@@ -19,6 +19,7 @@ M5_INTERVAL = pd.Timedelta(minutes=5)
 class PullbackConfirmation:
     bar_open: str
     level: float
+    reclaim_bar: str | None = None
 
 
 def pullback_still_confirmed(direction: str, bid: float, level: float) -> bool:
@@ -34,6 +35,12 @@ def confirmed_m5_pullback(
     if candles is None or len(candles) < 2:
         return None
 
+    return _closed_m5_reclaim(candles, direction, now_utc)
+
+
+def _closed_m5_reclaim(
+    candles: pd.DataFrame, direction: str, now_utc: datetime,
+) -> PullbackConfirmation | None:
     pullback, reclaim = candles.iloc[-2], candles.iloc[-1]
     pullback_at, reclaim_at = pd.to_datetime([pullback.timestamp, reclaim.timestamp], utc=True)
     now = pd.to_datetime(now_utc, utc=True)
@@ -47,6 +54,42 @@ def confirmed_m5_pullback(
         and pullback_still_confirmed(direction, reclaim.close, pullback.open)
     ):
         return PullbackConfirmation(reclaim_at.isoformat(), float(pullback.open))
+    return None
+
+
+def fresh_m5_sequence(mtf: MTFAnalysisResult, now_utc: datetime) -> pd.DataFrame | None:
+    candles = mtf.closed_candles.get("M5")
+    if candles is None or len(candles) < 3:
+        return None
+    recent = candles.tail(3)
+    timestamps = pd.to_datetime(recent.timestamp, utc=True)
+    now = pd.to_datetime(now_utc, utc=True)
+    if not (timestamps.diff().iloc[1:] == M5_INTERVAL).all():
+        return None
+    if timestamps.iloc[-1] + M5_INTERVAL <= now < timestamps.iloc[-1] + 2 * M5_INTERVAL:
+        return recent
+    return None
+
+
+def confirmed_m5_retest(
+    mtf: MTFAnalysisResult, direction: str, now_utc: datetime, bid: float,
+) -> PullbackConfirmation | None:
+    recent = fresh_m5_sequence(mtf, now_utc)
+    if recent is None:
+        return None
+    last = recent.iloc[-1]
+    retest_at = pd.to_datetime(last.timestamp, utc=True)
+    reclaim = _closed_m5_reclaim(recent.iloc[:2], direction, retest_at)
+    if reclaim is None:
+        return None
+    touch = last.low if direction == "BUY" else last.high
+    if (
+        not pullback_still_confirmed(direction, touch, reclaim.level)
+        and pullback_still_confirmed(direction, last.open, reclaim.level)
+        and pullback_still_confirmed(direction, last.close, reclaim.level)
+        and pullback_still_confirmed(direction, bid, reclaim.level)
+    ):
+        return PullbackConfirmation(retest_at.isoformat(), reclaim.level, reclaim.bar_open)
     return None
 
 

@@ -375,6 +375,39 @@ class TradingOrchestrator:
             comparison.append({"Policy": policy, **management_metrics(result)})
         return comparison
 
+    def compare_entry_policies(self, symbol: str) -> list[dict]:
+        self.reload_analysis_settings()
+        frames, mapped, windows, context_at = self._replay_inputs(symbol)
+        engine = BacktestEngine(settings=self.settings.model_copy(deep=True), load_saved_settings=False)
+        results = [
+            (name, engine.run(frames, mapped.definition, mapped.spec, BacktestConfig(entry_policy=policy),
+                              windows, context_at))
+            for name, policy in (
+                ("Current", "current"),
+                ("M5 retest", "m5_retest"),
+                ("M15/M30 setup stop", "setup_stop"),
+                ("H4/D1 target after clearance", "cleared_objective"),
+            )
+        ]
+        baseline = results[0][1]
+        if baseline.missing_timeframes:
+            raise ValueError("Missing closed history for " + ", ".join(baseline.missing_timeframes))
+        return [
+            {
+                "Policy": name,
+                "Qualified hours": len(result.qualified_opportunities),
+                "Filled hours": len(result.filled_opportunities),
+                "Current fills missed": len(baseline.filled_opportunities - result.filled_opportunities),
+                "New filled hours": len(result.filled_opportunities - baseline.filled_opportunities),
+                "SL exits": sum(trade.exit_reason == "SL" for trade in result.trades),
+                "TP exits": sum(trade.exit_reason == "TP" for trade in result.trades),
+                "Net P&L": result.metrics.net_profit,
+                "Average R": result.metrics.avg_r_multiple,
+                "Max drawdown (%)": result.metrics.max_drawdown_pct,
+            }
+            for name, result in results
+        ]
+
     def _replay_inputs(self, symbol: str, *, research_bars: int = 0):
         mapped = self.symbol_mapper.get(symbol)
         if mapped is None:
