@@ -139,7 +139,7 @@ def test_manual_and_scheduled_scans_do_not_overlap(tmp_path, monkeypatch):
     duplicate = make_orchestrator(settings)
     entered, leave = Event(), Event()
 
-    def blocked_cycle(now, instruments_limit, *, scheduled):
+    def blocked_cycle(now, instruments_limit, *, scheduled, execution_time=None):
         entered.set()
         leave.wait(timeout=5)
         return CycleSummary(now.isoformat(), True, 1, 0, 0, 0, 0)
