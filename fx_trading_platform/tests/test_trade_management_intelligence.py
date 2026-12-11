@@ -337,3 +337,38 @@ def test_dynamic_ordinary_pullback_and_isolated_heikin_ashi_candle_hold(inputs):
                       settings=settings, previous_bar=frame)
     assert report.management.action == "HOLD"
     assert report.thesis.state == ThesisState.HEALTHY
+
+
+@pytest.mark.parametrize("side", [1, -1])
+def test_heikin_ashi_exhaustion_does_not_confirm_an_early_exit(inputs, side):
+    _, _, frame = inputs
+    direction = "BUY" if side > 0 else "SELL"
+    price = lambda multiple: round(1.1 + side * multiple * .001, 5)
+    position = ManagedTrade(direction, 1.1, price(-1), price(.5), price(4), price(2), .04, OPENED)
+    settings = ADAPTIVE.model_copy(update={"dynamic_management_enabled": True})
+    structure = replace(frame.structure, bos_bearish=side > 0, bos_bullish=side < 0)
+    indicators = replace(frame.indicators, macd_hist=-side * .0002, close=position.quote,
+                         plus_di_14=10 if side > 0 else 30, minus_di_14=30 if side > 0 else 10)
+    previous = replace(frame, indicators=replace(frame.indicators, macd_hist=side * .0001,
+                                                close=position.quote + side * .0002))
+
+    def candle(open_, close, extreme):
+        prices = [price(value) for value in (open_, close, extreme)]
+        return prices[0], max(prices), min(prices), prices[1]
+
+    context = PositionContext()
+    prior = candle(0, .4, .4)
+    exhausted = replace(frame, structure=structure, indicators=indicators,
+                        ha_candles=(prior, candle(.4, .45, .7)))
+    reversal = replace(exhausted, ha_candles=(prior, candle(.4, 0, 0)))
+    state = IntelligenceState(activated=True)
+    args = dict(settings=settings, evidence=STRONG_OPPOSITION, previous_bar=previous)
+    for minute in (20, 25):
+        report = evaluate((position, context, exhausted), state, minute=minute, **args)
+        assert report.management.action != "REVERSAL"
+        assert state.confirmed_opposition_bars == 0
+    first = evaluate((position, context, reversal), state, minute=30, **args)
+    assert first.management.action != "REVERSAL"
+    assert state.confirmed_opposition_bars == 1
+    second = evaluate((position, context, reversal), state, minute=35, **args)
+    assert second.management.action == "REVERSAL"

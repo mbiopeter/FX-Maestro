@@ -292,6 +292,7 @@ class TradeManagementIntelligenceEngine:
             confirmations = state.confirmed_opposition_bars if bar_key else 0
             reversal = ("Confirmed reversal" if confirmations >= settings.confirmation_bars else
                         "Developing reversal" if confirmations or technical else
+                        "Heikin-Ashi exhaustion" if directional.get("heikin_ashi_strength") == "Exhausting" else
                         "Momentum exhaustion" if directional.get("momentum") in {"Weakening", "Diverging"}
                         else "No confirmed opposition")
             references.update(directional, reversal_assessment=reversal, reversal_confidence=min(100, sum(opposing.values())),
@@ -416,7 +417,7 @@ def _directional_evidence(settings, bar, previous, side, opposing):
     supportive_structure = structure.trend == aligned or (structure.bos_bullish if side > 0 else structure.bos_bearish)
 
     ha_direction = "Unavailable"
-    ha_follow_through = ha_reversal = False
+    ha_follow_through = ha_reversal = ha_exhaustion = False
     ha_body_atr = ha_extension_wick_atr = ha_retracement_wick_atr = None
     if len(bar.ha_candles) >= 2:
         first, last = bar.ha_candles[-2:]
@@ -431,11 +432,12 @@ def _directional_evidence(settings, bar, previous, side, opposing):
         ha_direction = "Bullish" if close > open_ else "Bearish" if close < open_ else "Neutral"
         ha_follow_through = (prior_body > 0 and body >= max(.25 * atr, .65 * prior_body)
                              and retracement_wick <= .5 * body and extension_wick <= body)
-        ha_reversal = body <= -.15 * atr or (prior_body > 0 and 0 <= body < .5 * prior_body
-                                             and extension_wick >= max(body, .2 * atr))
+        ha_reversal = body <= -.15 * atr
+        ha_exhaustion = (prior_body > 0 and 0 <= body < .5 * prior_body
+                         and extension_wick >= max(body, .2 * atr))
 
     if ha_reversal:
-        opposing["heikin_ashi_reversal_or_exhaustion"] = 20
+        opposing["heikin_ashi_reversal"] = 20
     if opposing_momentum:
         opposing.setdefault("momentum_deterioration", 15)
     if change <= -.35 * atr:
@@ -445,7 +447,7 @@ def _directional_evidence(settings, bar, previous, side, opposing):
                   and (opposing_momentum or not settings.require_momentum))
     continuation = {}
     if (supportive_structure and not opposing_structure and ind.atr_ratio <= 2
-            and not ha_reversal and not opposing_momentum
+            and not ha_reversal and not ha_exhaustion and not opposing_momentum
             and (ha_follow_through or not settings.require_heikin_ashi)
             and (supportive_momentum or not settings.require_momentum)):
         continuation = {"directional_structure": 35, "normal_volatility": 10}
@@ -456,7 +458,10 @@ def _directional_evidence(settings, bar, previous, side, opposing):
     momentum = ("Opposing" if histogram < 0 and di < 0 else "Diverging" if weakening and change > 0 else
                 "Weakening" if weakening else
                 "Accelerating" if accelerating else "Supportive" if supportive_momentum else "Mixed")
-    return {"heikin_ashi": ha_direction, "momentum": momentum, "ha_body_atr": ha_body_atr,
+    ha_strength = ("Opposing" if ha_reversal else "Exhausting" if ha_exhaustion else
+                   "Supportive" if ha_follow_through else "Mixed" if ha_body_atr is not None else "Unavailable")
+    return {"heikin_ashi": ha_direction, "heikin_ashi_strength": ha_strength,
+            "momentum": momentum, "ha_body_atr": ha_body_atr,
             "ha_extension_wick_atr": ha_extension_wick_atr, "ha_retracement_wick_atr": ha_retracement_wick_atr,
             "m5_move_atr": change / atr, "directional_macd_change": hist_change, "directional_rsi_change": rsi_change,
             "adx": ind.adx_14, "directional_di": di}, continuation, meaningful
