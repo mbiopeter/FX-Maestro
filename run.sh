@@ -10,7 +10,10 @@ export WINEPREFIX
 linux=false
 if [ "$(uname -s)" = Linux ]; then
     linux=true
-    : "${WINEDEBUG:=fixme-all,warn-all,err-toolbar}"
+    # Wine uses fixme-all to disable the class, rather than the -fixme channel filter.
+    case "${WINEDEBUG:-}" in
+        ''|-fixme) WINEDEBUG=fixme-all,warn-all,err-toolbar ;;
+    esac
     export WINEDEBUG
     export FX_MAESTRO_WINE_LINUX=1
     if [ ! -f "$WINEPREFIX/system.reg" ] || [ ! -d "$WINEPREFIX/drive_c" ]; then
