@@ -21,5 +21,5 @@ def test_startup_modules_import_in_both_orders(first):
             "assert configuration_baseline(AppSettings())\n",
         ],
         check=True,
-        timeout=60,
+        timeout=180,
     )

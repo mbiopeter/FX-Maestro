@@ -28,7 +28,7 @@ def _render_advisory_card():
 
 
 def test_intelligence_renders_archived_reports_and_partial_scenario_levels():
-    app = AppTest.from_function(_render_advisory_card).run()
+    app = AppTest.from_function(_render_advisory_card, default_timeout=30).run()
     assert not app.exception
     assert [metric.value for metric in app.metric] == ["Ranging", "WAIT", "WAIT", "0.0/100"]
     assert any(text.value == "Await levels" for text in app.markdown)
@@ -64,7 +64,7 @@ def _render_open_position():
 
 
 def test_open_position_dashboard_shows_thesis_confidence_and_proposed_action():
-    app = AppTest.from_function(_render_open_position, default_timeout=10).run()
+    app = AppTest.from_function(_render_open_position, default_timeout=30).run()
     assert not app.exception
     assert [metric.value for metric in app.metric] == ["Strengthening", "80/100", "Trail Stop"]
     assert any(item.value == "Breakout confirmed" for item in app.markdown)

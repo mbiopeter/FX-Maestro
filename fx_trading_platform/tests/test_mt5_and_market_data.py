@@ -80,3 +80,27 @@ def test_market_data_sync_closed_candles_and_stale_detection(tmp_path: Path):
     assert snap_stale is not None
     assert snap_stale.is_stale is True
     assert snap_stale.market_open is False
+
+
+def test_wine_uses_configured_mt5_executable_and_rejects_missing_override(tmp_path, monkeypatch):
+    executable = tmp_path / "Broker MT5" / "terminal64.exe"
+    executable.parent.mkdir()
+    executable.touch()
+    backend = MockMT5Backend()
+    initialize = backend.initialize
+    calls = []
+
+    def attach(path=None, **kwargs):
+        calls.append(path)
+        return initialize(path, **kwargs)
+
+    monkeypatch.setattr(backend, "initialize", attach)
+    client = MT5Client(MT5Settings(terminal_path=str(executable)), backend=backend, require_terminal_path=True)
+    assert client.connect()
+    client.disconnect()
+    assert calls == [str(executable)]
+
+    client.settings.terminal_path = str(tmp_path / "missing.exe")
+    assert not client.connect()
+    assert calls == [str(executable)]
+    assert "MT5_TERMINAL_PATH" in client.last_error_msg

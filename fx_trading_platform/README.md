@@ -56,6 +56,55 @@ sh run.sh --healthcheck --mode DEMO
 sh run.sh
 ```
 
+##### Automatic startup on Ubuntu
+
+Run setup from the repository root as the same Linux user who installed MT5. Keep the checkout and Wine prefix on filesystems available at boot. The installer derives the service user from the account invoking `sudo`, and systemd supplies that user's home directory. The unit waits for `network-online.target` and uses a private Xvfb display, so it can run before login on a machine without a desktop session.
+
+```sh
+sudo apt-get install xvfb xauth
+# If the project uses a .env file, restrict access before starting.
+[ ! -e .env ] || chmod 600 .env
+sh run.sh --healthcheck --mode DEMO
+sudo sh service.sh install
+sudo sh service.sh enable --now
+sh service.sh status
+sudo sh service.sh logs -n 100 --no-pager
+```
+
+The health check connects to MT5 and checks the account, dependencies and database without scheduling a scan or sending an order. Continue with boot setup after it succeeds for your DEMO account. Sign in to that account in MT5 and save the sign-in in this Wine prefix, or set `MT5_LOGIN`, `MT5_SERVER` and `MT5_PASSWORD` in the private project-root `.env`. The application reads `.env` directly using its existing settings loader. Keep credentials out of the systemd unit and shell command line.
+
+Close the interactive FX-Maestro and desktop MT5 before starting the service. The service runs the engine in **DEMO** every four minutes using the same database, risk checks and position reconciliation as the interactive terminal. It refuses a real account, holds the prefix and engine locks, and binds the running engine to the account it checked at startup. The service runs without a dashboard. Stop it before opening the interactive terminal in the same prefix. The existing interactive dashboard command is `sh run.sh`.
+
+| Action | Command |
+| --- | --- |
+| Install or refresh the unit from this checkout | `sudo sh service.sh install` |
+| Start now | `sudo sh service.sh start` |
+| Stop now | `sudo sh service.sh stop` |
+| Restart after a configuration change | `sudo sh service.sh restart` |
+| Enable at boot and start now | `sudo sh service.sh enable --now` |
+| Disable boot startup and stop now | `sudo sh service.sh disable --now` |
+| Show service state | `sh service.sh status` |
+| Follow application and Wine logs | `sudo sh service.sh logs -f` |
+| Read the previous boot's application logs | `sudo sh service.sh logs -b -1` |
+| Read systemd's service lifecycle messages | `sudo journalctl -u fx-maestro.service -b` |
+| Stop, disable and remove the unit | `sudo sh service.sh uninstall` |
+
+The service restarts 30 seconds after an unexpected exit. The scheduler retries MT5 connectivity during an outage and reconciles positions when cycles resume. On an orderly stop, it waits for the in-flight cycle and disconnects from MT5. systemd cleans up remaining processes after the supervisor exits or the two-minute stop deadline is reached. Paused and emergency-stopped states in the database are restored by the boot engine. Reinstallation and removal preserve the database, Wine prefix, logs and any administrator drop-ins.
+
+If startup fails, check both journals in the table and the rotating application log in the configured logs directory. Run the service's headless health check while the service is stopped.
+
+```sh
+runtime_dir=$(mktemp -d)
+RUNTIME_DIRECTORY="$runtime_dir" sh packaging/linux/start-service.sh --healthcheck
+rm -f -- "$runtime_dir/xvfb.log" "$runtime_dir/stop"
+rmdir "$runtime_dir"
+```
+
+- **Missing prefix or Python**. Confirm `$HOME/.mt5/system.reg` and `$HOME/.mt5/drive_c/Python312/python.exe` exist under the service user's home. The launcher checks for x64 Windows Python and creates or repairs the Wine virtual environment's dependencies as needed. Bootstrap can require internet access.
+- **Missing MT5 executable**. The launcher checks the standard MetaTrader 5 paths in the prefix. For a broker-branded installation, set `MT5_TERMINAL_PATH` to the Windows path of its `terminal64.exe` in the project `.env`.
+- **Wrong account or no broker connection**. Check the retained health output and sign in to the DEMO account in the same prefix. If networking is slow at boot, check that the wait-online unit for your network manager is active.
+- **Custom Wine settings**. The service ignores shell startup files. Use `sudo systemctl edit fx-maestro.service` to set non-secret overrides such as `Environment="WINEPREFIX=/absolute/path"` or `Environment="FX_WINE=/absolute/path/to/wine"` under `[Service]`. For a Windows Python path in a unit file, double each backslash, for example `Environment="FX_WINE_PYTHON=C:\\Python312\\python.exe"`. Restart the service after editing. Override `WINEDEBUG` there when you need additional Wine diagnostics.
+
 #### macOS
 
 Install the macOS edition of MT5 and sign in to a demo account. Use the Wine prefix created by that installer and set `FX_WINE` to the path to its Wine executable, or to an x64-capable Wine executable that can use the same prefix. On Apple Silicon, Wine must be able to run both MT5 and Windows Python as x64 applications. Run these commands from the repository root with your actual Wine executable and Python installer paths. [MT5 on macOS](https://www.metatrader5.com/en/terminal/help/start_advanced/install_mac)

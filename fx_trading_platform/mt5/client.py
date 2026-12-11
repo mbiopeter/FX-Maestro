@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -127,10 +128,12 @@ class MT5Client:
     def __init__(
         self, settings: MT5Settings, backend: MT5BackendProtocol | None = None,
         *, order_mode: Callable[[], TradingMode] | None = None,
+        require_terminal_path: bool = False,
     ) -> None:
         self.settings = settings
         self._backend: MT5BackendProtocol = backend or RealMT5Backend()
         self._order_mode = order_mode
+        self._require_terminal_path = require_terminal_path or os.environ.get("FX_MAESTRO_WINE_LINUX") == "1"
         self._bound_account: tuple[int, str] | None = None
         self._connected = False
         self.last_error_msg: str | None = None
@@ -146,10 +149,13 @@ class MT5Client:
         return True
 
     def detect_terminal_path(self) -> str | None:
-        if self.settings.terminal_path and Path(self.settings.terminal_path).exists():
-            return self.settings.terminal_path
+        if self.settings.terminal_path:
+            if Path(self.settings.terminal_path).is_file():
+                return self.settings.terminal_path
+            if self._require_terminal_path:
+                return None
         for candidate in COMMON_TERMINAL_PATHS:
-            if Path(candidate).exists():
+            if Path(candidate).is_file():
                 return candidate
         return None
 
@@ -161,11 +167,18 @@ class MT5Client:
             kwargs["password"] = self.settings.password.get_secret_value()
             kwargs["server"] = self.settings.server
 
-        # First attempt default initialize (attaches cleanly to already running terminal)
-        ok = self._backend.initialize(**kwargs)
-        if not ok:
+        if self._require_terminal_path:
             detected = self.detect_terminal_path()
-            if detected:
+            if detected is None:
+                self._connected = False
+                self.last_error_msg = "MT5 terminal executable not found in Wine. Set MT5_TERMINAL_PATH to its Windows path."
+                logger.error(self.last_error_msg)
+                return False
+            ok = self._backend.initialize(path=detected, **kwargs)
+        else:
+            # Default initialization can attach to a terminal already running.
+            ok = self._backend.initialize(**kwargs)
+            if not ok and (detected := self.detect_terminal_path()):
                 ok = self._backend.initialize(path=detected, **kwargs)
 
         if not ok:

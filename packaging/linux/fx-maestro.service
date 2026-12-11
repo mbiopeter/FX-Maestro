@@ -1,0 +1,26 @@
+[Unit]
+Description=FX-Maestro DEMO trading engine
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+RuntimeDirectory=fx-maestro
+RuntimeDirectoryMode=0700
+UMask=0077
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=XDG_RUNTIME_DIR=%t/fx-maestro
+ExecStart=/bin/sh packaging/linux/start-service.sh
+Restart=always
+RestartSec=30s
+KillMode=mixed
+TimeoutStopSec=120s
+NoNewPrivileges=yes
+LimitCORE=0
+LogNamespace=fx-maestro
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

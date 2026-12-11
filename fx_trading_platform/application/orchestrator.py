@@ -161,7 +161,10 @@ class TradingOrchestrator:
         self._latest_fund_summaries: dict[str, str] = {}
         self._latest_news_headlines: list[str] = []
 
-    def initialize(self, *, follow_mt5_account: bool = False) -> bool:
+    def initialize(
+        self, *, follow_mt5_account: bool = False, persist_control_state: bool = True,
+        require_account_mode: bool = False,
+    ) -> bool:
         """Connect to MT5, discover broker symbols, and run startup position reconciliation."""
         ok = self.mt5_client.connect()
         if not ok:
@@ -176,18 +179,30 @@ class TradingOrchestrator:
             self.mt5_client.bind_account(account)
             self.settings.trading_mode = TradingMode.for_account(account.is_real)
             self.position_monitor.mode = self.settings.trading_mode.value
+        elif require_account_mode:
+            account = self.mt5_client.get_account_info()
+            if account is None or TradingMode.for_account(account.is_real) != self.settings.trading_mode:
+                self.mt5_client.last_error_msg = f"Sign in to an MT5 account matching {self.settings.trading_mode.value} mode."
+                logger.error(self.mt5_client.last_error_msg)
+                return False
+            self.mt5_client.bind_account(account)
 
         self.symbol_mapper.discover(include_exotics=self.settings.enable_exotic_pairs)
         self.position_monitor.reconcile(manage=False)
         self._review_closed_trades(datetime.now(timezone.utc))
         self.refresh_intelligence()
-        self._persist_control_state()
+        if persist_control_state:
+            self._persist_control_state()
         return True
 
-    def start(self, interval_seconds: int | None = None, *, follow_mt5_account: bool = False) -> bool:
+    def start(
+        self, interval_seconds: int | None = None, *, follow_mt5_account: bool = False,
+        restore_controls: bool = False,
+    ) -> bool:
         """Start background trading scheduler."""
         with self._scheduler_lock:
             self.start_error = None
+            restored_status = BotStatus.RUNNING
             if self._scheduler is None:
                 path = self.repository.db_path
                 lease = try_lease(path.with_suffix(path.suffix + ".engine.lock"))
@@ -195,14 +210,23 @@ class TradingOrchestrator:
                     self.start_error = "A trading engine already owns this database."
                     return False
                 try:
+                    if restore_controls:
+                        state = self.repository.get_config("bot_runtime_state") or {}
+                        if state.get("status") in (BotStatus.PAUSED, BotStatus.EMERGENCY_STOPPED):
+                            restored_status = BotStatus(state["status"])
                     if follow_mt5_account or not self.mt5_client.is_connected:
-                        if not self.initialize(follow_mt5_account=follow_mt5_account):
+                        if not self.initialize(
+                            follow_mt5_account=follow_mt5_account, persist_control_state=not restore_controls,
+                            require_account_mode=restore_controls,
+                        ):
                             self.start_error = self.mt5_client.last_error_msg or "MT5 connection failed."
                             return False
                     account = self.mt5_client.get_account_info()
                     if account is None or TradingMode.for_account(account.is_real) != self.settings.trading_mode:
                         self.start_error = f"Sign in to an MT5 account matching {self.settings.trading_mode.value} mode."
                         return False
+                    if restore_controls:
+                        self.mt5_client.bind_account(account)
                     if interval_seconds is not None:
                         self.scan_interval_seconds = interval_seconds
                     scheduler = BackgroundScheduler(timezone="UTC")
@@ -210,15 +234,18 @@ class TradingOrchestrator:
                         self._scheduled_cycle, "interval", seconds=self.scan_interval_seconds,
                         id="trading_cycle", max_instances=1, coalesce=True, misfire_grace_time=None,
                     )
+                    self.status = restored_status
                     scheduler.start()
                     self._scheduler = scheduler
                     self._scheduler_lease = lease
                 finally:
                     if self._scheduler_lease is None:
                         lease.close()
-            self.status = BotStatus.RUNNING
+            self.status = restored_status
             self._persist_control_state()
-            self.notifier.notify("Bot Started", f"Trading desk started in {self.settings.trading_mode.value} mode", "INFO")
+            self.notifier.notify(
+                "Bot Started", f"Trading desk: {self.status.value} in {self.settings.trading_mode.value} mode", "INFO",
+            )
             return True
 
     def _scheduled_cycle(self, retry: bool = False) -> None:
@@ -255,9 +282,10 @@ class TradingOrchestrator:
         self._persist_control_state()
         self.notifier.notify("Bot Resumed", "Automated scanning resumed", "INFO")
 
-    def stop(self, wait: bool = False) -> None:
+    def stop(self, wait: bool = False, *, preserve_controls: bool = False) -> None:
         with self._scheduler_lock:
-            self.status = BotStatus.STOPPED
+            if not preserve_controls or self.status not in (BotStatus.PAUSED, BotStatus.EMERGENCY_STOPPED):
+                self.status = BotStatus.STOPPED
             if self._scheduler is not None:
                 self._scheduler.shutdown(wait=wait)
                 self._scheduler = None

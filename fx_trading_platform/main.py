@@ -30,6 +30,14 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
+    linux_wine = os.environ.get("FX_MAESTRO_WINE_LINUX") == "1"
+    stop_path = os.environ.get("FX_MAESTRO_STOP_FILE") if linux_wine else None
+    stop_file = Path(stop_path) if stop_path else None
+    if stop_file and (args.mode != "DEMO" or not (args.run or args.healthcheck)
+                      or args.once or args.terminal or args.dashboard or args.backtest):
+        print("The Linux service requires --mode DEMO with --run or --healthcheck.", file=sys.stderr)
+        return 2
+
     if args.terminal:
         try:
             from fx_trading_platform.application.terminal import launch_terminal
@@ -50,7 +58,13 @@ def main() -> int:
             )
             print(f"ERROR: FX-Maestro startup failed. {detail}", file=sys.stderr)
             return 1
-    settings = load_settings()
+    try:
+        settings = load_settings()
+    except ValueError:
+        if not linux_wine:
+            raise
+        print("Invalid FX-Maestro settings. Check the project .env and environment.", file=sys.stderr)
+        return 1
     if args.mode:
         settings.trading_mode = TradingMode(args.mode)
 
@@ -65,22 +79,43 @@ def main() -> int:
 
     orch = TradingOrchestrator(settings=settings)
     if args.run and not (args.healthcheck or args.backtest or args.once):
-        if not orch.start(interval_seconds=args.interval):
-            print(f"Failed to start orchestrator. {orch.start_error or 'Check MT5 connection.'}")
-            return 1
+        started = False
         try:
-            while True:
+            if stop_file and stop_file.exists():
+                return 0
+            if stop_file and not orch.repository.health_check()["ok"]:
+                print("SQLite integrity check failed. See the FX-Maestro application logs.", file=sys.stderr)
+                return 1
+            started = orch.start(interval_seconds=args.interval, restore_controls=stop_file is not None)
+            if not started:
+                print(f"Failed to start orchestrator. {orch.start_error or 'Check MT5 connection.'}", file=sys.stderr)
+                return 1
+            while stop_file is None or not stop_file.exists():
                 time.sleep(1)
         except KeyboardInterrupt:
-            orch.stop(wait=True)
-            orch.mt5_client.disconnect()
-            return 0
-
-    connected = orch.initialize()
+            pass
+        finally:
+            try:
+                if started:
+                    orch.stop(wait=True, preserve_controls=stop_file is not None)
+            finally:
+                if started or linux_wine:
+                    orch.mt5_client.disconnect()
+        return 0
 
     if args.healthcheck:
-        print(json.dumps(orch.get_health_status(), indent=2, default=str))
-        return 0 if connected else 1
+        try:
+            connected = orch.initialize(
+                persist_control_state=not linux_wine, require_account_mode=linux_wine and args.mode is not None,
+            )
+            health = orch.get_health_status()
+            print(json.dumps(health, indent=2, default=str))
+            return 0 if connected and (not linux_wine or health["db_ok"]) else 1
+        finally:
+            if linux_wine:
+                orch.mt5_client.disconnect()
+
+    orch.initialize()
 
     if args.backtest:
         sym = args.backtest.upper()

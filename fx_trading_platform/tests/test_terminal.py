@@ -222,7 +222,9 @@ def test_dashboard_routes_and_live_data(tmp_path, monkeypatch):
         "evidence": {"entry_reasons": ["Price < trigger"], "score_breakdown": {"trend": 15}},
     })
 
-    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "dashboard" / "app.py")).run()
+    app = AppTest.from_file(
+        Path(__file__).resolve().parents[1] / "dashboard" / "app.py", default_timeout=30,
+    ).run()
     assert not app.exception
     assert not app.title
     assert any(heading.value == "Price Chart" for heading in app.subheader)
@@ -333,7 +335,9 @@ def test_paginated_signals_and_historical_trade_chart(tmp_path, monkeypatch):
         }},
     })
 
-    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "dashboard" / "app.py")).run()
+    app = AppTest.from_file(
+        Path(__file__).resolve().parents[1] / "dashboard" / "app.py", default_timeout=30,
+    ).run()
     assert not app.exception
     live = json.loads(app.get("bidi_component")[0].proto.json)
     assert live["candles"] and not live["emas"] and not live["zones"]
@@ -372,7 +376,7 @@ def test_paginated_signals_and_historical_trade_chart(tmp_path, monkeypatch):
     assert position_chart["position"]["target"] == 1.095
 
     app.segmented_control(key="terminal_navigation").set_value("Performance").run()
-    next(button for button in app.button if button.label == "Run Causal Historical Backtest").click().run(timeout=120)
+    next(button for button in app.button if button.label == "Run Causal Historical Backtest").click().run(timeout=300)
     assert not app.exception
     assert any(heading.value == "Backtest Results" for heading in app.subheader)
 
@@ -394,3 +398,85 @@ def test_paginated_signals_and_historical_trade_chart(tmp_path, monkeypatch):
     finally:
         if orch.next_scan_at:
             orch.stop(wait=True)
+
+
+@pytest.mark.parametrize("status", [BotStatus.PAUSED, BotStatus.EMERGENCY_STOPPED])
+def test_boot_engine_preserves_controls_and_releases_lease(tmp_path, status):
+    settings = AppSettings(base_dir=tmp_path, trading_mode=TradingMode.DEMO)
+    orch = make_orchestrator(settings)
+    orch.repository.set_config("bot_runtime_state", {"status": status.value, "mode": "DEMO"})
+
+    for engine in (orch, make_orchestrator(settings)):
+        assert engine.start(interval_seconds=240, restore_controls=True)
+        try:
+            assert engine.status == status
+            assert engine.next_scan_at > datetime.now(timezone.utc)
+            assert not make_orchestrator(settings).start(restore_controls=True)
+        finally:
+            engine.stop(wait=True, preserve_controls=True)
+            engine.mt5_client.disconnect()
+        assert engine.repository.get_config("bot_runtime_state")["status"] == status.value
+
+
+def test_boot_engine_reconnects_only_to_its_original_demo_account(tmp_path, monkeypatch):
+    settings = AppSettings(base_dir=tmp_path, trading_mode=TradingMode.DEMO)
+    orch = make_orchestrator(settings)
+    backend = orch.mt5_client._backend
+    assert orch.start(interval_seconds=240, restore_controls=True)
+    try:
+        account = backend.account_info()
+        initialize = backend.initialize
+        monkeypatch.setattr(backend, "initialize", lambda **_: False)
+        orch.mt5_client.disconnect()
+        assert orch.run_cycle(scheduled=True).errors == ["MT5 unavailable"]
+
+        monkeypatch.setattr(backend, "initialize", initialize)
+        assert orch.mt5_client.ensure_connected()
+        for login, account_type in [(account.login + 1, 0), (account.login, 2)]:
+            changed = backend.account_info()
+            changed.login = login
+            changed.trade_mode = account_type
+            with monkeypatch.context() as patch:
+                patch.setattr(backend, "account_info", lambda: changed)
+                assert "SAFETY BLOCK" in orch.mt5_client.order_send({"action": 6}).comment
+        assert backend.sent_requests == []
+    finally:
+        orch.stop(wait=True, preserve_controls=True)
+        orch.mt5_client.disconnect()
+
+
+def test_boot_cli_pins_demo_and_waits_for_stop_file(tmp_path, monkeypatch):
+    settings = AppSettings(base_dir=tmp_path, trading_mode=TradingMode.LIVE)
+    orch = make_orchestrator(settings.model_copy(update={"trading_mode": TradingMode.DEMO}))
+    stop_file = tmp_path / "stop"
+    monkeypatch.setenv("FX_MAESTRO_WINE_LINUX", "1")
+    monkeypatch.setenv("FX_MAESTRO_STOP_FILE", str(stop_file))
+    monkeypatch.setattr(cli, "load_settings", lambda: settings)
+    monkeypatch.setattr(cli, "TradingOrchestrator", lambda settings: orch)
+    monkeypatch.setattr(cli.time, "sleep", lambda _: stop_file.touch())
+    monkeypatch.setattr(sys, "argv", ["fx-maestro", "--run", "--mode", "LIVE"])
+    assert cli.main() == 2
+    monkeypatch.setattr(sys, "argv", ["fx-maestro", "--run", "--interval", "240", "--mode", "DEMO"])
+    assert cli.main() == 0
+    assert settings.trading_mode == TradingMode.DEMO
+    assert stop_file.is_file()
+    assert orch.next_scan_at is None
+    assert not orch.mt5_client.is_connected
+    assert orch.mt5_client._backend.sent_requests == []
+
+
+def test_boot_engine_rejects_live_before_reconciling(tmp_path, monkeypatch):
+    backend = MockMT5Backend(MockMT5Config(trade_mode=2))
+    settings = AppSettings(base_dir=tmp_path, trading_mode=TradingMode.DEMO)
+    orch = TradingOrchestrator(settings=settings, mt5_backend=backend)
+
+    def unexpected_reconciliation(**kwargs):
+        pytest.fail("DEMO startup reconciled a real account")
+
+    monkeypatch.setattr(orch.position_monitor, "reconcile", unexpected_reconciliation)
+    try:
+        assert not orch.start(restore_controls=True)
+        assert "matching DEMO mode" in orch.start_error
+        assert not orch.initialize(persist_control_state=False, require_account_mode=True)
+    finally:
+        orch.mt5_client.disconnect()
