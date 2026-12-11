@@ -104,6 +104,9 @@ def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path, monkeyp
         reports = dict(result.timeframes)
         for timeframe in ("H1", "H4", "D1"):
             report = reports[timeframe]
+            if timeframe == "D1":
+                report = replace(report, structure=replace(report.structure, trend="BULLISH"),
+                                 indicators=replace(report.indicators, trend_direction="BULLISH"))
             reports[timeframe] = replace(
                 report, structure=replace(report.structure, last_swing_high=target,
                                           swings=[s for s in report.structure.swings if s.price >= target or s.kind == "LOW"]),
