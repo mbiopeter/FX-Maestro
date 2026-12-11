@@ -33,9 +33,9 @@ def main() -> int:
     linux_wine = os.environ.get("FX_MAESTRO_WINE_LINUX") == "1"
     stop_path = os.environ.get("FX_MAESTRO_STOP_FILE") if linux_wine else None
     stop_file = Path(stop_path) if stop_path else None
-    if stop_file and (args.mode != "DEMO" or not (args.run or args.healthcheck)
+    if stop_file and (not (args.run or args.healthcheck)
                       or args.once or args.terminal or args.dashboard or args.backtest):
-        print("The Linux service requires --mode DEMO with --run or --healthcheck.", file=sys.stderr)
+        print("The Linux service requires --run or --healthcheck.", file=sys.stderr)
         return 2
 
     if args.terminal:
@@ -77,6 +77,9 @@ def main() -> int:
             cmd.extend([f"--{option}", value])
         return subprocess.call(cmd, env={**os.environ, "TRADING_MODE": settings.trading_mode.value})
 
+    follow_mt5_account = linux_wine and args.mode is None and (args.run or args.healthcheck)
+    if follow_mt5_account:
+        settings.mt5 = settings.mt5.model_copy(update={"login": None, "password": None, "server": None})
     orch = TradingOrchestrator(settings=settings)
     if args.run and not (args.healthcheck or args.backtest or args.once):
         started = False
@@ -86,7 +89,10 @@ def main() -> int:
             if stop_file and not orch.repository.health_check()["ok"]:
                 print("SQLite integrity check failed. See the FX-Maestro application logs.", file=sys.stderr)
                 return 1
-            started = orch.start(interval_seconds=args.interval, restore_controls=stop_file is not None)
+            started = orch.start(
+                interval_seconds=args.interval, follow_mt5_account=follow_mt5_account,
+                restore_controls=stop_file is not None,
+            )
             if not started:
                 print(f"Failed to start orchestrator. {orch.start_error or 'Check MT5 connection.'}", file=sys.stderr)
                 return 1
@@ -106,7 +112,8 @@ def main() -> int:
     if args.healthcheck:
         try:
             connected = orch.initialize(
-                persist_control_state=not linux_wine, require_account_mode=linux_wine and args.mode is not None,
+                follow_mt5_account=follow_mt5_account, persist_control_state=not linux_wine,
+                require_account_mode=linux_wine,
             )
             health = orch.get_health_status()
             print(json.dumps(health, indent=2, default=str))

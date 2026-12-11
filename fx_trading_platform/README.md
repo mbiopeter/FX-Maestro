@@ -47,12 +47,12 @@ Download the Windows x64 Python installer for Python 3.11–3.14. The examples u
 
 #### Linux
 
-Install MT5 using the MetaQuotes Linux installer and sign in to a demo account. Its standard Wine prefix is `$HOME/.mt5`. Run the Python installer in that prefix, then run the health check and start the terminal from the repository root. Replace the installer path with your download's actual path. [MT5 on Linux](https://www.metatrader5.com/en/terminal/help/start_advanced/install_linux)
+Install MT5 using the MetaQuotes Linux installer and sign in to the account you want FX-Maestro to use. Its standard Wine prefix is `$HOME/.mt5`. Run the Python installer in that prefix, then run the health check and start the terminal from the repository root. Replace the installer path with your download's actual path. [MT5 on Linux](https://www.metatrader5.com/en/terminal/help/start_advanced/install_linux)
 
 ```sh
 export WINEPREFIX="$HOME/.mt5"
 wine /path/to/python-3.12-amd64.exe
-sh run.sh --healthcheck --mode DEMO
+sh run.sh --healthcheck
 sh run.sh
 ```
 
@@ -64,16 +64,16 @@ Run setup from the repository root as the same Linux user who installed MT5. Kee
 sudo apt-get install xvfb xauth
 # If the project uses a .env file, restrict access before starting.
 [ ! -e .env ] || chmod 600 .env
-sh run.sh --healthcheck --mode DEMO
+sh run.sh --healthcheck
 sudo sh service.sh install
 sudo sh service.sh enable --now
 sh service.sh status
 sudo sh service.sh logs -n 100 --no-pager
 ```
 
-The health check connects to MT5 and checks the account, dependencies and database without scheduling a scan or sending an order. Continue with boot setup after it succeeds for your DEMO account. Sign in to that account in MT5 and save the sign-in in this Wine prefix, or set `MT5_LOGIN`, `MT5_SERVER` and `MT5_PASSWORD` in the private project-root `.env`. The application reads `.env` directly using its existing settings loader. Keep credentials out of the systemd unit and shell command line.
+The health check reports the signed-in account mode, dependencies and database health without scheduling a scan or sending an order. Sign in to the account you want in MT5 and save the sign-in in this Wine prefix. Automatic account selection uses the saved MT5 account. Explicit `--mode DEMO` and `--mode LIVE` still check the requested account mode.
 
-Close the interactive FX-Maestro and desktop MT5 before starting the service. The service runs the engine in **DEMO** every four minutes using the same database, risk checks and position reconciliation as the interactive terminal. It refuses a real account, holds the prefix and engine locks, and binds the running engine to the account it checked at startup. The service runs without a dashboard. Stop it before opening the interactive terminal in the same prefix. The existing interactive dashboard command is `sh run.sh`.
+Close the interactive FX-Maestro and desktop MT5 before starting the service. The service scans every four minutes using the existing risk checks, locks, and position reconciliation. It selects the account at startup and logs whether it is in DEMO or LIVE mode. **A signed-in real account can receive real orders.** To switch accounts, stop FX-Maestro, sign in to the desired account in MT5, and restart FX-Maestro. The service runs without a dashboard. Stop it before opening the interactive terminal in the same prefix. The existing interactive dashboard command is `sh run.sh`.
 
 | Action | Command |
 | --- | --- |
@@ -102,7 +102,7 @@ rmdir "$runtime_dir"
 
 - **Missing prefix or Python**. Confirm `$HOME/.mt5/system.reg` and `$HOME/.mt5/drive_c/Python312/python.exe` exist under the service user's home. The launcher checks for x64 Windows Python and creates or repairs the Wine virtual environment's dependencies as needed. Bootstrap can require internet access.
 - **Missing MT5 executable**. The launcher checks the standard MetaTrader 5 paths in the prefix. For a broker-branded installation, set `MT5_TERMINAL_PATH` to the Windows path of its `terminal64.exe` in the project `.env`.
-- **Wrong account or no broker connection**. Check the retained health output and sign in to the DEMO account in the same prefix. If networking is slow at boot, check that the wait-online unit for your network manager is active.
+- **Wrong account or no broker connection**. Check the retained health output and sign in to the intended account in the same prefix. If networking is slow at boot, check that the wait-online unit for your network manager is active.
 - **Custom Wine settings**. The service ignores shell startup files. Use `sudo systemctl edit fx-maestro.service` to set non-secret overrides such as `Environment="WINEPREFIX=/absolute/path"` or `Environment="FX_WINE=/absolute/path/to/wine"` under `[Service]`. For a Windows Python path in a unit file, double each backslash, for example `Environment="FX_WINE_PYTHON=C:\\Python312\\python.exe"`. Restart the service after editing. Override `WINEDEBUG` there when you need additional Wine diagnostics.
 
 #### macOS
@@ -117,7 +117,7 @@ sh run.sh --healthcheck --mode DEMO
 sh run.sh
 ```
 
-On Linux and macOS, set the same Wine environment in each new shell. Run the Python installer once. The launcher creates `.venv-wine` on first use and defaults to **DEMO**. Open `http://127.0.0.1:8501` in your browser. Press **Ctrl+C** in the shell to stop FX-Maestro. For other CLI commands, pass the flags after `sh run.sh`.
+On Linux and macOS, set the same Wine environment in each new shell. Run the Python installer once. The launcher creates `.venv-wine` on first use and starts the interactive terminal. Linux follows the signed-in account by default. macOS defaults to **DEMO**. Open `http://127.0.0.1:8501` in your browser. Press **Ctrl+C** in the shell to stop FX-Maestro. For other CLI commands, pass the flags after `sh run.sh`.
 
 On all three systems, the terminal schedules its first automatic scan after four minutes and continues every 240 seconds. Use **Controls** in the dashboard to pause or stop scans. Friday follows the normal UTC session windows. Orders still require an open broker market and must pass the same spread, news, and portfolio checks as on other trading days.
 

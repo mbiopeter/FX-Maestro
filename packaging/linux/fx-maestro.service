@@ -1,5 +1,5 @@
 [Unit]
-Description=FX-Maestro DEMO trading engine
+Description=FX-Maestro trading engine
 Wants=network-online.target
 After=network-online.target
 StartLimitIntervalSec=0

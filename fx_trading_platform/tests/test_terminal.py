@@ -445,20 +445,38 @@ def test_boot_engine_reconnects_only_to_its_original_demo_account(tmp_path, monk
         orch.mt5_client.disconnect()
 
 
-def test_boot_cli_pins_demo_and_waits_for_stop_file(tmp_path, monkeypatch):
-    settings = AppSettings(base_dir=tmp_path, trading_mode=TradingMode.LIVE)
-    orch = make_orchestrator(settings.model_copy(update={"trading_mode": TradingMode.DEMO}))
+@pytest.mark.parametrize("mode", [TradingMode.DEMO, TradingMode.LIVE])
+def test_boot_cli_follows_signed_in_account_and_waits_for_stop_file(tmp_path, monkeypatch, mode):
+    configured_mode = TradingMode.LIVE if mode == TradingMode.DEMO else TradingMode.DEMO
+    settings = AppSettings(base_dir=tmp_path, trading_mode=configured_mode,
+                           mt5={"login": 123, "password": "unused", "server": "unused"})
+    orch = make_orchestrator(settings)
+    backend = orch.mt5_client._backend
+    backend.config.trade_mode = 2 if mode == TradingMode.LIVE else 0
+    initialize = backend.initialize
+
+    def attach(**kwargs):
+        assert not {"login", "password", "server"}.intersection(kwargs)
+        return initialize(**kwargs)
+
+    monkeypatch.setattr(backend, "initialize", attach)
     stop_file = tmp_path / "stop"
     monkeypatch.setenv("FX_MAESTRO_WINE_LINUX", "1")
     monkeypatch.setenv("FX_MAESTRO_STOP_FILE", str(stop_file))
     monkeypatch.setattr(cli, "load_settings", lambda: settings)
-    monkeypatch.setattr(cli, "TradingOrchestrator", lambda settings: orch)
+
+    def build_orchestrator(settings):
+        orch.mt5_client.settings = settings.mt5
+        return orch
+
+    monkeypatch.setattr(cli, "TradingOrchestrator", build_orchestrator)
     monkeypatch.setattr(cli.time, "sleep", lambda _: stop_file.touch())
-    monkeypatch.setattr(sys, "argv", ["fx-maestro", "--run", "--mode", "LIVE"])
+    monkeypatch.setattr(sys, "argv", ["fx-maestro", "--once"])
     assert cli.main() == 2
-    monkeypatch.setattr(sys, "argv", ["fx-maestro", "--run", "--interval", "240", "--mode", "DEMO"])
+    monkeypatch.setattr(sys, "argv", ["fx-maestro", "--run", "--interval", "240"])
     assert cli.main() == 0
-    assert settings.trading_mode == TradingMode.DEMO
+    assert settings.trading_mode == mode
+    assert orch.position_monitor.mode == mode.value
     assert stop_file.is_file()
     assert orch.next_scan_at is None
     assert not orch.mt5_client.is_connected

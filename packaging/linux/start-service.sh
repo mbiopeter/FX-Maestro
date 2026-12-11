@@ -43,6 +43,6 @@ case "${1:-}" in
     *) exit 2 ;;
 esac
 xvfb-run -a -e "$xvfb_log" -s '-screen 0 1280x720x24 -nolisten tcp' \
-    /bin/sh ./run.sh "$@" --mode DEMO &
+    /bin/sh ./run.sh "$@" &
 child=$!
 wait "$child"

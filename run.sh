@@ -57,7 +57,11 @@ run_wine "$venv_python" -m pip check
 
 export STREAMLIT_SERVER_HEADLESS=true
 if [ "$#" -eq 0 ]; then
-    set -- --terminal --mode DEMO
+    if [ "$linux" = true ]; then
+        set -- --terminal
+    else
+        set -- --terminal --mode DEMO
+    fi
 fi
 if [ "$linux" = true ]; then
     if [ -n "${FX_MAESTRO_STOP_FILE_UNIX:-}" ]; then
