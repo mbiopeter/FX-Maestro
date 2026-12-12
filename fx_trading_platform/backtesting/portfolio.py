@@ -183,3 +183,40 @@ def paired_stress(baseline, proposed, *, seed=7, draws=2000):
     return {"status": "RESEARCH_ONLY", "days": len(daily),
             "net_difference_interval": np.quantile(delta, [.025, .975]).tolist(),
             "drawdown_p95": np.quantile(drawdown, .95, axis=0).tolist()}
+
+
+def rolling_comparison(events, baseline, candidate, *, train_days, test_days, holdout_days,
+                       cfg=BacktestConfig(), delays=(0, 1, 5)):
+    """Walk forward frozen policies. Reserve the tail for a single base-delay comparison.
+
+    Both policies receive the same prepared signals. Each split starts flat. This evaluates
+    allocation and risk, not changes to the upstream signal generator.
+    """
+    events = tuple(events)
+    if min(train_days, test_days, holdout_days) <= 0 or not delays:
+        raise ValueError("Positive windows and at least one delay are required")
+    if any(b.at <= a.at for a, b in zip(events, events[1:])):
+        raise ValueError("Unordered portfolio events")
+    by_date = {}
+    for event in events:
+        by_date.setdefault(event.at.date(), []).append(event)
+    days = list(by_date)
+    stop = len(days) - holdout_days
+    if stop < train_days + test_days:
+        return {"status": "INSUFFICIENT_EVIDENCE", "days": len(days)}
+
+    def compare(start, end, delay):
+        segment = [event for date in days[start:end] for event in by_date[date]]
+        pair = [replay_portfolio(segment, policy, cfg, timedelta(seconds=delay))
+                for policy in (baseline, candidate)]
+        return {"first": segment[0].at, "last": segment[-1].at, "delay_seconds": delay,
+                "trades": [len(r.trades) for r in pair],
+                "net_marked": [r.equity[-1][1] - cfg.initial_balance for r in pair],
+                "open": [len(r.positions) for r in pair], "stress": paired_stress(*pair)}
+
+    folds = []
+    for split in range(train_days, stop-test_days+1, test_days):
+        folds.append({"train": compare(split-train_days, split, delays[0]),
+                      "validation": [compare(split, split+test_days, d) for d in delays]})
+    final = compare(stop, len(days), delays[0])
+    return {"status": final["stress"]["status"], "folds": folds, "holdout": final}
