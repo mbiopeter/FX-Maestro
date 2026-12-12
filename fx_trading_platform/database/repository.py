@@ -60,6 +60,28 @@ class TradingRepository:
             finally:
                 conn.close()
 
+    def bind_ledger(self, mode, account):
+        """Pin a legacy mode only if all available historical account bindings agree."""
+        identity = (account.server, account.login, account.currency, account.trade_mode)
+        if (not account.server or not account.currency or account.login <= 0
+                or account.trade_mode not in (0, 2) or mode != ("LIVE" if account.is_real else "DEMO")):
+            return False
+        with self.connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            bound = conn.execute("SELECT server,login,currency,trade_mode FROM account_guard WHERE mode=?",
+                                 (mode,)).fetchone()
+            if bound:
+                return tuple(bound) == identity
+            previous = conn.execute(
+                """SELECT DISTINCT json_extract(i.entry_json, '$.account_binding')
+                   FROM position_intelligence i JOIN trades t ON t.trade_id=i.trade_id WHERE t.mode=?""",
+                (mode,),
+            )
+            if any(row[0] and json.loads(row[0]) != [account.login, account.server] for row in previous):
+                return False
+            conn.execute("INSERT INTO account_guard VALUES (?,?,?,?,?,'',0,0,0,0)", (mode, *identity))
+            return True
+
     def health_check(self) -> dict[str, Any]:
         """Run PRAGMA integrity_check and return table row summary."""
         with self.connection() as conn:

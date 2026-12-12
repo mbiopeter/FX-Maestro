@@ -201,10 +201,7 @@ class TradingOrchestrator:
         if not account or TradingMode.for_account(account.is_real) != self.settings.trading_mode:
             return False
         self.mt5_client.bind_account(account)
-        with self.repository.connection() as conn:
-            bound = conn.execute("SELECT server,login,currency,trade_mode FROM account_guard WHERE mode=?",
-                                 (self.settings.trading_mode.value,)).fetchone()
-        if bound and tuple(bound) != (account.server, account.login, account.currency, account.trade_mode):
+        if not self.repository.bind_ledger(self.settings.trading_mode.value, account):
             self.mt5_client.last_error_msg = "Ledger bound to another broker account"
             return False
         self.symbol_mapper.discover(include_exotics=self.settings.enable_exotic_pairs)
@@ -246,8 +243,10 @@ class TradingOrchestrator:
                     if account is None or TradingMode.for_account(account.is_real) != self.settings.trading_mode:
                         self.start_error = f"Sign in to an MT5 account matching {self.settings.trading_mode.value} mode."
                         return False
-                    if restore_controls:
-                        self.mt5_client.bind_account(account)
+                    if not self.repository.bind_ledger(self.settings.trading_mode.value, account):
+                        self.start_error = "Broker identity cannot be verified for this ledger"
+                        return False
+                    self.mt5_client.bind_account(account)
                     if interval_seconds is not None:
                         self.scan_interval_seconds = interval_seconds
                     scheduler = BackgroundScheduler(timezone="UTC")

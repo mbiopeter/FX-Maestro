@@ -324,7 +324,7 @@ class MT5Client:
             return None
         bid = float(getattr(raw, "bid", 0.0))
         ask = float(getattr(raw, "ask", 0.0))
-        if bid <= 0 or ask <= 0:
+        if not 0 < bid <= ask < float("inf"):
             return None
         return TickData(
             symbol=broker_symbol,

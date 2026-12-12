@@ -58,3 +58,15 @@ def test_crash_recovery_requires_tag_and_both_brackets(tmp_path):
     assert len(restarted.repository.get_open_trades("DEMO")) == 1
     assert len(broker.sent_requests) == 1
     assert restarted.executor._reserve(signal, "other", request)
+
+
+def test_legacy_account_evidence_prevents_wrong_first_binding(tmp_path):
+    repo = TradingRepository(tmp_path / "db")
+    a = AccountInfoData(1, "broker", "USD", 100, 100, 0, 100, 0, 0, 100, 0, True)
+    repo.insert_trade(dict(trade_id="old", ticket=1, magic_number=1, symbol="EURUSD",
+                           broker_symbol="EURUSD", direction="BUY", volume=.1, entry_price=1.2,
+                           sl_price=1.1, tp_price=1.4, strategy_name="test"))
+    repo.initialize_position_intelligence("old", {"account_binding": [1, "broker"]}, "2026-01-01")
+    assert not repo.bind_ledger("DEMO", replace(a, login=2))
+    assert repo.bind_ledger("DEMO", a)
+    assert not TradingRepository(tmp_path / "db").bind_ledger("DEMO", replace(a, currency="EUR"))

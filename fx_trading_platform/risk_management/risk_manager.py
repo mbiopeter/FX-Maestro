@@ -104,8 +104,8 @@ class PortfolioRiskManager:
 
         mode = "LIVE" if account.is_real else "DEMO"
         identity = (account.server, account.login, account.currency, account.trade_mode)
-        if not account.server or account.login <= 0 or not account.currency:
-            raise ValueError("Incomplete broker identity")
+        if not self._repo.bind_ledger(mode, account):
+            raise ValueError("Ledger bound to another broker account or incomplete identity")
         with self._repo.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT * FROM account_guard WHERE mode=?", (mode,)).fetchone()

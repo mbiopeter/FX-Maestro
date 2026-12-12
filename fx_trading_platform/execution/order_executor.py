@@ -111,6 +111,10 @@ class OrderExecutor:
                 or (recorded and recorded["ticket"] != pos.ticket)):
             return
         if not recorded:
+            with self._repo.connection() as conn:
+                if conn.execute("SELECT 1 FROM trades WHERE ticket=?", (pos.ticket,)).fetchone():
+                    # A reconciliation pass already adopted this ticket. Never overwrite that history.
+                    return
             spec = self._mt5.get_symbol_spec(pos.symbol)
             if not spec or not spec.is_valid():
                 return

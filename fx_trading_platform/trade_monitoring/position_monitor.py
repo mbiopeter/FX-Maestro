@@ -27,7 +27,7 @@ logger = logging.getLogger("fx_trading_platform.trade_monitoring")
 
 @dataclass(frozen=True)
 class ReconciliationSummary:
-    open_bot_positions: int
+    open_bot_positions: int | None
     closed_detected: int
     breakeven_moved: int
     partial_tp_closed: int
@@ -80,16 +80,17 @@ class PositionMonitor:
     ) -> ReconciliationSummary:
         """Synchronize SQLite open trades with live MT5 positions & deal history."""
         if not self._mt5.ensure_connected():
-            return ReconciliationSummary(0, 0, 0, 0)
+            return ReconciliationSummary(None, 0, 0, 0)
         account = self._mt5.get_account_info()
-        if account is None or TradingMode.for_account(account.is_real) != self.mode:
-            return ReconciliationSummary(0, 0, 0, 0)
+        if (account is None or TradingMode.for_account(account.is_real) != self.mode
+                or not self._repo.bind_ledger(self.mode, account)):
+            return ReconciliationSummary(None, 0, 0, 0)
 
         ref_now = now_utc or datetime.now(timezone.utc)
         try:
             live_positions = self._mt5.get_positions(magic=self.magic_number, require_available=True)
         except ConnectionError:
-            return ReconciliationSummary(0, 0, 0, 0)
+            return ReconciliationSummary(None, 0, 0, 0)
         live_by_ticket: dict[int, PositionInfoData] = {p.ticket: p for p in live_positions if p.magic == self.magic_number}
         db_open = self._repo.get_open_trades(mode=self.mode)
 
@@ -285,7 +286,8 @@ class PositionMonitor:
         close_reason = closing_deal.comment or "BROKER_CLOSED"
         closed_at = closing_deal.time.strftime("%Y-%m-%dT%H:%M:%SZ")
 
-        risk_amt = float(trade.get("open_risk_amount") or 0.0)
+        metadata = json.loads(trade.get("metadata_json") or "{}")
+        risk_amt = float(metadata.get("initial_risk") or trade.get("open_risk_amount") or 0.)
         r_mult = round((total_profit + total_comm + total_swap) / risk_amt, 2) if risk_amt > 0 else None
 
         recorded = self._repo.update_trade_on_close(
