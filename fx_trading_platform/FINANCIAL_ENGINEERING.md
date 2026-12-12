@@ -1,5 +1,7 @@
 # Financial engineering in FX-Maestro
 
+See the [December 2026 engineering review](ENGINEERING_REVIEW.md) for current execution controls, replay results and research limitations.
+
 ## Using the workstation
 
 | Page | New section |
@@ -59,7 +61,7 @@ Controlled optimization compares a fixed candidate with the baseline across chro
 ## Position thesis, execution costs, and review
 
 - **HEALTHY** indicates the thesis level holds without detected adverse evidence. **DETERIORATING** indicates opposing structure, signal, or sufficiently strong fundamentals. **INVALIDATED** indicates the liquidation quote crossed the thesis level and remains recorded for that trade. Existing broker protection and reversal-confirmation policies determine actual exits.
-- Broker preflight and send latency describe local elapsed time around the MT5 calls. Signed slippage compares the requested price with the verified position price when available and uses the broker-reported fill otherwise. Spread costs are estimates in account currency. Realized commission and swap come from broker reconciliation. MT5 slippage, modeled replay costs, and realized net P&L remain separate measurements.
+- Broker preflight and send latency describe local elapsed time around the MT5 calls. New entry slippage measurements require a verified broker position. Older records may have used a broker-reported fill. Spread costs are estimates in account currency. Realized commission and swap come from broker reconciliation. MT5 slippage, modeled replay costs, and realized net P&L remain separate measurements.
 - Reviews run when the bot reconciles closed positions, including on startup. Legacy trades can be reviewed with the evidence available in the existing ledger. An absent entry thesis or missing execution telemetry is reported as unavailable.
 
 See the [implementation report](FINANCIAL_ENGINEERING_REPORT.md) and the [strategy and decision guide](STRATEGIES_AND_DECISIONS.md).
