@@ -1,0 +1,66 @@
+# Dashboard field guide
+
+The screenshots are existing captures. Market values and available controls depend on the release, selected ledger and connection. A green service status alone does not imply a usable calendar or an authorized account.
+
+## Overview
+
+![Overview showing the price workspace and account summary](screenshots/overview.webp)
+
+Check account and portfolio metrics, select an instrument and chart interval, and read the status strip for MT5 connectivity and the next scheduled scan.
+
+## Markets
+
+![Markets showing Forex and gold instruments](screenshots/markets.webp)
+
+Compare broker symbols, bids and asks, quote freshness, spreads, trends across time frames, and the last signal for each instrument.
+
+## Signals
+
+![Signals showing filters and the signal feed](screenshots/signals.webp)
+
+Filter the recorded decisions and open a signal to inspect the score, strategy, entry reasons, and risk evidence.
+
+## Intelligence
+
+![Intelligence showing market context and calendar views](screenshots/intelligence.webp)
+
+Review the news and economic calendar, currency strength, and financial research. Check availability before interpreting an empty feed.
+
+## Positions
+
+![Positions showing the open-position workspace](screenshots/positions.webp)
+
+Review tracked exposure, position charts, current stops and targets, and management decisions for open positions.
+
+## Performance
+
+![Performance showing the historical backtest controls](screenshots/performance.webp)
+
+Review execution and performance metrics. Select an instrument and run a causal historical backtest to inspect training, validation, and test results.
+
+## Journal
+
+![Journal showing trade history and audit controls](screenshots/journal.webp)
+
+Inspect saved trades and the associated signal, execution, management history, and screenshots where available.
+
+## Settings
+
+![Settings showing strategy and risk configuration](screenshots/settings.webp)
+
+Review the enabled strategies, signal thresholds, position management, and portfolio risk limits. Apply changes from the relevant panel.
+
+## Controls
+
+![Controls showing trading engine actions and system diagnostics](screenshots/controls.webp)
+
+Start, pause, resume, or stop scheduled scans and review diagnostics. The emergency stop blocks new entries. Closing positions is a separate action that requires confirmation.
+
+## Investigate one decision
+
+1. Check Controls for mode, engine status and connection. Inspect Intelligence for account locks, calendar coverage and pending intents.
+2. Match the Signals record by instrument, timestamp and signal ID. Compare its approval threshold, structural levels and M5 reclaim with the Director's advisory opinion. A BUY or SELL is a candidate.
+3. Look for the execution outcome and linked ticket. Compare the broker position with Positions. If exposure is unknown follow [recovery](order-execution.md#restart-recovery).
+4. For closed trades use Journal to compare net R, management actions and sampled excursions. Use Performance to select a single ledger. Hypothetical setups, replay and broker outcomes have different cost assumptions.
+
+[Documentation index](README.md)
