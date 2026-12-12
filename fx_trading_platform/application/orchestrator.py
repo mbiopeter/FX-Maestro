@@ -130,6 +130,7 @@ class TradingOrchestrator:
             repository=self.repository,
             on_execution_screenshot=self._capture_lifecycle_chart,
         )
+        self.executor.entry_allowed = lambda: self.status not in (BotStatus.EMERGENCY_STOPPED, BotStatus.PAUSED)
         self.position_monitor = PositionMonitor(
             mt5_client=self.mt5_client,
             symbol_mapper=self.symbol_mapper,
@@ -187,7 +188,18 @@ class TradingOrchestrator:
                 return False
             self.mt5_client.bind_account(account)
 
+        account = self.mt5_client.get_account_info()
+        if not account or TradingMode.for_account(account.is_real) != self.settings.trading_mode:
+            return False
+        self.mt5_client.bind_account(account)
+        with self.repository.connection() as conn:
+            bound = conn.execute("SELECT server,login,currency,trade_mode FROM account_guard WHERE mode=?",
+                                 (self.settings.trading_mode.value,)).fetchone()
+        if bound and tuple(bound) != (account.server, account.login, account.currency, account.trade_mode):
+            self.mt5_client.last_error_msg = "Ledger bound to another broker account"
+            return False
         self.symbol_mapper.discover(include_exotics=self.settings.enable_exotic_pairs)
+        self.executor.reconcile_entry(account)
         self.position_monitor.reconcile(manage=False)
         self._review_closed_trades(datetime.now(timezone.utc))
         self.refresh_intelligence()
@@ -538,6 +550,7 @@ class TradingOrchestrator:
 
         self.reload_analysis_settings()
         daily_dd, max_dd = self.risk_manager.update_equity_baselines(acct, ref_now)
+        self.executor.reconcile_entry(acct)
         rec = self.position_monitor.reconcile(now_utc=ref_now, manage=False)
 
         # Refresh news & economic calendar periodically

@@ -74,6 +74,7 @@ def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path, monkeyp
     """Run the same acceptance flow on simulated demo and real accounts."""
     now = datetime(2026, 12, 8, 14, 5, tzinfo=timezone.utc)
     backend = MockMT5Backend(MockMT5Config(trade_mode=2 if mode == TradingMode.LIVE else 0, balance=10_000.0))
+    monkeypatch.setenv("FX_MAESTRO_LIVE_ACCOUNT", "MockBroker-Demo/999999")
     backend._now = now
     _seed_bullish_gold_setup(backend, now)
 

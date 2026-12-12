@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
+
+_MUTATION_LOCK = threading.RLock()
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -296,6 +299,7 @@ class MT5Client:
             trade_contract_size=float(getattr(raw, "trade_contract_size", 100000.0)),
             volume_min=float(getattr(raw, "volume_min", 0.01)),
             volume_max=float(getattr(raw, "volume_max", 100.0)),
+            filling_mode=int(getattr(raw, "filling_mode", 2)),
             volume_step=float(getattr(raw, "volume_step", 0.01)),
             trade_stops_level=int(getattr(raw, "trade_stops_level", 0)),
             trade_freeze_level=int(getattr(raw, "trade_freeze_level", 0)),
@@ -368,7 +372,7 @@ class MT5Client:
         return df[["timestamp", "bid", "ask", "last", "volume"]]
 
     def get_positions(
-        self, symbol: str | None = None, magic: int | None = None, *, require_available: bool = False,
+        self, symbol: str | None = None, magic: int | None = None, *, require_available: bool = True,
     ) -> list[PositionInfoData]:
         kwargs: dict[str, Any] = {}
         if symbol:
@@ -487,6 +491,10 @@ class MT5Client:
         return retcode == 0, retcode, comment
 
     def order_send(self, request: dict[str, Any]) -> OrderSendResultData:
+        with _MUTATION_LOCK:
+            return self._send_locked(request)
+
+    def _send_locked(self, request):
         if self._order_mode is not None:
             account = self.get_account_info()
             if account is None or not account.trade_allowed or TradingMode.for_account(account.is_real) != self._order_mode():

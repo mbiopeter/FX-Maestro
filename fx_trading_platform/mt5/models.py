@@ -63,6 +63,7 @@ class SymbolSpec:
     currency_margin: str = ""
     description: str = ""
     trade_freeze_level: int = 0
+    filling_mode: int = 2
 
     def is_valid(self) -> bool:
         return (

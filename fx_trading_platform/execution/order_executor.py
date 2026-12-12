@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 import logging
 import uuid
 from dataclasses import asdict, dataclass, replace
@@ -62,7 +64,67 @@ class OrderExecutor:
         self._risk = risk_manager
         self._repo = repository
         self._on_screenshot = on_execution_screenshot
-        self._recent_signal_keys: set[str] = set()
+        self.entry_allowed = lambda: True
+
+    def _reserve(self, signal, trade_id, request):
+        with self._repo.connection() as conn:
+            return conn.execute(
+                """INSERT OR IGNORE INTO entry_intents
+                   (mode,opportunity,trade_id,signal_id,request_json,state)
+                   VALUES (?,?,?,?,?,'SENDING')""",
+                (signal.mode, signal.opportunity_key, trade_id, signal.signal_id, json.dumps(request)),
+            ).rowcount == 1
+
+    def _state(self, trade_id, state, result=None):
+        with self._repo.connection() as conn:
+            conn.execute(
+                """UPDATE entry_intents SET state=?, broker_order=?, broker_deal=?, details=?
+                   WHERE trade_id=?""",
+                (state, result.order if result else None, result.deal if result else None,
+                 result.comment if result else None, trade_id),
+            )
+
+    def reconcile_entry(self, account):
+        """Only recover one uniquely tagged open fill with its original protection intact."""
+        mode = TradingMode.for_account(account.is_real).value
+        with self._repo.connection() as conn:
+            intent = conn.execute(
+                """SELECT * FROM entry_intents WHERE mode=? AND state IN
+                   ('SENDING','UNCERTAIN','UNPROTECTED')""", (mode,),
+            ).fetchone()
+            if not intent:
+                return
+            trade_id = intent["trade_id"]
+            recorded = conn.execute("SELECT ticket FROM trades WHERE trade_id=?", (trade_id,)).fetchone()
+        req = json.loads(intent["request_json"])
+        signal = self._repo.get_signal(intent["signal_id"])
+        if not signal or signal["mode"] != mode or account.equity <= 0:
+            return
+        matches = [p for p in self._mt5.get_positions(symbol=req["symbol"], magic=req["magic"])
+                   if p.comment == req["comment"] and p.type == req["type"]]
+        if len(matches) != 1:
+            return
+        pos = matches[0]
+        if (not 0 < pos.volume <= req["volume"] or pos.price_open <= 0
+                or (pos.sl, pos.tp) != (req["sl"], req["tp"])
+                or (recorded and recorded["ticket"] != pos.ticket)):
+            return
+        if not recorded:
+            spec = self._mt5.get_symbol_spec(pos.symbol)
+            if not spec or not spec.is_valid():
+                return
+            risk = abs(pos.price_open - pos.sl) / spec.trade_tick_size * spec.trade_tick_value * pos.volume
+            self._repo.insert_trade(dict(
+                trade_id=trade_id, signal_id=intent["signal_id"], ticket=pos.ticket, magic_number=pos.magic,
+                symbol=signal["symbol"], broker_symbol=pos.symbol, direction=pos.direction, volume=pos.volume,
+                entry_price=pos.price_open, sl_price=pos.sl, tp_price=pos.tp, tp2_price=signal["tp2_price"],
+                open_risk_amount=risk, open_risk_pct=100*risk/account.equity, mode=mode,
+                opened_at=pos.time.strftime("%Y-%m-%dT%H:%M:%SZ"), strategy_name=signal["strategy_name"],
+                metadata={"initial_sl": pos.sl, "opportunity_key": intent["opportunity"], "recovered": True},
+            ))
+        with self._repo.connection() as conn:
+            conn.execute("UPDATE entry_intents SET state=? WHERE trade_id=?",
+                         ("RECOVERED_PARTIAL" if pos.volume < req["volume"] else "RECOVERED", trade_id))
 
     def execute_signal(
         self,
@@ -93,6 +155,8 @@ class OrderExecutor:
             logger.warning(msg)
             return ExecutionOutcome(False, None, None, 0.0, None, -100, msg)
 
+        if account.is_real and os.getenv("FX_MAESTRO_LIVE_ACCOUNT") != f"{account.server}/{account.login}":
+            return ExecutionOutcome(False, None, None, 0., None, -100, "LIVE account authorization required")
         if not account.trade_allowed:
             return ExecutionOutcome(False, None, None, 0.0, None, -1, "MT5 account trade_allowed is False")
 
@@ -135,7 +199,10 @@ class OrderExecutor:
                          risk_reward=ratio)
 
         # 5-8. Position sizing, SL/TP validation, margin & portfolio exposure
-        open_positions = self._mt5.get_positions()
+        try:
+            open_positions = self._mt5.get_positions()
+        except ConnectionError as exc:
+            return ExecutionOutcome(False, None, None, 0., None, -1, str(exc))
         if account.margin_mode in (0, 1) and any(
             p.symbol == mapped.broker_symbol and p.magic != self.settings.mt5.magic_number
             for p in open_positions
@@ -155,8 +222,7 @@ class OrderExecutor:
         # 9. Duplicate prevention
         dedup_key = signal.opportunity_key
         if (
-            signal.signal_id in self._recent_signal_keys or dedup_key in self._recent_signal_keys
-            or self._repo.has_filled_opportunity(
+            self._repo.has_filled_opportunity(
                 dedup_key, signal.mode, self.settings.mt5.magic_number, defn.canonical
             )
         ):
@@ -170,6 +236,8 @@ class OrderExecutor:
             except Exception as exc:
                 logger.warning("Pre-execution screenshot failed: %s", exc)
 
+        if not spec.filling_mode & 3:
+            return ExecutionOutcome(False, None, None, 0., None, -1, "No verified IOC or FOK policy")
         order_type = ORDER_TYPE_BUY if signal.direction == "BUY" else ORDER_TYPE_SELL
         request = {
             "action": TRADE_ACTION_DEAL,
@@ -181,9 +249,9 @@ class OrderExecutor:
             "tp": tp_price,
             "deviation": 20,
             "magic": self.settings.mt5.magic_number,
-            "comment": f"FXAI:{signal.strategy_name[:16]}",
+            "comment": f"FXAI:{trade_id}",
             "type_time": ORDER_TIME_GTC,
-            "type_filling": ORDER_FILLING_IOC,
+            "type_filling": ORDER_FILLING_IOC if spec.filling_mode & 2 else 0,
         }
 
         # 10. order_check()
@@ -221,12 +289,30 @@ class OrderExecutor:
             )
             return ExecutionOutcome(False, None, None, 0.0, None, check_code, f"order_check failed ({check_code}): {check_msg}")
 
+        if not self._reserve(signal, trade_id, request):
+            return ExecutionOutcome(False, None, None, 0., None, -1, "Duplicate or unresolved entry intent")
+        try:
+            fresh = self._md.get_live_snapshot(mapped, now_utc=now_utc)
+            positions = self._mt5.get_positions()
+            current = self._mt5.get_account_info()
+            if (not fresh or fresh.is_stale or not fresh.market_open or fresh.spec != spec
+                    or (fresh.tick.ask, fresh.tick.bid) != (snapshot.tick.ask, snapshot.tick.bid)
+                    or positions != open_positions or current != account or not self.entry_allowed()):
+                raise ConnectionError("Account, portfolio, controls or quote changed during preflight")
+        except ConnectionError as exc:
+            with self._repo.connection() as conn:
+                conn.execute("DELETE FROM entry_intents WHERE trade_id=?", (trade_id,))
+            return ExecutionOutcome(False, None, None, 0., None, -1, str(exc))
+
         # 11. order_send()
         before_send = perf_counter()
         result = self._mt5.order_send(request)
         send_ms = (perf_counter() - before_send) * 1000
         exec_ok = result.retcode in (TRADE_RETCODE_DONE, TRADE_RETCODE_DONE_PARTIAL) and result.order > 0
 
+        definitive_rejection = result.retcode in {10004, 10006, 10013, 10014, 10015, 10016, 10017,
+                                                 10018, 10019, 10020, 10021, 10030}
+        self._state(trade_id, "REJECTED" if definitive_rejection else "UNCERTAIN", result)
         # 12. Verify actual broker execution
         verified_pos = None
         if exec_ok:
@@ -264,23 +350,27 @@ class OrderExecutor:
                     "slippage_points": round(slippage_pts, 2),
                     "retcode": result.retcode,
                     "comment": result.comment,
-                    "status": "REJECTED",
+                    "status": "REJECTED" if definitive_rejection else "UNCERTAIN",
                     "raw": {**result.raw, "execution_quality": execution_quality(send_ms=send_ms)},
                 }
             )
             return ExecutionOutcome(
                 False, None, None, 0.0, None, result.retcode,
-                f"order_send rejected ({result.retcode}): {result.comment}",
+                f"order_send {result.retcode}: {result.comment}",
             )
 
         # 13. Record trade in SQLite before execution audit row (satisfies FK)
-        self._recent_signal_keys.add(signal.signal_id)
-        self._recent_signal_keys.add(dedup_key)
-
-        actual_ticket = verified_pos.ticket if verified_pos else result.order
-        actual_price = verified_pos.price_open if verified_pos else (result.price or live_entry)
-        actual_volume = verified_pos.volume if verified_pos else (result.volume or risk_res.volume)
-
+        if (not verified_pos or verified_pos.volume <= 0 or verified_pos.price_open <= 0
+                or verified_pos.volume > risk_res.volume + 1e-8
+                or any(p.ticket == verified_pos.ticket for p in open_positions)):
+            return ExecutionOutcome(False, None, None, 0., None, result.retcode,
+                                    "Unverified fill, further entries locked pending reconciliation")
+        actual_ticket = verified_pos.ticket
+        actual_price = verified_pos.price_open
+        actual_volume = verified_pos.volume
+        protected = (verified_pos.sl, verified_pos.tp) == (sl_price, tp_price)
+        if not protected:
+            self._state(trade_id, "UNPROTECTED", result)
         if verified_pos:
             if (verified_pos.sl, verified_pos.tp) != (sl_price, tp_price):
                 self._repo.insert_risk_event(
@@ -346,6 +436,9 @@ class OrderExecutor:
                 )},
             }
         )
+
+        if protected:
+            self._state(trade_id, "PARTIAL" if actual_volume < risk_res.volume else "FILLED", result)
 
         # 14. Post-execution screenshot
         if self._on_screenshot:

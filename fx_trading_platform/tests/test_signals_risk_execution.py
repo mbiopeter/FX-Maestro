@@ -244,7 +244,7 @@ def test_live_account_safety_block_and_demo_execution_lifecycle(tmp_path: Path):
 
     friday = datetime(2026, 12, 11, 20, 30, tzinfo=timezone.utc)
     fx = mapped_demo["EURUSD"]
-    weekday_risk = PortfolioRiskManager(settings_demo.risk, SessionSettings(), repo, settings_demo.mt5.magic_number)
+    weekday_risk = PortfolioRiskManager(settings_demo.risk, SessionSettings(), TradingRepository(tmp_path / "friday.db"), settings_demo.mt5.magic_number)
     friday_risk = weekday_risk.validate_trade(dummy_signal, fx.definition, fx.spec,
                                              demo_client.get_account_info(), [], now_utc=friday)
     assert friday_risk.approved, friday_risk.reasons

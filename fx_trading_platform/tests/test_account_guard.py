@@ -24,3 +24,37 @@ def test_restart_and_account_change(tmp_path):
     assert not guard.daily_locked and guard.drawdown_locked
     with pytest.raises(ValueError, match="another broker"):
         restart().update_equity_baselines(replace(a, server="other"), now)
+
+
+def test_crash_recovery_requires_tag_and_both_brackets(tmp_path):
+    from types import SimpleNamespace
+
+    from fx_trading_platform.application.orchestrator import TradingOrchestrator
+    from fx_trading_platform.config.settings import AppSettings
+    from fx_trading_platform.tests.mock_mt5 import MockMT5Backend
+
+    broker = MockMT5Backend()
+    settings = AppSettings(base_dir=tmp_path)
+    orch = TradingOrchestrator(settings, mt5_backend=broker)
+    assert orch.mt5_client.connect()
+    signal = SimpleNamespace(signal_id="s", opportunity_key="a", mode="DEMO")
+    orch.repository.insert_signal(dict(signal_id="s", symbol="EURUSD", broker_symbol="EURUSDm",
+                                       direction="BUY", decision="BUY", score=80, confidence=.8,
+                                       strategy_name="test", timeframe="H1", reason="test"))
+    request = dict(action=1, symbol="EURUSDm", type=0, volume=.1, sl=1.08, tp=1.10,
+                   magic=settings.mt5.magic_number, comment="FXAI:recover")
+    assert orch.executor._reserve(signal, "recover", request)
+    broker.order_send(request)
+    restarted = TradingOrchestrator(settings, mt5_backend=broker)
+    assert restarted.mt5_client.connect()
+    account = restarted.mt5_client.get_account_info()
+    broker._positions[-1].sl = 0
+    restarted.executor.reconcile_entry(account)
+    signal.opportunity_key = "b"
+    assert not restarted.executor._reserve(signal, "other", request)
+    broker._positions[-1].sl = request["sl"]
+    restarted.executor.reconcile_entry(account)
+    restarted.executor.reconcile_entry(account)
+    assert len(restarted.repository.get_open_trades("DEMO")) == 1
+    assert len(broker.sent_requests) == 1
+    assert restarted.executor._reserve(signal, "other", request)

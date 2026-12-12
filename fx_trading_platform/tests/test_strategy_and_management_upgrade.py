@@ -423,5 +423,6 @@ def test_live_structural_target_survives_fill_slippage(tmp_path, monkeypatch):
     backend.simulate_position_close(result.ticket, entry_request["tp"])
     other = replace(signal, signal_id="opposite", direction="SELL", decision=SignalDecision.SELL,
                     sl_price=entry + 0.002, tp1_price=entry - 0.004)
-    orch.executor._recent_signal_keys.clear()
+    orch = TradingOrchestrator(orch.settings, mt5_backend=backend)
+    assert orch.mt5_client.connect()
     assert "Duplicate" in orch.executor.execute_signal(other, mapped, now_utc=backend._now).message

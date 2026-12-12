@@ -17,6 +17,15 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
     applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
+CREATE TABLE IF NOT EXISTS entry_intents (
+    mode TEXT NOT NULL, opportunity TEXT NOT NULL, trade_id TEXT UNIQUE NOT NULL,
+    signal_id TEXT NOT NULL, request_json TEXT NOT NULL, state TEXT NOT NULL,
+    broker_order INTEGER, broker_deal INTEGER, details TEXT,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(mode, opportunity)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_pending_entry ON entry_intents(mode)
+    WHERE state IN ('SENDING','UNCERTAIN','UNPROTECTED');
+
 CREATE TABLE IF NOT EXISTS account_guard (
     mode TEXT PRIMARY KEY, server TEXT NOT NULL, login INTEGER NOT NULL,
     currency TEXT NOT NULL, trade_mode INTEGER NOT NULL,
