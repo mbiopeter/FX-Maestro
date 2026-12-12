@@ -65,6 +65,9 @@ class MTFAnalysisResult:
 class MultiTimeframeAnalyzer:
     """Evaluates D1..M1 consistently using closed-candle OHLCV data."""
 
+    def __init__(self):
+        self._completed = {}
+
     def analyze_timeframe(self, timeframe: str, df: pd.DataFrame) -> TimeframeAnalysis:
         if df.empty or len(df) < 20:
             raise ValueError(f"Insufficient closed candles for {timeframe}: got {len(df)}")
@@ -99,7 +102,12 @@ class MultiTimeframeAnalyzer:
         for tf in TIMEFRAME_HIERARCHY:
             df = data_by_tf.get(tf)
             if df is not None and len(df) >= 20:
-                results[tf] = self.analyze_timeframe(tf, df)
+                key = (symbol, tf)
+                cached = self._completed.get(key)
+                if cached is None or not cached[0].equals(df):
+                    cached = (df.copy(), self.analyze_timeframe(tf, df))
+                    self._completed[key] = cached
+                results[tf] = cached[1]
 
         return self.combine(symbol, results, data_by_tf)
 

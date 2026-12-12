@@ -34,6 +34,7 @@ from fx_trading_platform.financial_engineering.reviews import review_trade
 from fx_trading_platform.fundamental_analysis import FundamentalAnalysisEngine
 from fx_trading_platform.gold_analysis import GoldAnalysisEngine
 from fx_trading_platform.market_data import MarketDataService, MarketSnapshot
+from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
 from fx_trading_platform.mt5 import MT5BackendProtocol, MT5Client, SymbolMapper
 from fx_trading_platform.news_intelligence import NewsIntelligenceService
 from fx_trading_platform.notifications import NotificationService
@@ -602,7 +603,12 @@ class TradingOrchestrator:
                 dfs_by_tf = {}
                 for tf in self.settings.signals.timeframes:
                     bars = 260 if tf in ("D1", "H4", "H1") else 180
-                    df = self.market_data.sync_ohlcv(mapped, tf, bars=bars, closed_only=True, now_utc=ref_now)
+                    df = self._latest_dfs.get(sym, {}).get(tf)
+                    duration = TIMEFRAME_SECONDS[tf]
+                    if df is None or not duration <= (
+                        ref_now.timestamp() - df.timestamp.iloc[-1].timestamp()
+                    ) < 2 * duration:
+                        df = self.market_data.sync_ohlcv(mapped, tf, bars=bars, closed_only=True, now_utc=ref_now)
                     if not df.empty and len(df) >= 25:
                         dfs_by_tf[tf] = df
                 if "H1" not in dfs_by_tf:

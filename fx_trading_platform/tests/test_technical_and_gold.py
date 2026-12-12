@@ -108,3 +108,18 @@ def test_mtf_analyzer_and_gold_engine():
     assert report_with_news.session_name == "ROLLOVER"
     assert report_with_news.session_tradable is False
     assert report_with_news.macro_bias == "BULLISH"
+
+
+def test_completed_frame_cache_detects_corrections():
+    bars = generate_synthetic_ohlcv("EURUSDm", "H1", count=120, start_price=1.05,
+                                    drift=.0005, volatility=.0006, seed=7)
+    df = _make_df(bars)
+    analyzer = MultiTimeframeAnalyzer()
+
+    def analyze():
+        return analyzer.analyze_all("EURUSD", {"H1": df}).timeframes["H1"]
+
+    original = analyze()
+    assert analyze() is original
+    df.loc[0, "close"] += .0001
+    assert analyze() is not original
