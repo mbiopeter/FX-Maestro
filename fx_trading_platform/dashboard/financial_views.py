@@ -26,6 +26,8 @@ def render_financial_section(st: Any, orch: TradingOrchestrator, page: str) -> N
 def render_market_intelligence(st: Any, orch: TradingOrchestrator) -> None:
     st.markdown("### Financial engineering intelligence")
     mode = orch.settings.trading_mode.value
+    if hasattr(orch, "calendar_service"):
+        _render_account_health(st, orch, mode)
     reports = orch.repository.get_latest_financial_analyses(mode)
     reports.update({symbol: asdict(report) for symbol, report in orch.latest_financial_analyses.items()})
     if not reports:
@@ -43,12 +45,15 @@ def render_market_intelligence(st: Any, orch: TradingOrchestrator) -> None:
             column.metric(label, value)
         st.caption(f'{mode} · Analyzed at {report["as_of"]} · {report["version"]}')
         st.write(report["reason"])
+        st.caption("Signal score is heuristic. Research strategy selection · " + report.get("research_strategy", "Unavailable"))
         if report.get("execution_outcome"):
             st.caption(report["execution_outcome"])
         experience = report.get("experience")
         if experience:
             st.caption(f'Historical setup evidence · {experience["assessment"].title()} · '
                        f'{experience["trades"]} closed trades across {experience["decision_days"]} UTC days')
+            if experience.get("supported_mean_daily_r") is not None:
+                st.caption(f"Same-ledger mean R per active day · {experience['supported_mean_daily_r']:+.2f}")
             if experience.get("estimated_win_probability") is not None:
                 st.caption(f'Calibrated estimate of positive net P&L · {experience["estimated_win_probability"]:.1%}')
     regime_tab, narrative_tab, macro_tab, scenarios_tab = st.tabs(
@@ -80,7 +85,10 @@ def render_market_intelligence(st: Any, orch: TradingOrchestrator) -> None:
         if macro["observations"]:
             st.dataframe([{"Observation": item["title"], "Source": item["source"], "Available at": str(item["available_at"]),
                            "Topics": " · ".join(item["topics"]), "Actual": item["actual"], "Forecast": item["forecast"],
-                           "Direction": item["direction"]} for item in macro["observations"]],
+                           "Direction": item["direction"], "Credibility": item.get("source_credibility"),
+                           "Freshness weight": item.get("freshness"),
+                           "Surprise": " ".join(map(str, item.get("surprise") or ())) or "Unavailable"}
+                          for item in macro["observations"]],
                          hide_index=True, width="stretch")
         if macro["missing_topics"]:
             st.caption("Topics without current observations · " + ", ".join(macro["missing_topics"]))
@@ -133,6 +141,10 @@ def render_quantitative_research(st: Any, orch: TradingOrchestrator) -> None:
                     "Group": dimension.title(), "Cohort": name, "Trades": edge.trades,
                     "Win rate": f"{edge.win_rate:.1%}",
                     "95% win interval": f"{edge.win_interval_95[0]:.1%}–{edge.win_interval_95[1]:.1%}",
+                    "Approx. 95% expectancy interval": (
+                        " to ".join(f"{value:+.2f}" for value in edge.expectancy_interval_95)
+                        if edge.expectancy_interval_95 else "Insufficient dates"
+                    ),
                     "Net expectancy": edge.expectancy, "Profit factor": edge.profit_factor,
                     "Realized drawdown": edge.max_realized_drawdown, "Mean R": edge.mean_r,
                     "Sharpe per trade": edge.sharpe_per_trade, "Sortino per trade": edge.sortino_per_trade,
@@ -140,6 +152,17 @@ def render_quantitative_research(st: Any, orch: TradingOrchestrator) -> None:
             else:
                 st.caption("No closed trades with usable decision-time evidence for this ledger.")
             if mode in EXECUTION_MODES:
+                with orch.repository.connection() as conn:
+                    shadow = conn.execute(
+                        """SELECT strategy,regime,origin,state,count(*) AS setups,avg(gross_r) AS mean_gross_r,
+                                  avg(CASE WHEN gross_r IS NOT NULL THEN mfe END) AS mean_mfe,
+                                  avg(CASE WHEN gross_r IS NOT NULL THEN mae END) AS mean_mae
+                           FROM shadow_setups WHERE mode=? AND state!='EXECUTED'
+                           GROUP BY strategy,regime,origin,state""", (mode,),
+                    ).fetchall()
+                if shadow:
+                    st.caption("Hypothetical missed setups · sampled quotes · gross R excludes fees, swap and slippage")
+                    st.dataframe([dict(row) for row in shadow], hide_index=True)
                 other_mode = next(candidate for candidate in EXECUTION_MODES if candidate != mode)
                 other_rows = orch.repository.get_quantitative_observations(other_mode, now)
                 lessons = learn_setups([*observations, *other_rows], now, EXECUTION_MODES)
@@ -384,6 +407,13 @@ def render_post_trade_reviews(st: Any, orch: TradingOrchestrator) -> None:
                  f' · Exit {review["exit_reason"]}')
         if review["realized_r"] is not None:
             st.caption(f'Realized R {review["realized_r"]:+.2f} · Commission {review["commission"]:+.2f} · Swap {review["swap"]:+.2f}')
+        intelligence = orch.repository.get_position_intelligence(trade_id)
+        state = intelligence["state"] if intelligence else {}
+        high, low = state.get("highest_r"), state.get("lowest_r")
+        if high is not None and low is not None:
+            st.caption(f"Observed MFE {high:+.2f}R · MAE {low:+.2f}R")
+            if high > 0 and review["realized_r"] is not None:
+                st.caption(f"Net realized R / sampled MFE · {review['realized_r']/high:.1%}")
         if review["entry_thesis"]:
             st.write(review["entry_thesis"])
         if review["thesis_state"]:
@@ -396,3 +426,24 @@ def render_post_trade_reviews(st: Any, orch: TradingOrchestrator) -> None:
         if review["management_actions"]:
             st.dataframe(review["management_actions"], hide_index=True, width="stretch",
                          column_order=["at", "action", "status", "reason"])
+
+
+
+def _render_account_health(st, orch, mode):
+    st.caption(f"Weekly calendar · {orch.calendar_service.health(datetime.now(timezone.utc))}")
+    with orch.repository.connection() as conn:
+        guard = conn.execute("SELECT * FROM account_guard WHERE mode=?", (mode,)).fetchone()
+        blocked = conn.execute(
+            """SELECT state,opportunity FROM entry_intents WHERE mode=?
+               AND state IN ('SENDING','UNCERTAIN','UNPROTECTED')""", (mode,),
+        ).fetchone()
+    if blocked:
+        st.warning(f"Entries locked · {blocked['opportunity']} · {blocked['state']} · verify broker history")
+    if guard:
+        st.caption(f"Peak equity {guard['peak']:,.2f} · UTC baseline {guard['baseline']:,.2f} {guard['currency']}")
+        if guard["daily_locked"] or guard["drawdown_locked"]:
+            st.warning("Drawdown lock active" if guard["drawdown_locked"] else "Daily loss lock active")
+    exposure = getattr(orch.risk_manager, "last_exposure", None)
+    if exposure:
+        st.caption("Last entry risk check · percentages of equity · signed legs exclude the proposed order")
+        st.json(exposure)
