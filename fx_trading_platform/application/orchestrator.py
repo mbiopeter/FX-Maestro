@@ -1008,7 +1008,8 @@ class TradingOrchestrator:
         if scheduler is None or not scheduler.running:
             return None
         return min(
-            (job.next_run_time for job in scheduler.get_jobs() if job.next_run_time is not None),
+            (job.next_run_time for job in scheduler.get_jobs()
+             if job.id in ("trading_cycle", "trading_retry") and job.next_run_time is not None),
             default=None,
         )
 
