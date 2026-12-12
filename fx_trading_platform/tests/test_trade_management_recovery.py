@@ -155,3 +155,18 @@ def test_broker_acknowledgement_without_state_change_is_not_a_fill(broker_trade,
     orch.position_monitor.reconcile(now_utc=now, manage=False)
     record, = orch.repository.get_trade_executions("DEMO", trade_id="managed")
     assert record["status"] == "FILLED" and record["tp_price"] == 1.1029
+
+
+def test_between_scan_reconciliation_observes_closure_without_resending(broker_trade):
+    from fx_trading_platform.application.orchestrator import BotStatus
+
+    orch, backend, _ = broker_trade
+    orch.status = BotStatus.PAUSED
+    backend.simulate_position_close(backend._positions[0].ticket, 1.10312)
+    with orch._cycle_lock:
+        orch._scheduled_reconciliation()
+    assert orch.repository.get_open_trades("DEMO")
+    count = len(backend.sent_requests)
+    orch._scheduled_reconciliation()
+    assert not orch.repository.get_open_trades("DEMO")
+    assert len(backend.sent_requests) == count

@@ -250,9 +250,23 @@ class TradingOrchestrator:
                     if interval_seconds is not None:
                         self.scan_interval_seconds = interval_seconds
                     scheduler = BackgroundScheduler(timezone="UTC")
+                    now = datetime.now(timezone.utc)
+                    boundary = now.replace(second=2, microsecond=0) + timedelta(minutes=1)
+                    if self.scan_interval_seconds in (60, 300):
+                        if self.scan_interval_seconds == 300:
+                            boundary += timedelta(minutes=(-boundary.minute) % 5)
+                    else:
+                        boundary = now + timedelta(seconds=self.scan_interval_seconds)
+                    if self.scan_interval_seconds >= 30:
+                        scheduler.add_job(
+                            self._scheduled_reconciliation, "interval", seconds=15,
+                            next_run_time=now.replace(second=9, microsecond=0) + timedelta(
+                                seconds=15 * ((now.second - 9)//15 + 1)
+                            ), id="position_reconciliation", max_instances=1, coalesce=True, misfire_grace_time=5,
+                        )
                     scheduler.add_job(
                         self._scheduled_cycle, "interval", seconds=self.scan_interval_seconds,
-                        id="trading_cycle", max_instances=1, coalesce=True, misfire_grace_time=None,
+                        next_run_time=boundary, id="trading_cycle", max_instances=1, coalesce=True, misfire_grace_time=None,
                     )
                     self.status = restored_status
                     scheduler.start()
@@ -267,6 +281,26 @@ class TradingOrchestrator:
                 "Bot Started", f"Trading desk: {self.status.value} in {self.settings.trading_mode.value} mode", "INFO",
             )
             return True
+
+    def _scheduled_reconciliation(self):
+        """Observe equity, fills and closures between candle scans without submitting orders."""
+        if self.status == BotStatus.STOPPED or not self._cycle_lock.acquire(blocking=False):
+            return
+        try:
+            path = self.repository.db_path
+            lease = try_lease(path.with_suffix(path.suffix + ".cycle.lock"))
+            if lease is None:
+                return
+            with lease:
+                account = self.mt5_client.get_account_info()
+                if not account or TradingMode.for_account(account.is_real) != self.settings.trading_mode:
+                    return
+                now = datetime.now(timezone.utc)
+                self.risk_manager.update_equity_baselines(account, now)
+                self.executor.reconcile_entry(account)
+                self.position_monitor.reconcile(now_utc=now, manage=False)
+        finally:
+            self._cycle_lock.release()
 
     def _scheduled_cycle(self, retry: bool = False) -> None:
         if self.status == BotStatus.STOPPED:
@@ -577,7 +611,13 @@ class TradingOrchestrator:
 
         # Record account snapshot
         if acct is not None:
-            bot_pos = self.mt5_client.get_positions(magic=self.settings.mt5.magic_number)
+            try:
+                bot_pos = self.mt5_client.get_positions(magic=self.settings.mt5.magic_number)
+            except ConnectionError:
+                summary = CycleSummary(ref_now.strftime("%Y-%m-%dT%H:%M:%SZ"), True, 0, 0, 0, 0,
+                                       rec.closed_detected, ["Broker positions unavailable. Entries halted."])
+                self._last_cycle = summary
+                return summary
             self.repository.insert_account_snapshot(
                 {
                     "balance": acct.balance,
