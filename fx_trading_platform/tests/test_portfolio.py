@@ -37,6 +37,12 @@ def test_delayed_concurrent_brackets_and_gap(tmp_path):
     assert all(t.exit_price < t.sl_price and t.commission < 0 and
                t.entry_time == events[2].at.isoformat() for t in result.trades)
     assert result.equity[-1][1] == pytest.approx(10000 + sum(t.net_profit for t in result.trades))
+    passive = replace(signals[0], strategy_name="supply_demand",
+                      evidence={"original_entry_zone": (1.099, 1.100)})
+    tape = [replace(events[0], signals=(passive,)), events[1], event(2, 1.0992)]
+    limit = replay_portfolio(tape, settings, zone_limits=True)
+    assert limit.positions["GBPUSD"].price_open == 1.0995
+    assert limit.positions["GBPUSD"].time == tape[-1].at
     settings.risk.max_currency_exposure_pct = .5
     constrained = replay_portfolio(events, settings)
     assert len(constrained.trades) == 1 and "USD exposure" in constrained.rejected[0][1]
@@ -59,3 +65,17 @@ def test_walk_forward_holds_out_final_dates(tmp_path):
     for fold in report["folds"]:
         for test in fold["validation"]:
             assert fold["train"]["last"] < test["first"] <= test["last"] < report["holdout"]["first"]
+
+
+def test_entry_patience_respects_original_zone_and_atr():
+    from types import SimpleNamespace
+
+    from fx_trading_platform.signals.entry_confirmation import excessive_drift
+
+    signal = SimpleNamespace(direction="SELL", entry_price=100,
+                             evidence={"entry_atr": 1., "original_entry_zone": (99.5, 101.)})
+    assert excessive_drift(signal, 99.4, .1, 20)
+    assert not excessive_drift(signal, 99.6, .1, 20)
+    assert not excessive_drift(signal, 101., .1, 20)
+    del signal.evidence["original_entry_zone"]
+    assert excessive_drift(signal, 98.9, .1, 20)

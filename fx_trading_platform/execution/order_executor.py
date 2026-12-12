@@ -19,7 +19,7 @@ from fx_trading_platform.market_data.data_service import MarketDataService
 from fx_trading_platform.mt5.client import MT5Client
 from fx_trading_platform.mt5.symbol_mapper import MappedSymbol
 from fx_trading_platform.risk_management.risk_manager import PortfolioRiskManager, RiskValidationResult
-from fx_trading_platform.signals.entry_confirmation import pullback_still_confirmed
+from fx_trading_platform.signals.entry_confirmation import excessive_drift, pullback_still_confirmed
 from fx_trading_platform.signals.sl_tp_calculator import entry_reward_to_risk
 from fx_trading_platform.signals.signal_engine import SignalDecision, UnifiedSignal
 
@@ -193,6 +193,9 @@ class OrderExecutor:
                                         "M5 reclaim expired or failed at the current bid")
         intended_entry = signal.entry_price
         live_entry = spec.normalize_price(snapshot.tick.ask if signal.direction == "BUY" else snapshot.tick.bid)
+        deviation = 20
+        if excessive_drift(signal, live_entry, spec.point, deviation):
+            return ExecutionOutcome(False, None, None, 0., None, -1, "WAIT for a fresh entry after adverse price drift")
         if signal.sl_price is None or signal.tp1_price is None:
             return ExecutionOutcome(False, None, None, 0.0, None, -1, "Missing structural stop or target")
         sl_price = spec.normalize_price(signal.sl_price)
@@ -257,7 +260,7 @@ class OrderExecutor:
             "price": live_entry,
             "sl": sl_price,
             "tp": tp_price,
-            "deviation": 20,
+            "deviation": deviation,
             "magic": self.settings.mt5.magic_number,
             "comment": f"FXAI:{trade_id}",
             "type_time": ORDER_TIME_GTC,

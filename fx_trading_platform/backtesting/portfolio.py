@@ -10,6 +10,7 @@ from fx_trading_platform.financial_engineering.allocation import priority
 from fx_trading_platform.market_data.data_service import MarketSnapshot
 from fx_trading_platform.mt5.models import AccountInfoData, PositionInfoData
 from fx_trading_platform.risk_management.risk_manager import PortfolioRiskManager
+from fx_trading_platform.signals.entry_confirmation import excessive_drift
 from fx_trading_platform.signals.signal_engine import SignalDecision, UnifiedSignal
 from fx_trading_platform.signals.sl_tp_calculator import entry_reward_to_risk
 
@@ -44,7 +45,8 @@ class ReplayContracts:
                          * spec.trade_tick_value / spec.trade_tick_size + self.cfg.commission_per_lot)
 
 
-def replay_portfolio(events, settings, cfg=BacktestConfig(), delay=timedelta(0), ttl=timedelta(minutes=5)):
+def replay_portfolio(events, settings, cfg=BacktestConfig(), delay=timedelta(0), ttl=timedelta(minutes=5),
+                     *, zone_limits=False):
     """Process exits, then prior decisions, then queue signals. Unresolved exposure stays open."""
     if (delay < timedelta(0) or ttl <= delay or min(cfg.leverage, cfg.initial_balance) <= 0
             or min(cfg.commission_per_lot, cfg.slippage_points) < 0):
@@ -127,9 +129,27 @@ def replay_portfolio(events, settings, cfg=BacktestConfig(), delay=timedelta(0),
                 result.rejected.append((sig.signal_id, "Spread or incomplete portfolio prices"))
                 continue
             side = 1 if sig.direction == "BUY" else -1
-            entry = (tick.ask if side == 1 else tick.bid) + side * cfg.slippage_points * spec.point
+            executable = tick.ask if side == 1 else tick.bid
+            entry = executable + side * cfg.slippage_points * spec.point
+            zone = sig.evidence.get("original_entry_zone")
+            if zone_limits and zone and sig.strategy_name in ("support_resistance", "supply_demand"):
+                # Passive midpoint request. Require a trade-through and grant no price improvement.
+                limit = spec.normalize_price(sum(zone)/2)
+                if not sig.entry_price or side * (sig.entry_price - limit) <= 0:
+                    result.rejected.append((sig.signal_id, "No passive entry inside the zone"))
+                    continue
+                if side * (executable - limit) >= 0:
+                    result.pending.append(sig)
+                    continue
+                entry = limit
+            elif excessive_drift(sig, executable, spec.point, 20):
+                result.rejected.append((sig.signal_id, "Adverse price drift"))
+                continue
             price = tick.bid if side == 1 else tick.ask
             rr = entry_reward_to_risk(side, entry, price, sig.sl_price or 0, sig.tp1_price or 0, spec)
+            if rr < float((sig.evidence.get("gold_report") or {}).get("min_rr_required", 0)):
+                result.rejected.append((sig.signal_id, "Gold reward-to-risk floor"))
+                continue
             filled = replace(sig, entry_price=entry, risk_reward=rr)
             acct = account()
             approval = risk.validate_trade(filled, definition, spec, acct, list(positions.values()), at,
@@ -149,7 +169,7 @@ def replay_portfolio(events, settings, cfg=BacktestConfig(), delay=timedelta(0),
             positions[symbol] = PositionInfoData(ticket, snap.broker_symbol, int(side < 0), size, entry, price,
                                                  sig.sl_price, sig.tp1_price, floating, 0., magic, at)
             margins[symbol] = margin
-            originals[symbol] = (sig.strategy_name, approval.risk_amount)
+            originals[symbol] = (sig.strategy_name, size * abs(entry-sig.sl_price) * spec.trade_tick_value / spec.trade_tick_size)
             seen.add(sig.opportunity_key)
         for signal in event.signals:
             if datetime.fromisoformat(signal.created_at) > at:

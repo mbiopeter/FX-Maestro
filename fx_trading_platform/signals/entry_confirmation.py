@@ -15,6 +15,25 @@ from fx_trading_platform.technical_analysis.mtf_analyzer import MTFAnalysisResul
 M5_INTERVAL = pd.Timedelta(minutes=5)
 
 
+def excessive_drift(signal, price, point, deviation):
+    """Require a fresh decision after an adverse move through the approved zone or tolerance."""
+    desired = signal.entry_price
+    if not desired:
+        return True
+    side = 1 if signal.direction == "BUY" else -1
+    movement = side * (price - desired)
+    if movement <= 0:
+        return False
+    zone = signal.evidence.get("original_entry_zone")
+    if zone and min(zone) <= desired <= max(zone) and not min(zone) <= price <= max(zone):
+        return True
+    atr = signal.evidence.get("entry_atr")
+    maximum = deviation * point
+    if atr and atr > 0:
+        maximum = min(maximum, atr)
+    return movement > maximum + 1e-12
+
+
 @dataclass(frozen=True)
 class PullbackConfirmation:
     bar_open: str
