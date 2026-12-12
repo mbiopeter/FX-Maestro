@@ -765,9 +765,13 @@ def _page_open_positions(st: Any, orch: TradingOrchestrator, *, show_chart: bool
     open_trades = orch.repository.get_open_trades(mode=orch.settings.trading_mode.value)
     account = orch.mt5_client.get_account_info() if orch.mt5_client.is_connected else None
     if account and account.is_demo == (orch.settings.trading_mode.value == "DEMO"):
-        broker_positions = {
-            p.ticket: p for p in orch.mt5_client.get_positions(magic=orch.settings.mt5.magic_number)
-        }
+        try:
+            broker_positions = {
+                p.ticket: p for p in orch.mt5_client.get_positions(magic=orch.settings.mt5.magic_number)
+            }
+        except ConnectionError:
+            st.warning("Broker positions unavailable. Current exposure cannot be verified.")
+            return
         for trade in open_trades:
             if (position := broker_positions.pop(trade["ticket"], None)) is not None:
                 trade.update(

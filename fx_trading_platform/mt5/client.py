@@ -5,8 +5,6 @@ from __future__ import annotations
 import logging
 import os
 import threading
-
-_MUTATION_LOCK = threading.RLock()
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,6 +26,7 @@ from fx_trading_platform.mt5.models import (
     TickData,
 )
 
+_MUTATION_LOCK = threading.RLock()
 logger = logging.getLogger("fx_trading_platform.mt5")
 
 # Standard MT5 constants (kept independent of import failure on non-MT5 hosts)

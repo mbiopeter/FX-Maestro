@@ -128,3 +128,12 @@ def test_live_mutations_require_specific_account(monkeypatch):
     monkeypatch.setenv("FX_MAESTRO_LIVE_ACCOUNT", "OtherServer/999999")
     assert client.order_send({"action": 6}).retcode == 10017
     assert not backend.sent_requests
+
+
+def test_immediate_fill_flags_are_not_order_enums():
+    from dataclasses import replace
+
+    client = MT5Client(MT5Settings(), backend=MockMT5Backend())
+    assert client.connect()
+    spec = client.get_symbol_spec("EURUSDm")
+    assert [replace(spec, filling_mode=flags).immediate_fill for flags in (0, 1, 2, 3)] == [None, 0, 1, 1]

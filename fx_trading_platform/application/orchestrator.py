@@ -376,6 +376,11 @@ class TradingOrchestrator:
         results = []
         for pos in self.mt5_client.get_positions(magic=self.settings.mt5.magic_number):
             tick = self.mt5_client.get_tick(pos.symbol)
+            spec = self.mt5_client.get_symbol_spec(pos.symbol)
+            if not spec or spec.immediate_fill is None:
+                results.append({"ticket": pos.ticket, "symbol": pos.symbol, "retcode": -1,
+                                "comment": "No verified immediate filling policy"})
+                continue
             if not tick:
                 continue
             close_type = 1 if pos.direction == "BUY" else 0
@@ -392,7 +397,7 @@ class TradingOrchestrator:
                     "magic": self.settings.mt5.magic_number,
                     "comment": "FXAI:EmergencyClose",
                     "type_time": 0,
-                    "type_filling": 1,
+                    "type_filling": spec.immediate_fill,
                 }
             )
             results.append({"ticket": pos.ticket, "symbol": pos.symbol, "retcode": res.retcode, "comment": res.comment})

@@ -63,7 +63,12 @@ class SymbolSpec:
     currency_margin: str = ""
     description: str = ""
     trade_freeze_level: int = 0
-    filling_mode: int = 2
+    filling_mode: int = 0
+
+    @property
+    def immediate_fill(self) -> int | None:
+        """Convert symbol flags to the distinct order filling enumeration."""
+        return 1 if self.filling_mode & 2 else 0 if self.filling_mode & 1 else None
 
     def is_valid(self) -> bool:
         return (
@@ -182,6 +187,7 @@ class MT5BackendProtocol(Protocol):
     def symbol_info_tick(self, symbol: str) -> Any: ...
     def copy_rates_from_pos(self, symbol: str, timeframe: int, start_pos: int, count: int) -> Any: ...
     def copy_ticks_from(self, symbol: str, date_from: datetime, count: int, flags: int) -> Any: ...
+    def order_calc_profit(self, side: int, symbol: str, volume: float, price: float, stop: float) -> float | None: ...
     def positions_get(self, **kwargs: Any) -> tuple[Any, ...] | None: ...
     def orders_get(self, **kwargs: Any) -> tuple[Any, ...] | None: ...
     def history_deals_get(

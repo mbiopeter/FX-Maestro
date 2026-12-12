@@ -30,7 +30,6 @@ TRADE_ACTION_DEAL = 1
 ORDER_TYPE_BUY = 0
 ORDER_TYPE_SELL = 1
 ORDER_TIME_GTC = 0
-ORDER_FILLING_IOC = 1
 TRADE_RETCODE_DONE = 10009
 TRADE_RETCODE_DONE_PARTIAL = 10010
 
@@ -249,7 +248,7 @@ class OrderExecutor:
             except Exception as exc:
                 logger.warning("Pre-execution screenshot failed: %s", exc)
 
-        if not spec.filling_mode & 3:
+        if spec.immediate_fill is None:
             return ExecutionOutcome(False, None, None, 0., None, -1, "No verified IOC or FOK policy")
         order_type = ORDER_TYPE_BUY if signal.direction == "BUY" else ORDER_TYPE_SELL
         request = {
@@ -264,7 +263,7 @@ class OrderExecutor:
             "magic": self.settings.mt5.magic_number,
             "comment": f"FXAI:{trade_id}",
             "type_time": ORDER_TIME_GTC,
-            "type_filling": ORDER_FILLING_IOC if spec.filling_mode & 2 else 0,
+            "type_filling": spec.immediate_fill,
         }
 
         # 10. order_check()
@@ -393,14 +392,12 @@ class OrderExecutor:
         protected = (verified_pos.sl, verified_pos.tp) == (sl_price, tp_price)
         if not protected:
             self._state(trade_id, "UNPROTECTED", result)
-        if verified_pos:
-            if (verified_pos.sl, verified_pos.tp) != (sl_price, tp_price):
-                self._repo.insert_risk_event(
-                    "FILL_BRACKET_MISMATCH", "WARNING", "Broker bracket differs from the requested structural levels",
-                    "RECORD_BROKER_PROTECTION", defn.canonical,
-                    {"ticket": actual_ticket, "requested_sl": sl_price, "requested_tp": tp_price,
-                     "verified_sl": verified_pos.sl, "verified_tp": verified_pos.tp},
-                )
+            self._repo.insert_risk_event(
+                "FILL_BRACKET_MISMATCH", "CRITICAL", "Broker bracket differs from the requested structural levels",
+                "BLOCK_NEW_ENTRIES", defn.canonical,
+                {"ticket": actual_ticket, "requested_sl": sl_price, "requested_tp": tp_price,
+                 "verified_sl": verified_pos.sl, "verified_tp": verified_pos.tp},
+            )
             sl_price, tp_price = verified_pos.sl, verified_pos.tp
 
         risk_stop = sl_price or signal.sl_price
@@ -485,5 +482,6 @@ class OrderExecutor:
             filled_volume=actual_volume,
             executed_price=actual_price,
             retcode=result.retcode,
-            message=f"Executed ticket {actual_ticket}",
+            message=(f"Executed ticket {actual_ticket}" if protected else
+                     f"CRITICAL ticket {actual_ticket} bracket mismatch, entries locked"),
         )

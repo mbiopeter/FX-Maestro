@@ -75,9 +75,11 @@ class ManagementExecutor:
             request.update(action=6, sl=position.sl if decision.stop is None else decision.stop,
                            tp=position.tp if decision.target is None else decision.target)
         else:
+            if snapshot.spec.immediate_fill is None:
+                block = block or "No verified immediate filling policy"
             request.update(action=1, type=1 if buy else 0, volume=close_volume, deviation=20,
                            price=snapshot.spec.normalize_price(quote), comment=f"FXM:{intent_id[:20]}",
-                           type_time=0, type_filling=1)
+                           type_time=0, type_filling=snapshot.spec.immediate_fill)
         request_data = {
             "request": request, "quote": quote, "volume_before": position.volume,
             "sl_before": position.sl, "tp_before": position.tp, "reason": decision.reason,
