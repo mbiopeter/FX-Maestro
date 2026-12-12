@@ -42,6 +42,7 @@ class BacktestConfig:
     warmup_bars: int = 120
     leverage: int = 100
     entry_policy: ReplayEntryPolicy = "current"
+    reserve_exit_costs: bool = False
 
 
 @dataclass(frozen=True)
@@ -583,7 +584,9 @@ class BacktestEngine:
                     account = AccountInfoData(
                         0, "BACKTEST", "USD", balance, balance, 0.0, balance, 0.0, 0.0, cfg.leverage, 0, True
                     )
-                    approved = risk.validate_trade(filled_signal, defn, spec, account, [], now_utc=now)
+                    reserve = cfg.commission_per_lot + slip / spec.trade_tick_size * spec.trade_tick_value
+                    approved = risk.validate_trade(filled_signal, defn, spec, account, [], now_utc=now,
+                                                   replay_cost_per_lot=reserve if cfg.reserve_exit_costs else 0.)
                     margin_per_lot = spec.margin_initial or (entry / spec.trade_tick_size) * spec.trade_tick_value / cfg.leverage
                     margin = approved.volume * margin_per_lot
                     entry_cost = (spread + slip) / spec.trade_tick_size * spec.trade_tick_value * approved.volume

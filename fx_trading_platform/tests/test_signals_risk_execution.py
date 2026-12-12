@@ -259,6 +259,9 @@ def test_live_account_safety_block_and_demo_execution_lifecycle(tmp_path: Path):
         assert "M5 reclaim expired or failed" in rejected.message
     assert not demo_backend.sent_requests
 
+    unsafe = exec_demo.execute_signal(dummy_signal, mapped_demo["EURUSD"], now_utc=demo_backend._now)
+    assert not unsafe.executed and "Unverified protection" in unsafe.message
+    demo_backend._positions[0].sl = 1.084
     out1 = exec_demo.execute_signal(dummy_signal, mapped_demo["EURUSD"], now_utc=demo_backend._now)
     assert out1.executed is True
     assert out1.ticket is not None

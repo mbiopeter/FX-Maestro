@@ -213,7 +213,7 @@ class OrderExecutor:
             defn=defn,
             spec=snapshot.spec,
             account=account,
-            open_positions=open_positions,
+            open_positions=open_positions, broker=self._mt5,
             now_utc=now_utc,
         )
         if not risk_res.approved:

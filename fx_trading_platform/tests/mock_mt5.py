@@ -291,6 +291,10 @@ class MockMT5Backend:
             return []
         return [{"time": tick.time, "bid": tick.bid, "ask": tick.ask, "last": tick.last, "volume": tick.volume}]
 
+    def order_calc_profit(self, side, symbol, volume, price, stop):
+        spec = self._specs[symbol]
+        return (stop - price) * (1 if side == 0 else -1) * spec.trade_tick_value / spec.trade_tick_size * volume
+
     def positions_get(self, **kwargs: Any) -> tuple[Any, ...]:
         sym = kwargs.get("symbol")
         if sym:

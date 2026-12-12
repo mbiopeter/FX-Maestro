@@ -41,6 +41,8 @@ class RiskSettings(BaseModel):
     """Centralized portfolio risk parameters."""
 
     risk_per_trade_pct: float = Field(default=0.5, ge=0.05, le=5.0)
+    commission_per_lot: float = Field(default=7., ge=0, allow_inf_nan=False)
+    stop_slippage_points: float = Field(default=2., ge=0, allow_inf_nan=False)
     fixed_lot_size: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
     max_aggregate_open_risk_pct: float = Field(default=2.0, ge=0.25, le=20.0)
     max_simultaneous_positions: int = Field(default=5, ge=1, le=50)

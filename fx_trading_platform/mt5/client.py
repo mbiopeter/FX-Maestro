@@ -104,6 +104,9 @@ class RealMT5Backend:
     def copy_ticks_from(self, symbol: str, date_from: datetime, count: int, flags: int) -> Any:
         return self._mt5.copy_ticks_from(symbol, date_from, count, flags)
 
+    def order_calc_profit(self, *args):
+        return self._mt5.order_calc_profit(*args)
+
     def positions_get(self, **kwargs: Any) -> tuple[Any, ...] | None:
         return self._mt5.positions_get(**kwargs)
 
@@ -370,6 +373,21 @@ class MT5Client:
             if col not in df.columns:
                 df[col] = 0
         return df[["timestamp", "bid", "ask", "last", "volume"]]
+
+    def stop_loss_amount(self, symbol, side, volume, price, stop, risk):
+        """Positive remaining downside in deposit currency, including cost reserves."""
+        import math
+
+        spec = self.get_symbol_spec(symbol)
+        if (not spec or not spec.is_valid() or side not in (0, 1)
+                or not all(math.isfinite(x) and x > 0 for x in (price, stop, volume))
+                or (price - stop) * (1 if side == 0 else -1) <= 0):
+            raise ValueError(f"Unverified protection on {symbol}")
+        stressed = stop + (-1 if side == 0 else 1) * risk.stop_slippage_points * spec.point
+        pnl = self._backend.order_calc_profit(side, symbol, volume, price, stressed)
+        if pnl is None or not math.isfinite(pnl) or pnl >= 0:
+            raise ValueError(f"Unavailable account-currency loss on {symbol}")
+        return -pnl + risk.commission_per_lot * volume
 
     def get_positions(
         self, symbol: str | None = None, magic: int | None = None, *, require_available: bool = True,

@@ -149,6 +149,7 @@ class PortfolioRiskManager:
         spec: SymbolSpec,
         defn: InstrumentDefinition,
         risk_pct: float | None = None,
+        stressed_per_lot: float = 0.,
     ) -> tuple[float, float, str]:
         """
         Compute broker-accurate lot size from equity, SL distance, and broker tick_size/tick_value.
@@ -161,7 +162,7 @@ class PortfolioRiskManager:
             return 0.0, 0.0, "Invalid SL distance or broker tick specification"
 
         ticks_at_risk = sl_dist / spec.trade_tick_size
-        loss_per_lot = ticks_at_risk * spec.trade_tick_value
+        loss_per_lot = max(ticks_at_risk * spec.trade_tick_value, stressed_per_lot)
         if loss_per_lot <= 0:
             return 0.0, 0.0, "Computed zero loss per lot"
 
@@ -197,6 +198,7 @@ class PortfolioRiskManager:
         account: AccountInfoData,
         open_positions: list[PositionInfoData],
         now_utc: datetime | None = None,
+        *, broker=None, replay_cost_per_lot=0.,
     ) -> RiskValidationResult:
         """Centralized pre-execution risk validation."""
         dt = now_utc or datetime.now(timezone.utc)
@@ -263,13 +265,23 @@ class PortfolioRiskManager:
             if p.symbol == signal.broker_symbol:
                 reasons.append(f"Duplicate position guard: already holding {signal.broker_symbol} (ticket={p.ticket})")
 
+        try:
+            stressed = broker.stop_loss_amount(signal.broker_symbol, int(signal.direction == "SELL"),
+                                               spec.volume_min, signal.entry_price, signal.sl_price,
+                                               self.risk) / spec.volume_min if broker else (
+                abs(signal.entry_price - signal.sl_price) / spec.trade_tick_size * spec.trade_tick_value
+                + replay_cost_per_lot
+            )
+        except ValueError as exc:
+            return RiskValidationResult(False, 0., 0., 0., [str(exc)])
+
         # 6. Position sizing
         lots, risk_amount, size_msg = self.calculate_position_size(
             equity=account.equity,
             entry_price=signal.entry_price,
             sl_price=signal.sl_price,
             spec=spec,
-            defn=defn,
+            defn=defn, stressed_per_lot=stressed,
         )
         if lots <= 0:
             reasons.append(size_msg)
@@ -282,18 +294,34 @@ class PortfolioRiskManager:
         currency_exposure: dict[str, float] = {}
         gold_risk_pct = 0.0
 
-        for p in bot_positions:
+        signed = {}
+        for p in open_positions:
             db_t = open_trades_db.get(p.ticket)
-            pos_risk = float(db_t["open_risk_pct"]) if db_t else self.risk.risk_per_trade_pct
+            if not broker or account.equity <= 0:
+                reasons.append("Cannot verify open risk")
+                continue
+            try:
+                amount = broker.stop_loss_amount(p.symbol, p.type, p.volume, p.price_current, p.sl, self.risk)
+            except ValueError as exc:
+                reasons.append(str(exc))
+                continue
+            pos_risk = amount * 100 / account.equity
             agg_risk_pct += pos_risk
             p_canon = db_t["symbol"] if db_t else p.symbol[:6]
             p_def = get_instrument_definition(p_canon)
-            if p_def:
+            if not p_def:
+                reasons.append(f"Unknown currency exposure for {p.symbol}")
+            else:
+                direction = 1 if p.direction == "BUY" else -1
+                for leg, sign in ((p_def.base_currency, direction), (p_def.quote_currency, -direction)):
+                    signed[leg] = signed.get(leg, 0.) + sign * pos_risk
                 if p_def.is_gold:
                     gold_risk_pct += pos_risk
                 currency_exposure[p_def.base_currency] = currency_exposure.get(p_def.base_currency, 0.0) + pos_risk
                 currency_exposure[p_def.quote_currency] = currency_exposure.get(p_def.quote_currency, 0.0) + pos_risk
 
+        self.last_exposure = {"signed_stop_risk_pct": signed, "gross_stop_risk_pct": agg_risk_pct,
+                              "double_loss_stress_pct": 2 * (agg_risk_pct + new_risk_pct)}
         if agg_risk_pct + new_risk_pct > self.risk.max_aggregate_open_risk_pct + 1e-6:
             reasons.append(
                 f"Aggregate open risk {agg_risk_pct + new_risk_pct:.2f}% exceeds limit {self.risk.max_aggregate_open_risk_pct:.2f}%"
