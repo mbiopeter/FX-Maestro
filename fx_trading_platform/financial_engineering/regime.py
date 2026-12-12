@@ -69,3 +69,35 @@ class MarketRegimeEngine:
         if ind.adx_14 >= 22 and ind.trend_direction == structure.trend and structure.trend in ("BULLISH", "BEARISH"):
             return result(Regime.TRENDING, structure.trend, "EMA direction and swing structure agree with ADX at least 22")
         return result(Regime.RANGING, "NEUTRAL", "No directional regime met its evidence requirements")
+
+
+def research_selection(regime, signal, edges, strategies):
+    """One candidate per family. Never treat several related triggers as independent evidence."""
+    families = {
+        Regime.TRENDING: {"Continuation"},
+        Regime.RANGING: {"Mean reversion", "Reversal"},
+        Regime.BREAKOUT: {"Breakout"},
+        Regime.REVERSAL: {"Reversal"},
+        Regime.ACCUMULATION: {"Reversal", "Mean reversion"},
+        Regime.DISTRIBUTION: {"Reversal", "Mean reversion"},
+        Regime.COMPRESSION: set(),
+        Regime.EXPANSION: {"Breakout", "Continuation"},
+    }.get(regime.primary, set())
+    core = {"trend_following": "Continuation", "breakout_retest": "Breakout", "reversal_trading": "Reversal",
+            "support_resistance": "Mean reversion", "supply_demand": "Mean reversion", "smc": "Reversal"}
+    categories = {s.name: core.get(s.name, getattr(s, "category", None)) for s in strategies}
+    best = {}
+    for name in signal.agreeing_strategies:
+        family = categories.get(name)
+        edge = edges.get(name)
+        if family not in families or not edge or not edge.expectancy_interval_95:
+            continue
+        lower = edge.expectancy_interval_95[0]
+        if lower > 0 and lower > best.get(family, (0., ""))[0]:
+            best[family] = (lower, name)
+    if not best:
+        return "WAIT"
+    aligned = {"BUY": "BULLISH", "SELL": "BEARISH"}.get(signal.direction)
+    if regime.direction not in ("NEUTRAL", aligned):
+        return "WAIT"
+    return max(best.values())[1]

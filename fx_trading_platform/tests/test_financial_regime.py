@@ -51,3 +51,19 @@ def test_market_regime_evidence(market, expected):
     assert result.evidence
     if expected == Regime.REVERSAL:
         assert result.volatility == "EXPANSION"
+
+
+def test_research_selector_needs_positive_regime_support():
+    from types import SimpleNamespace as Row
+
+    from fx_trading_platform.financial_engineering.regime import Regime, research_selection
+    from fx_trading_platform.strategies import ALL_STRATEGIES
+
+    signal = Row(direction="BUY", agreeing_strategies=["trend_following", "emacross", "smc"])
+    regime = Row(primary=Regime.TRENDING, direction="BULLISH")
+    edges = {"smc": Row(expectancy_interval_95=(1., 3.)), "emacross": Row(expectancy_interval_95=(-1., 2.))}
+    assert research_selection(regime, signal, edges, ALL_STRATEGIES) == "WAIT"
+    edges["trend_following"] = Row(expectancy_interval_95=(.1, 1.))
+    assert research_selection(regime, signal, edges, ALL_STRATEGIES) == "trend_following"
+    regime.primary = Regime.COMPRESSION
+    assert research_selection(regime, signal, edges, ALL_STRATEGIES) == "WAIT"

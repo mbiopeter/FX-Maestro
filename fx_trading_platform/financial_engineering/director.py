@@ -8,7 +8,7 @@ from fx_trading_platform.config.instruments import InstrumentDefinition
 from fx_trading_platform.financial_engineering.macro import MacroAnalyst, MacroAssessment, MacroObservation
 from fx_trading_platform.financial_engineering.narrative import MarketNarrative, MarketNarrativeEngine
 from fx_trading_platform.financial_engineering.quantitative import EdgeMetrics, QuantitativeAnalyst
-from fx_trading_platform.financial_engineering.regime import MarketRegimeEngine, RegimeAssessment
+from fx_trading_platform.financial_engineering.regime import MarketRegimeEngine, RegimeAssessment, research_selection
 from fx_trading_platform.financial_engineering.scenarios import Scenario, ScenarioEngine
 from fx_trading_platform.fundamental_analysis.fundamental_engine import InstrumentFundamentalContext
 from fx_trading_platform.gold_analysis.gold_engine import GoldIntelligenceReport
@@ -52,6 +52,7 @@ class FinancialAnalysis:
     execution_outcome: str | None = None
     version: str = "director-v1"
     experience: dict | None = None
+    research_strategy: str = "WAIT"
 
 
 class TechnicalAnalyst:
@@ -142,4 +143,5 @@ class FinancialEngineerIntelligenceDirector:
             signal.signal_id, defn.canonical, analysis_mode or signal.mode, as_of, signal.decision.value, recommendation,
             reason, signal.score, signal.strategy_name, regime, narrative, macro, scenarios, tuple(supporting),
             (*contradictory, *failures), failures, self.execution.evaluate(defn, snapshot, signal), edges, enabled_strategies,
+            research_strategy=research_selection(regime, signal, edges, ALL_STRATEGIES),
         )
