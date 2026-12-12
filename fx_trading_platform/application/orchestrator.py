@@ -351,7 +351,7 @@ class TradingOrchestrator:
     def refresh_intelligence(self, now_utc: datetime | None = None) -> None:
         ref_now = now_utc or datetime.now(timezone.utc)
         self.news_service.refresh(now_utc=ref_now)
-        self.calendar_service.refresh()
+        self.calendar_service.refresh(ref_now)
         self._last_news_refresh = ref_now
 
     def backtest(self, symbol: str, *, walk_forward: bool = False) -> BacktestResult | WalkForwardReport:
@@ -555,7 +555,7 @@ class TradingOrchestrator:
 
         # Refresh news & economic calendar periodically
         if (
-            self._last_news_refresh is None
+            self._last_news_refresh is None or ref_now < self._last_news_refresh
             or (ref_now - self._last_news_refresh).total_seconds() >= self.settings.news.refresh_interval_minutes * 60
         ):
             try:
@@ -783,6 +783,13 @@ class TradingOrchestrator:
                         financial_analyses[sym], execution_outcome="Entry deferred by recent setup experience."
                     )
                     continue
+                health = self.calendar_service.health(ref_now)
+                if health != "AVAILABLE":
+                    reason = f"Entry deferred by calendar health ({health})"
+                    errors.append(f"{sym} {reason}")
+                    if sym in financial_analyses:
+                        financial_analyses[sym] = replace(financial_analyses[sym], execution_outcome=reason)
+                    continue
                 actionable += 1
                 self.notifier.notify(
                     f"Signal: {sig.canonical_symbol} {sig.decision.value}",
@@ -945,7 +952,8 @@ class TradingOrchestrator:
             "terminal_trade_allowed": term.trade_allowed if term else False,
             "mapped_instruments": len(self.symbol_mapper.mapped_symbols),
             "news_coverage": bool(self.news_service.last_fetch_summary and self.news_service.last_fetch_summary.has_coverage),
-            "calendar_ok": self.calendar_service.last_refresh_ok,
+            "calendar_ok": self.calendar_service.health(datetime.now(timezone.utc)) == "AVAILABLE",
+            "calendar_health": self.calendar_service.health(datetime.now(timezone.utc)),
             "db_ok": db_health["ok"],
             "scheduler_running": bool(self._scheduler and self._scheduler.running),
             "scan_interval_seconds": self.scan_interval_seconds,

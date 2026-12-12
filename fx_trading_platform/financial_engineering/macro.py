@@ -10,6 +10,10 @@ from fx_trading_platform.fundamental_analysis.fundamental_engine import Instrume
 from fx_trading_platform.gold_analysis.gold_engine import GoldIntelligenceReport
 
 TOPICS = {
+    "Economic growth": r"\b(gdp|gross domestic product|pmi|industrial production|retail sales)\b",
+    "Rate differentials": r"\b(rate differential|yield spread|policy divergence)s?\b",
+    "Risk sentiment": r"\b(risk[- ]on|risk[- ]off|risk appetite|risk aversion)\b",
+    "Real yields": r"\b(real yields?|tips yields?)\b",
     "Inflation": r"\b(cpi|ppi|pce|inflation)\b",
     "Employment": r"\b(payrolls?|employment|unemployment|jobless|jobs|wages?)\b",
     "Central bank policy": r"\b(fomc|ecb|boe|boj|rba|rbnz|boc|snb|central bank|rate decision|monetary policy)\b",

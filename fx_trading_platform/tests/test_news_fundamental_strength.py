@@ -171,3 +171,19 @@ def test_fundamental_and_currency_strength(tmp_path: Path):
     assert len(ranks) == 8
     assert "XAU" not in ranks
     assert ranks["USD"].rank < ranks["EUR"].rank
+
+
+def test_weekly_feed_health(tmp_path):
+    now = datetime(2026, 12, 8, 10, 5, tzinfo=timezone.utc)
+    feed = iter([SAMPLE_CALENDAR_JSON, SAMPLE_CALENDAR_JSON, "[]"])
+    cal = EconomicCalendarService(NewsSettings(), TradingRepository(tmp_path / "db"),
+                                  http_getter=lambda *_: next(feed))
+    assert cal.health(now) == "UNAVAILABLE"
+    cal.refresh(now)
+    assert cal.health(now) == "AVAILABLE"
+    assert cal.health(now.replace(hour=12)) == "STALE"
+    later = now.replace(day=15)
+    cal.refresh(later)
+    assert cal.health(later) == "OUT_OF_COVERAGE"
+    cal.refresh(later)
+    assert cal.health(later) == "UNAVAILABLE"

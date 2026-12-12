@@ -67,8 +67,19 @@ class EconomicCalendarService:
         resp.raise_for_status()
         return resp.text
 
-    def refresh(self) -> list[EconomicEventItem]:
+    def health(self, now: datetime) -> str:
+        if not self.last_refresh_ok:
+            return "UNAVAILABLE"
+        age = (now - self.observed_at).total_seconds()
+        if not 0 <= age <= 2 * self.settings.refresh_interval_minutes * 60:
+            return "STALE"
+        if now.astimezone(timezone.utc).isocalendar()[:2] not in self.weeks:
+            return "OUT_OF_COVERAGE"
+        return "AVAILABLE"
+
+    def refresh(self, now: datetime | None = None) -> list[EconomicEventItem]:
         """Fetch weekly economic calendar from public feed with fallback URLs."""
+        self.last_refresh_ok = False
         if not self.settings.enabled:
             self.last_refresh_ok = False
             return []
@@ -95,6 +106,9 @@ class EconomicCalendarService:
             self.last_error = f"Invalid calendar JSON: {exc}"
             return []
 
+        if not isinstance(payload, list) or not all(isinstance(row, dict) for row in payload):
+            self.last_error = "Malformed calendar feed"
+            return []
         items: list[EconomicEventItem] = []
         for row in payload:
             item = self._parse_row(row, source=used_source)
@@ -118,6 +132,11 @@ class EconomicCalendarService:
                 }
             )
 
+        if not items:
+            self.last_error = "No usable calendar events"
+            return []
+        self.observed_at = now or datetime.now(timezone.utc)
+        self.weeks = {item.scheduled_at.astimezone(timezone.utc).isocalendar()[:2] for item in items}
         self.last_refresh_ok = True
         self.last_error = None
         return items
