@@ -55,3 +55,18 @@ def test_exit_lessons_keep_unresolved_rows_out_of_the_mean():
     result, = summarize_exit_lessons(observations)
     assert result["Target reached first"] == result["Stop reached first"] == result["Unresolved or ambiguous"] == 1
     assert result["Mean hold minus exit"] == 2.5
+
+
+def test_allocation_uses_supported_returns_then_concentration_and_cost():
+    from types import SimpleNamespace as Row
+
+    from fx_trading_platform.financial_engineering.allocation import priority
+
+    def rank(symbol, spread, assessment):
+        return priority(Row(canonical_symbol=symbol, entry_price=2, sl_price=1),
+                        Row(tick=Row(spread_price=spread)), Row(assessment=assessment, mean_daily_r=.4),
+                        [Row(symbol="AUDUSDm")])
+
+    assert rank("EURUSD", .2, "SUPPORT") < rank("EURJPY", .1, "COLLECTING")
+    assert rank("EURJPY", .2, "SUPPORT") < rank("EURUSD", .1, "SUPPORT")
+    assert rank("EURJPY", .1, "SUPPORT") < rank("EURJPY", .2, "SUPPORT")

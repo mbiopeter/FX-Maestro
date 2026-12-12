@@ -34,6 +34,7 @@ from fx_trading_platform.financial_engineering.reviews import review_trade
 from fx_trading_platform.fundamental_analysis import FundamentalAnalysisEngine
 from fx_trading_platform.gold_analysis import GoldAnalysisEngine
 from fx_trading_platform.market_data import MarketDataService, MarketSnapshot
+from fx_trading_platform.financial_engineering.allocation import priority
 from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
 from fx_trading_platform.mt5 import MT5BackendProtocol, MT5Client, SymbolMapper
 from fx_trading_platform.news_intelligence import NewsIntelligenceService
@@ -657,10 +658,12 @@ class TradingOrchestrator:
         financial_analyses: dict[str, FinancialAnalysis] = {}
         mode = self.settings.trading_mode.value
         experiences = {}
+        mode_lessons = {}
         calibration = None
         try:
             quantitative_rows = self.repository.get_quantitative_observations(mode, ref_now)
             cohorts = self.financial_director.quantitative.edge.cohorts(quantitative_rows, ref_now, mode)
+            mode_lessons = learn_setups(quantitative_rows, ref_now, (mode,))
             other_mode = next(candidate for candidate in EXECUTION_MODES if candidate != mode)
             other_rows = self.repository.get_quantitative_observations(other_mode, ref_now)
             experiences = learn_setups([*quantitative_rows, *other_rows], ref_now, EXECUTION_MODES)
@@ -674,6 +677,7 @@ class TradingOrchestrator:
                 logger.exception("Could not refresh trade score calibration")
         enabled_strategies = tuple(strategy.name for strategy in self.signal_engine.strategies)
 
+        candidates = []
         # Unified Signal Generation & Execution
         signals_gen = 0
         actionable = 0
@@ -740,16 +744,19 @@ class TradingOrchestrator:
             except Exception:
                 logger.exception("Advisory financial analysis failed for %s", sym)
             analysis_for_position = financial_analyses.get(sym)
-            learning = None
+            learning = matched = None
             if analysis_for_position is not None:
                 position_context[sym] = replace(position_context[sym], headlines=tuple(
                     observation.title for observation in analysis_for_position.macro.observations
                 ))
                 if sig.decision in (SignalDecision.BUY, SignalDecision.SELL):
                     lesson = experiences.get((sig.strategy_name, sym, analysis_for_position.regime.primary))
+                    matched = mode_lessons.get((sig.strategy_name, sym, analysis_for_position.regime.primary))
                     threshold = sig.evidence.get("approval_threshold", self.settings.signals.min_signal_score)
                     learning = entry_experience(lesson, mode, self.settings.signals.demo_experience_filter,
                                                 sig.score, threshold)
+                    if matched and matched.assessment == "SUPPORT":
+                        learning["supported_mean_daily_r"] = matched.mean_daily_r
                     if calibration is not None:
                         model_id, model = calibration
                         learning["calibration_model"] = model_id
@@ -797,53 +804,63 @@ class TradingOrchestrator:
                         financial_analyses[sym] = replace(financial_analyses[sym], execution_outcome=reason)
                     continue
                 actionable += 1
+                candidates.append((priority(sig, snap, matched, bot_pos), sym, sig, mapped))
+
+        managed = self.position_monitor.reconcile(
+            now_utc=ref_now, manage=self.status != BotStatus.EMERGENCY_STOPPED, context=management_context,
+            intelligence_context=position_context,
+        )
+
+        for rank, sym, sig, mapped in sorted(candidates, key=lambda item: item[0]):
+            if mode == "LIVE" and len(candidates) > 1 and rank[0]:
+                if sym in financial_analyses:
+                    financial_analyses[sym] = replace(
+                        financial_analyses[sym], execution_outcome="WAIT for same-ledger evidence before competing for capital"
+                    )
+                continue
+            self.notifier.notify(
+                f"Signal: {sig.canonical_symbol} {sig.decision.value}",
+                f"Score {sig.score:.1f}/100 | {sig.strategy_name} | Entry {sig.entry_price} | R:R 1:{sig.risk_reward}",
+                "INFO",
+            )
+            self._capture_lifecycle_chart(sig, None, "SIGNAL_DETECTION")
+
+            if self.status in (BotStatus.PAUSED, BotStatus.EMERGENCY_STOPPED) or (
+                scheduled and self.status == BotStatus.STOPPED
+            ):
+                continue
+
+            outcome = self.executor.execute_signal(
+                signal=sig,
+                mapped=mapped,
+                emergency_stop=(self.status == BotStatus.EMERGENCY_STOPPED),
+                now_utc=execution_time,
+            )
+            analysis = financial_analyses.get(sym)
+            if analysis is not None:
+                financial_analyses[sym] = replace(analysis, execution_outcome=outcome.message)
+            if outcome.executed:
+                executed += 1
+                try:
+                    self.position_monitor.record_entry(
+                        outcome.trade_id, ref_now, asdict(sig), asdict(analysis) if analysis else None,
+                        position_context[sym],
+                    )
+                except Exception:
+                    logger.exception("Could not capture original position thesis for %s", sym)
                 self.notifier.notify(
-                    f"Signal: {sig.canonical_symbol} {sig.decision.value}",
-                    f"Score {sig.score:.1f}/100 | {sig.strategy_name} | Entry {sig.entry_price} | R:R 1:{sig.risk_reward}",
+                    f"Trade Executed: {sig.canonical_symbol} {sig.direction}",
+                    f"Ticket {outcome.ticket} | Vol {outcome.filled_volume} @ {outcome.executed_price}",
                     "INFO",
                 )
-                self._capture_lifecycle_chart(sig, None, "SIGNAL_DETECTION")
-
-                if self.status in (BotStatus.PAUSED, BotStatus.EMERGENCY_STOPPED) or (
-                    scheduled and self.status == BotStatus.STOPPED
-                ):
-                    continue
-
-                outcome = self.executor.execute_signal(
-                    signal=sig,
-                    mapped=mapped,
-                    emergency_stop=(self.status == BotStatus.EMERGENCY_STOPPED),
-                    now_utc=execution_time,
-                )
-                analysis = financial_analyses.get(sym)
-                if analysis is not None:
-                    financial_analyses[sym] = replace(analysis, execution_outcome=outcome.message)
-                if outcome.executed:
-                    executed += 1
-                    try:
-                        self.position_monitor.record_entry(
-                            outcome.trade_id, ref_now, asdict(sig), asdict(analysis) if analysis else None,
-                            position_context[sym],
-                        )
-                    except Exception:
-                        logger.exception("Could not capture original position thesis for %s", sym)
-                    self.notifier.notify(
-                        f"Trade Executed: {sig.canonical_symbol} {sig.direction}",
-                        f"Ticket {outcome.ticket} | Vol {outcome.filled_volume} @ {outcome.executed_price}",
-                        "INFO",
-                    )
-                else:
-                    logger.info("Signal %s not executed: %s", sig.signal_id, outcome.message)
+            else:
+                logger.info("Signal %s not executed: %s", sig.signal_id, outcome.message)
 
         self.latest_financial_analyses = financial_analyses
         try:
             self.repository.insert_financial_analyses(list(financial_analyses.values()))
         except Exception:
             logger.exception("Could not persist advisory financial analysis")
-        managed = self.position_monitor.reconcile(
-            now_utc=ref_now, manage=self.status != BotStatus.EMERGENCY_STOPPED, context=management_context,
-            intelligence_context=position_context,
-        )
         self._review_closed_trades(ref_now)
 
         summary = CycleSummary(
