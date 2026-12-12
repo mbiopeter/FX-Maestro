@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from fx_trading_platform.economic_calendar.calendar_service import release_difference
 from fx_trading_platform.config.instruments import InstrumentDefinition
 from fx_trading_platform.fundamental_analysis.fundamental_engine import InstrumentFundamentalContext
 from fx_trading_platform.gold_analysis.gold_engine import GoldIntelligenceReport
@@ -34,6 +35,9 @@ class MacroObservation:
     actual: str | None = None
     forecast: str | None = None
     direction: str = "UNAVAILABLE"
+    surprise: tuple[float, str] | None = None
+    source_credibility: float | None = None
+    freshness: float | None = None
 
 
 @dataclass(frozen=True)
@@ -84,10 +88,12 @@ class MacroAnalyst:
                     if row.get("status") != "RELEASED" or published < as_of - timedelta(days=14):
                         continue
                     entities = (str(row.get("currency", "")).upper(),)
+                    surprise = release_difference(row.get("actual"), row.get("forecast"))
                     observation = MacroObservation(
                         title, str(row.get("source") or "Calendar"), max(published, observed), topics or ("Economic release",),
                         entities, row.get("actual"), row.get("forecast"),
-                        str(row.get("impact_direction") or "UNAVAILABLE") if row.get("forecast") else "UNAVAILABLE",
+                        str(row.get("impact_direction") or "UNAVAILABLE") if surprise else "UNAVAILABLE",
+                        surprise=surprise, freshness=2 ** (-(as_of-published).total_seconds()/604800),
                     )
                 else:
                     if not topics:
@@ -96,6 +102,8 @@ class MacroAnalyst:
                         title, str(row.get("source") or "News"), max(published, observed), topics,
                         _entities(row.get("currencies_json")), direction=str(row.get("sentiment") or "UNAVAILABLE")
                         if row.get("is_confirmed") else "UNAVAILABLE",
+                        source_credibility=row.get("source_credibility"),
+                        freshness=2 ** (-(as_of-published).total_seconds()/86400),
                     )
                 observations.append(observation)
         return tuple(sorted(observations, key=lambda row: row.available_at, reverse=True))

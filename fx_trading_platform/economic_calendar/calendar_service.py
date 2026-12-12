@@ -237,20 +237,26 @@ class EconomicCalendarService:
     def _evaluate_surprise(title: str, actual: str | None, forecast: str | None) -> str:
         if actual is None or forecast is None:
             return "NEUTRAL"
-        a_num = _extract_number(actual)
-        f_num = _extract_number(forecast)
-        if a_num is None or f_num is None or a_num == f_num:
+        surprise = release_difference(actual, forecast)
+        if surprise is None or surprise[0] == 0:
             return "NEUTRAL"
         inverse = any(k in title.lower() for k in INVERSE_SURPRISE_KEYWORDS)
-        positive_surprise = (a_num < f_num) if inverse else (a_num > f_num)
+        positive_surprise = surprise[0] < 0 if inverse else surprise[0] > 0
         return "BULLISH" if positive_surprise else "BEARISH"
 
 
-def _extract_number(val: str) -> float | None:
-    match = re.search(r"-?\d+(?:\.\d+)?", val.replace(",", ""))
-    if not match:
+def release_difference(actual, forecast):
+    """Raw release minus consensus, comparing compatible units only."""
+    values = []
+    for raw in (actual, forecast):
+        match = re.fullmatch(r"([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*([KMB%]?)",
+                             str(raw).strip().upper())
+        if not match:
+            return None
+        number, unit = match.groups()
+        scale = {"K": 1e3, "M": 1e6, "B": 1e9}.get(unit, 1)
+        values.append((float(number.replace(",", "")) * scale, unit == "%"))
+    (a, pct), (f, other_pct) = values
+    if pct != other_pct:
         return None
-    try:
-        return float(match.group(0))
-    except ValueError:
-        return None
+    return round(a - f, 10), "percentage points" if pct else "units"

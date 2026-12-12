@@ -25,3 +25,13 @@ def test_macro_uses_release_versions_and_headlines_only_after_observation():
     assert result.observations[0].actual == "3.1%"
     assert "Employment" in result.missing_topics
     assert result.blackout == "CPI blackout"
+
+
+def test_surprise_units_and_ambiguity():
+    from fx_trading_platform.economic_calendar.calendar_service import release_difference
+
+    assert release_difference("1.2M", "950K") == (250000, "units")
+    assert release_difference("3.1%", "3%") == (.1, "percentage points")
+    assert release_difference("3%", "3") is None
+    assert release_difference("2-4%", "3%") is None
+    assert release_difference("N/A", "0") is None
