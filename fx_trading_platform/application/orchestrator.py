@@ -34,6 +34,7 @@ from fx_trading_platform.financial_engineering.reviews import review_trade
 from fx_trading_platform.fundamental_analysis import FundamentalAnalysisEngine
 from fx_trading_platform.gold_analysis import GoldAnalysisEngine
 from fx_trading_platform.market_data import MarketDataService, MarketSnapshot
+from fx_trading_platform.financial_engineering.shadow import observe
 from fx_trading_platform.financial_engineering.allocation import priority
 from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
 from fx_trading_platform.mt5 import MT5BackendProtocol, MT5Client, SymbolMapper
@@ -765,6 +766,10 @@ class TradingOrchestrator:
                     self._latest_signals[sym] = sig
                     financial_analyses[sym] = replace(analysis_for_position, experience=learning)
 
+            if "M5" in mtf.timeframes and not snap.is_stale:
+                regime = analysis_for_position.regime.primary if analysis_for_position else None
+                observe(self.repository, sig, snap.tick, ref_now, mtf.timeframes["M5"].indicators.atr_14,
+                        regime, self.settings.risk.min_risk_reward)
             # Persist signals that produced directional setups or rejections
             if sig.direction in ("BUY", "SELL"):
                 self.repository.insert_signal(
@@ -836,6 +841,10 @@ class TradingOrchestrator:
                 emergency_stop=(self.status == BotStatus.EMERGENCY_STOPPED),
                 now_utc=execution_time,
             )
+            if outcome.executed:
+                with self.repository.connection() as conn:
+                    conn.execute("UPDATE shadow_setups SET state='EXECUTED' WHERE mode=? AND setup=?",
+                                 (mode, f"{sig.opportunity_key}:{sig.strategy_name}:{sig.direction}"))
             analysis = financial_analyses.get(sym)
             if analysis is not None:
                 financial_analyses[sym] = replace(analysis, execution_outcome=outcome.message)

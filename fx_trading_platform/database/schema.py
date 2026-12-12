@@ -17,6 +17,15 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
     applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
+CREATE TABLE IF NOT EXISTS shadow_setups (
+    mode TEXT NOT NULL, setup TEXT NOT NULL, symbol TEXT NOT NULL, strategy TEXT NOT NULL,
+    origin TEXT NOT NULL, regime TEXT, side INTEGER NOT NULL, detected REAL NOT NULL,
+    last_tick REAL NOT NULL, state TEXT NOT NULL, anchor REAL NOT NULL, atr REAL NOT NULL,
+    stop REAL NOT NULL, target REAL NOT NULL, entry REAL, mfe REAL DEFAULT 0, mae REAL DEFAULT 0,
+    gross_r REAL, last_reason TEXT, PRIMARY KEY(mode,setup)
+);
+CREATE INDEX IF NOT EXISTS shadow_watch ON shadow_setups(mode,symbol,state);
+
 CREATE TABLE IF NOT EXISTS entry_intents (
     mode TEXT NOT NULL, opportunity TEXT NOT NULL, trade_id TEXT UNIQUE NOT NULL,
     signal_id TEXT NOT NULL, request_json TEXT NOT NULL, state TEXT NOT NULL,
