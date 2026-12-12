@@ -1,0 +1,52 @@
+# Historical replay and performance
+
+## Single-instrument replay
+
+Use the dashboard Performance runner or `python -m fx_trading_platform.main --backtest XAUUSD --mode DEMO` in the [configured environment](getting-started.md). The CLI initializes broker services. For offline development use [BacktestEngine](../fx_trading_platform/backtesting/backtest_engine.py) with local frames and the [test fixtures](testing.md).
+
+Supply chronological UTC OHLC bars for D1, H4, H1, M30, M15 and M5. Provide at least 25 rows per required frame and enough M5 history beyond the 120-bar warm-up. M1 is optional. Record the symbol specification, spread series, date range, settings and selected strategies with every run. Sparse higher frames can leave decisions unavailable.
+
+The engine evaluates one instrument with one open trade at a time. It constructs ask from bid and spread, using prior spread information or instrument assumptions. Default assumptions include 10,000 initial capital, 100 leverage, 7 commission per lot, two points slippage and −1.5 swap per lot per day prorated by holding time. Exit cost reservation defaults off. Check broker-specific contract and financing assumptions before comparing results.
+
+A replay uses only candles closed by each decision timestamp and modeled spread, slippage, commission, and swap. It can use the most recent archived macro snapshot once it has been recorded, for up to eight minutes after its analysis timestamp. Gold technical and session checks are recalculated on the replay inputs. Archived calendar windows are clipped to the known time of the stored revision. The mutable calendar table cannot recover older revisions that have already been overwritten. Missing archive coverage yields unavailable macro context. Caller-supplied historical providers must also honor point-in-time availability.
+
+Intrabar stop and target outcomes become available for replay research at the bar close. Broker-confirmed ledger outcomes are eligible for live research after review records their availability. End-of-data forced exits remain in ordinary backtest results and are excluded from calibration cohorts.
+
+## Paired experiments
+
+
+Use **Compare Entry Policies** in the historical backtest runner to compare the current policy with three replay variants on the same history and costs.
+
+- **M5 retest.** Wait for the very next closed M5 candle to touch and hold the reclaim level. Require a better executable quote and recheck the original stop and target against the current minimum R:R.
+- **M15/M30 setup stop.** When the lead setup comes from M15 or M30, use its invalidation with a quarter ATR buffer and a one-tick floor. Apply the current stop rules to other setup timeframes.
+- **H4/D1 target after clearance.** Require two consecutive closed M5 bars and the current bid beyond the nearest obstacle known before the breakout. Recalculate from the current quote and require the nearest broker-valid remaining target to have an H4 or D1 source.
+
+The comparison groups qualified and filled opportunities by symbol and UTC hour and reports stop and target exits, net P&L, average R, and drawdown. The three variants run only in historical replay.
+
+Use `walk_forward` for chronological 60/20/20 windows with fixed settings. Freeze a specification before the final segment. Compare management separately using [exit disagreements](position-management.md#setup-specific-thesis-comparison). A better hypothetical exit on one entry cannot account for subsequent changes to position availability.
+
+## Concurrent research API
+
+[portfolio.py](../fx_trading_platform/backtesting/portfolio.py) accepts strictly increasing `PortfolioEvent(at, quotes, signals)` records. Build synchronized symbol-to-MarketSnapshot mappings with observed bid and ask. Supply signals known at that instant. Process exits and pending entries before new decisions. Delays use elapsed time and pending entries expire after five minutes by default. Optional `zone_limits` require trade-through of the midpoint for supply/demand or support/resistance, without favorable price improvement.
+
+The simulator reuses allocation, risk and entry checks. It marks outstanding positions at the end. USD valuation, margin and date-based swap are simplified. It lacks full adaptive management and live correlation parity. Quote gaps hide intervening touches.
+
+1. Feed identical events and costs to `rolling_comparison`. Choose `train_days`, `test_days` and `holdout_days` before inspection. The training interval supplies chronology for fixed configurations.
+2. Review delay sensitivity at zero, one and five seconds. The final holdout uses the first delay only. Keep it untouched until candidate selection ends.
+3. Inspect `paired_stress` on matched dates. It uses 2,000 paired five-day block draws by default and needs at least 61 dates and 30 closes per arm. Report insufficient evidence when coverage fails. Resampling historical differences cannot simulate every possible market shock.
+
+## Interpreting metrics
+
+| Measure | Interpretation |
+| --- | --- |
+| Win rate and profit factor | Positive net trades divided by closes, and sum of gains divided by absolute sum of losses. No losses leaves the latter undefined for inference. |
+| Expectancy and realized R | Mean net P&L per trade and individual net P&L divided by original monetary risk. Missing initial risk prevents reliable R. |
+| Drawdown | Peak minus subsequent value, divided by peak for a percentage. A closed-trade curve misses floating losses. |
+| Sharpe and Sortino | Single-instrument replay uses net trade returns on starting capital, mean divided by population deviation times √trade count. Sortino uses deviation of negative returns and falls back to Sharpe when that denominator vanishes. These are sample statistics. |
+| Research ratios | Complete R cohorts use mean R divided by population deviation or by root mean squared negative part across all observations. Keep these separate from replay ratios. |
+| MFE and MAE | Best favorable and worst adverse excursions relative to entry in original risk units. Compare realized R with positive MFE for capture efficiency. Live samples can miss extremes. |
+| Execution | Compare BUY fill minus reference ask or reference bid minus SELL fill in points for adverse slippage. Inspect spread, partial fills and request outcomes alongside it. |
+
+[Research cohorts](quantitative-learning.md) distinguish BACKTEST, DEMO and LIVE. [Archived findings](archive/ENGINEERING_REVIEW.md) are historical observations with limited samples. No profitability conclusion follows.
+
+[Documentation index](README.md)
