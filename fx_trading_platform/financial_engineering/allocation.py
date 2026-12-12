@@ -9,3 +9,32 @@ def priority(signal, snapshot, lesson, positions):
     symbol = signal.canonical_symbol
     overlap = sum(bool({symbol[:3], symbol[3:]} & {p.symbol[:3], p.symbol[3:6]}) for p in positions)
     return (not supported, -lesson.mean_daily_r if supported else 0., overlap, spread_r, symbol)
+
+
+def aligned_correlations(frames, as_of):
+    """Pairwise H1 close returns. Never bridge market gaps or carry forward missing candles."""
+    import pandas as pd
+
+    hour = pd.Timedelta(hours=1)
+    returns = {}
+    for symbol, frame in frames.items():
+        series = frame.set_index("timestamp").close.sort_index()
+        series = series.loc[series.index + hour <= as_of]
+        if series.empty or as_of - series.index[-1] >= 2*hour:
+            continue
+        changes = series.pct_change(fill_method=None)
+        returns[symbol] = changes.where(series.index.to_series().diff() == hour)
+    return pd.DataFrame(returns).corr(min_periods=60)
+
+
+def redundant_exposure(signal, holdings, correlations):
+    """Opposite sides invert return correlation. Missing pairs never earn diversification credit."""
+    symbol = signal.canonical_symbol
+    if symbol in correlations:
+        for held, direction in holdings:
+            if held not in correlations or symbol == held:
+                continue
+            rho = correlations.at[symbol, held] * (1 if direction == signal.direction else -1)
+            if rho >= .85:
+                return f"WAIT for lower concentration. Directional H1 correlation with {held} is {rho:.2f}"
+    return None

@@ -36,7 +36,7 @@ from fx_trading_platform.fundamental_analysis import FundamentalAnalysisEngine
 from fx_trading_platform.gold_analysis import GoldAnalysisEngine
 from fx_trading_platform.market_data import MarketDataService, MarketSnapshot
 from fx_trading_platform.financial_engineering.shadow import observe
-from fx_trading_platform.financial_engineering.allocation import priority
+from fx_trading_platform.financial_engineering.allocation import aligned_correlations, priority, redundant_exposure
 from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
 from fx_trading_platform.mt5 import MT5BackendProtocol, MT5Client, SymbolMapper
 from fx_trading_platform.news_intelligence import NewsIntelligenceService
@@ -621,7 +621,8 @@ class TradingOrchestrator:
         # Record account snapshot
         if acct is not None:
             try:
-                bot_pos = self.mt5_client.get_positions(magic=self.settings.mt5.magic_number)
+                portfolio = self.mt5_client.get_positions()
+                bot_pos = [p for p in portfolio if p.magic == self.settings.mt5.magic_number]
             except ConnectionError:
                 summary = CycleSummary(ref_now.strftime("%Y-%m-%dT%H:%M:%SZ"), True, 0, 0, 0, 0,
                                        rec.closed_detected, ["Broker positions unavailable. Entries halted."])
@@ -863,14 +864,23 @@ class TradingOrchestrator:
                         financial_analyses[sym] = replace(financial_analyses[sym], execution_outcome=reason)
                     continue
                 actionable += 1
-                candidates.append((priority(sig, snap, matched, bot_pos), sym, sig, mapped))
+                candidates.append((priority(sig, snap, matched, portfolio), sym, sig, mapped))
 
         managed = self.position_monitor.reconcile(
             now_utc=ref_now, manage=self.status != BotStatus.EMERGENCY_STOPPED, context=management_context,
             intelligence_context=position_context,
         )
 
+        holdings = [(self.symbol_mapper.to_canonical(p.symbol), p.direction) for p in portfolio]
+        correlations = aligned_correlations(
+            {sym: self._latest_dfs[sym]["H1"] for sym in fresh_analysis}, ref_now,
+        ) if candidates and (holdings or len(candidates) > 1) else {}
         for rank, sym, sig, mapped in sorted(candidates, key=lambda item: item[0]):
+            conflict = redundant_exposure(sig, holdings, correlations)
+            if conflict:
+                if sym in financial_analyses:
+                    financial_analyses[sym] = replace(financial_analyses[sym], execution_outcome=conflict)
+                continue
             if mode == "LIVE" and len(candidates) > 1 and rank[0]:
                 if sym in financial_analyses:
                     financial_analyses[sym] = replace(
@@ -903,6 +913,7 @@ class TradingOrchestrator:
             if analysis is not None:
                 financial_analyses[sym] = replace(analysis, execution_outcome=outcome.message)
             if outcome.executed:
+                holdings.append((sym, sig.direction))
                 executed += 1
                 try:
                     self.position_monitor.record_entry(

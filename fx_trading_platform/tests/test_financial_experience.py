@@ -70,3 +70,23 @@ def test_allocation_uses_supported_returns_then_concentration_and_cost():
     assert rank("EURUSD", .2, "SUPPORT") < rank("EURJPY", .1, "COLLECTING")
     assert rank("EURJPY", .2, "SUPPORT") < rank("EURUSD", .1, "SUPPORT")
     assert rank("EURJPY", .1, "SUPPORT") < rank("EURJPY", .2, "SUPPORT")
+
+
+def test_correlation_uses_completed_contiguous_hours_and_signed_exposure():
+    from types import SimpleNamespace
+
+    import pandas as pd
+
+    from fx_trading_platform.financial_engineering.allocation import aligned_correlations, redundant_exposure
+
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    frame = pd.DataFrame({"timestamp": pd.date_range(end=now, periods=62, freq="h"),
+                          "close": list(range(100, 161)) + [1]})
+    other = frame.copy()
+    other.loc[61, "close"] = 100000
+    signal = SimpleNamespace(canonical_symbol="EURUSD", direction="BUY")
+    corr = aligned_correlations({"EURUSD": frame, "GBPUSD": other}, now)
+    assert redundant_exposure(signal, [("GBPUSD", "BUY")], corr)
+    assert not redundant_exposure(signal, [("GBPUSD", "SELL")], corr)
+    missing = aligned_correlations({"EURUSD": frame, "GBPUSD": other.drop(40)}, now)
+    assert not redundant_exposure(signal, [("GBPUSD", "BUY")], missing)
