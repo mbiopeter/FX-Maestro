@@ -10,7 +10,7 @@ Run setup from the repository root as the same Linux user who installed MT5. Kee
 sudo apt-get install xvfb xauth
 # If the project uses a .env file, restrict access before starting.
 [ ! -e .env ] || chmod 600 .env
-sh run.sh --healthcheck
+sh run.sh --healthcheck --mode DEMO
 sudo sh service.sh install
 sudo sh service.sh enable --now
 sh service.sh status
@@ -35,7 +35,7 @@ Close the interactive FX-Maestro and desktop MT5 before starting the service. Th
 
 ### Start the dashboard at boot
 
-Check [the supervisor](../packaging/linux/start-service.sh) for the dashboard switch before using this option. Older checkouts only start the headless engine.
+This optional workflow requires boot dashboard support in [the supervisor](../packaging/linux/start-service.sh) and [terminal](../fx_trading_platform/application/terminal.py). Verify that `FX_MAESTRO_BOOT_DASHBOARD` appears in your supervisor before adding the override. The base headless service ignores it.
 
 The service starts in engine-only mode by default. To run the dashboard and engine together before desktop login, install the unit as shown above and run `sudo systemctl edit fx-maestro.service`. Add these lines to the drop-in and save it.
 

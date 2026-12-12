@@ -12,6 +12,10 @@ A replay uses only candles closed by each decision timestamp and modeled spread,
 
 Intrabar stop and target outcomes become available for replay research at the bar close. Broker-confirmed ledger outcomes are eligible for live research after review records their availability. End-of-data forced exits remain in ordinary backtest results and are excluded from calibration cohorts.
 
+### When both exits are possible
+
+The single-instrument engine checks SL first if one candle crosses both SL and TP. A stop gap uses the worse of the stop and opening executable quote, then applies adverse slippage. A target hit fills at the target. For example, a BUY with SL 99 and TP 102 on a bid candle opening at 98, with high 103 and low 97, exits at 98 less slippage. The true intrabar sequence cannot be reconstructed from OHLC alone.
+
 ## Paired experiments
 
 
