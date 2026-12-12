@@ -17,6 +17,13 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
     applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
+CREATE TABLE IF NOT EXISTS account_guard (
+    mode TEXT PRIMARY KEY, server TEXT NOT NULL, login INTEGER NOT NULL,
+    currency TEXT NOT NULL, trade_mode INTEGER NOT NULL,
+    day TEXT NOT NULL, baseline REAL NOT NULL, peak REAL NOT NULL,
+    daily_locked INTEGER NOT NULL, drawdown_locked INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS market_data (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     symbol TEXT NOT NULL,

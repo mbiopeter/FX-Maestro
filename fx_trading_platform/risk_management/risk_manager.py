@@ -88,6 +88,7 @@ class PortfolioRiskManager:
         self.sessions = session_settings
         self._repo = repository
         self.magic_number = magic_number
+        self.daily_locked = self.drawdown_locked = False
         self._peak_equity: float = 0.0
         self._day_start_equity: float = 0.0
         self._day_key: str = ""
@@ -95,16 +96,50 @@ class PortfolioRiskManager:
     def update_equity_baselines(self, account: AccountInfoData, now_utc: datetime | None = None) -> tuple[float, float]:
         """Track high-water mark drawdown and daily loss drawdown."""
         dt = now_utc or datetime.now(timezone.utc)
-        day_key = dt.strftime("%Y-%m-%d")
-        if day_key != self._day_key:
-            self._day_key = day_key
-            self._day_start_equity = account.balance
-        if account.equity > self._peak_equity:
-            self._peak_equity = account.equity
+        day = dt.astimezone(timezone.utc).date().isoformat()
+        if not math.isfinite(account.equity) or not math.isfinite(account.balance):
+            raise ValueError("Non-finite account valuation")
+        if not isinstance(self._repo, TradingRepository):
+            return self._observe(day, account)
 
-        daily_dd = max(0.0, (self._day_start_equity - account.equity) / self._day_start_equity * 100.0) if self._day_start_equity > 0 else 0.0
-        max_dd = max(0.0, (self._peak_equity - account.equity) / self._peak_equity * 100.0) if self._peak_equity > 0 else 0.0
-        return round(daily_dd, 3), round(max_dd, 3)
+        mode = "LIVE" if account.is_real else "DEMO"
+        identity = (account.server, account.login, account.currency, account.trade_mode)
+        if not account.server or account.login <= 0 or not account.currency:
+            raise ValueError("Incomplete broker identity")
+        with self._repo.connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM account_guard WHERE mode=?", (mode,)).fetchone()
+            if row:
+                if tuple(row)[1:5] != identity:
+                    raise ValueError("Ledger bound to another broker account")
+                self._day_key, self._day_start_equity, self._peak_equity = tuple(row)[5:8]
+                self.daily_locked, self.drawdown_locked = tuple(row)[8:]
+            else:
+                self._day_key = ""
+                self._peak_equity = 0.0
+                self.drawdown_locked = False
+            result = self._observe(day, account)
+            conn.execute("INSERT OR REPLACE INTO account_guard VALUES (?,?,?,?,?,?,?,?,?,?)",
+                         (mode, *identity, day, self._day_start_equity, self._peak_equity,
+                          self.daily_locked, self.drawdown_locked))
+            return result
+
+    def _observe(self, day, account):
+        if day < self._day_key:
+            raise ValueError("Stale account observation")
+        if day != self._day_key:
+            self._day_key = day
+            self._day_start_equity = max(account.balance, account.equity)
+            self.daily_locked = False
+        self._peak_equity = max(self._peak_equity, self._day_start_equity, account.equity)
+
+        def loss(base):
+            return max(0., 100 * (base - account.equity) / base) if base > 0 else 100.
+
+        daily, total = loss(self._day_start_equity), loss(self._peak_equity)
+        self.daily_locked |= daily >= self.risk.daily_loss_limit_pct
+        self.drawdown_locked |= total >= self.risk.max_drawdown_pct
+        return daily, total
 
     def calculate_position_size(
         self,
@@ -183,17 +218,25 @@ class PortfolioRiskManager:
 
         # 2. Drawdown & Daily loss
         daily_dd, max_dd = self.update_equity_baselines(account, dt)
-        if daily_dd >= self.risk.daily_loss_limit_pct:
-            msg = f"Daily loss limit reached ({daily_dd:.2f}% >= {self.risk.daily_loss_limit_pct:.2f}%)"
+        if self.daily_locked:
+            msg = f"Daily loss lock active (current {daily_dd:.2f}%, limit {self.risk.daily_loss_limit_pct:.2f}%)"
             reasons.append(msg)
             self._repo.insert_risk_event("DAILY_LOSS_LIMIT", "CRITICAL", msg, "BLOCK_NEW_ENTRIES", defn.canonical)
-        if max_dd >= self.risk.max_drawdown_pct:
-            msg = f"Max drawdown limit reached ({max_dd:.2f}% >= {self.risk.max_drawdown_pct:.2f}%)"
+        if self.drawdown_locked:
+            msg = f"Max drawdown lock active (current {max_dd:.2f}%, limit {self.risk.max_drawdown_pct:.2f}%)"
             reasons.append(msg)
             self._repo.insert_risk_event("MAX_DRAWDOWN", "CRITICAL", msg, "BLOCK_NEW_ENTRIES", defn.canonical)
 
         # 3. Consecutive losses protection
-        recent_closed = [t for t in self._repo.get_trades(limit=20, mode=signal.mode) if t["status"] == "CLOSED"]
+        if isinstance(self._repo, TradingRepository):
+            with self._repo.connection() as conn:
+                recent_closed = conn.execute(
+                    """SELECT profit + commission + swap AS profit FROM trades
+                       WHERE mode=? AND status='CLOSED' ORDER BY closed_at DESC, rowid DESC LIMIT 20""",
+                    (signal.mode,),
+                ).fetchall()
+        else:
+            recent_closed = self._repo.get_trades(limit=20, mode=signal.mode)
         consec_losses = 0
         for t in recent_closed:
             if float(t["profit"]) < 0:

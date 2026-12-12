@@ -536,6 +536,10 @@ class TradingOrchestrator:
         if not self.symbol_mapper.mapped_symbols:
             self.symbol_mapper.discover(include_exotics=self.settings.enable_exotic_pairs)
 
+        self.reload_analysis_settings()
+        daily_dd, max_dd = self.risk_manager.update_equity_baselines(acct, ref_now)
+        rec = self.position_monitor.reconcile(now_utc=ref_now, manage=False)
+
         # Refresh news & economic calendar periodically
         if (
             self._last_news_refresh is None
@@ -546,16 +550,12 @@ class TradingOrchestrator:
             except Exception as exc:
                 errors.append(f"Intelligence refresh error: {exc}")
 
-        # Reconcile open positions first
-        self.reload_analysis_settings()
-        rec = self.position_monitor.reconcile(now_utc=ref_now, manage=False)
         management_context = {}
         position_context = {}
         fresh_analysis: set[str] = set()
 
         # Record account snapshot
         if acct is not None:
-            daily_dd, max_dd = self.risk_manager.update_equity_baselines(acct, ref_now)
             bot_pos = self.mt5_client.get_positions(magic=self.settings.mt5.magic_number)
             self.repository.insert_account_snapshot(
                 {
