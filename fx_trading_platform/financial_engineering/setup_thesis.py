@@ -9,6 +9,19 @@ from fx_trading_platform.technical_analysis.mtf_analyzer import MTFAnalysisResul
 
 
 def entry_thesis(lead: StrategyResult, mtf: MTFAnalysisResult) -> dict | None:
+    if lead.strategy_name in ("supply_demand", "support_resistance"):
+        if lead.timeframe not in ("H1", "M30") or lead.timeframe not in mtf.timeframes:
+            return None
+        if lead.strategy_name == "supply_demand":
+            level = lead.invalidation_price
+            expectation = "The original zone boundary holds or is reclaimed on the next setup candle"
+        else:
+            level = lead.evidence.get("support_level" if lead.direction == "BUY" else "resistance_level")
+            expectation = "The original reaction level holds or is reclaimed on the next setup candle"
+        if level and isfinite(level) and level > 0:
+            return {"strategy": lead.strategy_name, "timeframe": lead.timeframe, "level": level,
+                    "expectation": expectation, "shadow_only": True}
+        return None
     if lead.strategy_name not in ("trend_following", "breakout_retest"):
         return None
     frame = mtf.timeframes.get(lead.timeframe)

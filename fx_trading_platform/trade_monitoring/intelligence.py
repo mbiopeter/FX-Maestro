@@ -214,7 +214,8 @@ class TradeManagementIntelligenceEngine:
         breached = bar is not None and side * (bar.indicators.close - level) <= 0
         setup_invalidated = False
         setup = position.setup_thesis
-        if dynamic and settings.early_loss_exit_enabled and setup and side * (position.entry - setup["level"]) > 0:
+        if (dynamic and settings.early_loss_exit_enabled and setup and not setup.get("shadow_only")
+                and side * (position.entry - setup["level"]) > 0):
             frame = bar if setup["timeframe"] == "M5" else (mtf.timeframes.get(setup["timeframe"]) if mtf else None)
             confirmation = SetupConfirmation(**state.dynamic_setup_confirmation)
             if frame is not None and confirmation.observe(setup, frame, position.opened_at, now, side):

@@ -417,6 +417,8 @@ class SignalEngine:
             "agreeing_strategies": agreeing_names,
             "opposing_strategies": [r.strategy_name for r in opposing_group],
             "lead_evidence": lead.evidence,
+            "original_entry_zone": lead.entry_zone,
+            "entry_atr": mtf.timeframes["M5"].indicators.atr_14 if "M5" in mtf.timeframes else None,
             "position_thesis": entry_thesis(lead, mtf),
             "approval_threshold": threshold,
             "candidate_evidence": {r.strategy_name: r.evidence for r in chosen_group},
