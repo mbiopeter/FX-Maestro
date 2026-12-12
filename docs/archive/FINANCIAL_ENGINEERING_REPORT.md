@@ -1,3 +1,5 @@
+> **Historical snapshot.** Commands, metrics and safeguards may have changed. Use the [current guides](../README.md) for operations.
+
 # FX-Maestro financial engineering upgrade
 
 ## Repository audit

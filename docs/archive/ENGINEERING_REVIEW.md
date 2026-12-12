@@ -1,3 +1,5 @@
+> **Historical snapshot.** Commands, metrics and safeguards may have changed. Use the [current guides](../README.md) for operations.
+
 # FX-Maestro engineering review · 12 December 2026
 
 **Status — offline verification only.** The available history does not establish an edge. Keep the installation in DEMO until broker-specific acceptance, execution recovery and forward validation have been completed.

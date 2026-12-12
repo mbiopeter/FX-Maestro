@@ -1,3 +1,5 @@
+> **Historical snapshot.** Commands, metrics and safeguards may have changed. Use the [current guides](../README.md) for operations.
+
 # FX & Gold Automated Trading Platform — Operations Manual
 
 ## 1. Prerequisites & Installation
@@ -52,7 +54,7 @@ Individual commands remain available for diagnostics or standalone use:
 
 Use `run.bat` when the dashboard needs to control the continuously running engine. A separately launched dashboard creates its own service instance.
 
-On Ubuntu, run `sudo sh service.sh stop` from the repository root to stop the background trading engine until the next boot or manual start. Use `sudo sh service.sh disable --now` to stop it and turn off automatic startup. Check the service state with `sh service.sh status`. See the [Ubuntu boot service instructions](README.md#automatic-startup-on-ubuntu) for log commands.
+On Ubuntu, run `sudo sh service.sh stop` from the repository root to stop the background trading engine until the next boot or manual start. Use `sudo sh service.sh disable --now` to stop it and turn off automatic startup. Check the service state with `sh service.sh status`. See the [Ubuntu boot service instructions](../deployment.md#automatic-startup-on-ubuntu) for log commands.
 
 ---
 
@@ -126,7 +128,7 @@ Sign in to the intended MetaTrader account before launching. The same strategies
 
 At startup and on subsequent scans, FX-Maestro compares tracked open trades in the active ledger with MT5 positions. It looks up a missing position by its MT5 position ID and marks the local trade **Closed** once the entry and exit deals account for the full volume. Until the final deal appears, the next reconciliation checks again.
 
-In **Journal**, select the original execution ledger. The trade preserves gross realized P&L, commission, swap, the final exit price and time, and the broker's comment when provided. Earlier partial exits contribute to the totals. Net result and realized R use the recorded costs and original risk where available. Broker-held protection continues to apply while the application is offline. See [broker confirmation and recovery](OPEN_POSITION_MANAGEMENT.md#broker-confirmation-and-recovery) for pending amendments and [learning from completed trades](FINANCIAL_ENGINEERING.md#learning-from-completed-trades) for reviewed outcomes.
+In **Journal**, select the original execution ledger. The trade preserves gross realized P&L, commission, swap, the final exit price and time, and the broker's comment when provided. Earlier partial exits contribute to the totals. Net result and realized R use the recorded costs and original risk where available. Broker-held protection continues to apply while the application is offline. See [broker confirmation and recovery](../position-management.md#broker-confirmation-and-recovery) for pending amendments and [learning from completed trades](../quantitative-learning.md#learning-from-completed-trades) for reviewed outcomes.
 
 ---
 

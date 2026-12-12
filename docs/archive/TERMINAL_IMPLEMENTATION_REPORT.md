@@ -1,3 +1,5 @@
+> **Historical snapshot.** Commands, metrics and safeguards may have changed. Use the [current guides](../README.md) for operations.
+
 # FX & Gold Terminal Upgrade
 
 ## Architecture and operator workflow
