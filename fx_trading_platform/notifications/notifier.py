@@ -33,6 +33,7 @@ class NotificationService:
         self.desktop_toasts_in_dashboard = False
         self._telegram_sender = telegram_sender or self._send_telegram_http
         self.history: list[NotificationMessage] = []
+        self.dispatch = None
 
     def notify(self, title: str, body: str, severity: str = "INFO") -> None:
         msg = NotificationMessage(title=title, body=body, severity=severity)
@@ -42,6 +43,12 @@ class NotificationService:
 
         logger.info("[%s] %s: %s", severity, title, body)
 
+        if self.dispatch and severity == "INFO":
+            self.dispatch(self._deliver, title, body, severity)
+        else:
+            self._deliver(title, body, severity)
+
+    def _deliver(self, title, body, severity):
         if self.settings.desktop_enabled and not self.desktop_toasts_in_dashboard:
             self._send_desktop_toast(title, body)
 

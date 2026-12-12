@@ -7,7 +7,8 @@ import json
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from threading import Lock
+from concurrent.futures import ThreadPoolExecutor
+from threading import BoundedSemaphore, Lock
 from typing import Any
 
 import pandas as pd
@@ -159,6 +160,8 @@ class TradingOrchestrator:
         self._scheduler_lease = None
         self._scheduler_lock = Lock()
         self._cycle_lock = Lock()
+        self._auxiliary = None
+        self._auxiliary_slots = BoundedSemaphore(48)
         self.scan_interval_seconds = 60
         self.start_error: str | None = None
         self._last_cycle: CycleSummary | None = None
@@ -269,6 +272,8 @@ class TradingOrchestrator:
                         next_run_time=boundary, id="trading_cycle", max_instances=1, coalesce=True, misfire_grace_time=None,
                     )
                     self.status = restored_status
+                    self._auxiliary = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fx-reports")
+                    self.notifier.dispatch = self._submit_report
                     scheduler.start()
                     self._scheduler = scheduler
                     self._scheduler_lease = lease
@@ -343,6 +348,10 @@ class TradingOrchestrator:
             if self._scheduler is not None:
                 self._scheduler.shutdown(wait=wait)
                 self._scheduler = None
+                self.notifier.dispatch = None
+                worker, self._auxiliary = self._auxiliary, None
+                if worker:
+                    worker.shutdown(wait=wait)
                 self._scheduler_lease.close()
                 self._scheduler_lease = None
             self._persist_control_state()
@@ -959,6 +968,29 @@ class TradingOrchestrator:
         except Exception:
             logger.exception("Could not load trades for advisory review")
 
+    def _submit_report(self, callback, *args, **kwargs):
+        """Keep rendering and delivery away from MT5. Bound retained snapshots on slow hosts."""
+        worker = self._auxiliary
+        if not worker:
+            return callback(*args, **kwargs)
+        if not self._auxiliary_slots.acquire(blocking=False):
+            logger.warning("Report queue full, skipped %s", callback.__name__)
+            return
+
+        def run():
+            try:
+                callback(*args, **kwargs)
+            except Exception:
+                logger.exception("Background report failed")
+            finally:
+                self._auxiliary_slots.release()
+
+        try:
+            worker.submit(run)
+        except RuntimeError:
+            self._auxiliary_slots.release()
+            logger.warning("Report worker stopped")
+
     def _capture_lifecycle_chart(self, signal: UnifiedSignal, trade_id: str | None, stage: str) -> None:
         sym = signal.canonical_symbol
         dfs = self._latest_dfs.get(sym, {})
@@ -969,14 +1001,15 @@ class TradingOrchestrator:
         if tf not in dfs or tf not in mtf.timeframes:
             return
         snap = self._latest_snapshots.get(sym)
-        self.chart_generator.generate(
-            df=dfs[tf],
+        self._submit_report(
+            self.chart_generator.generate,
+            df=dfs[tf].tail(90).copy(),
             tf_analysis=mtf.timeframes[tf],
             signal=signal,
             stage=stage,
             trade_id=trade_id,
             fundamental_summary=self._latest_fund_summaries.get(sym, ""),
-            news_headlines=self._latest_news_headlines,
+            news_headlines=list(self._latest_news_headlines),
             current_price=snap.tick.mid if snap else None,
         )
 

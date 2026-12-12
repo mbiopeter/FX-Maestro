@@ -70,3 +70,22 @@ def test_legacy_account_evidence_prevents_wrong_first_binding(tmp_path):
     assert not repo.bind_ledger("DEMO", replace(a, login=2))
     assert repo.bind_ledger("DEMO", a)
     assert not TradingRepository(tmp_path / "db").bind_ledger("DEMO", replace(a, currency="EUR"))
+
+
+def test_running_engine_dispatches_info_off_cycle_and_drains_on_stop(tmp_path, monkeypatch):
+    from threading import current_thread
+
+    from fx_trading_platform.application.orchestrator import TradingOrchestrator
+    from fx_trading_platform.config.settings import AppSettings
+    from fx_trading_platform.tests.mock_mt5 import MockMT5Backend
+
+    orch = TradingOrchestrator(AppSettings(base_dir=tmp_path), mt5_backend=MockMT5Backend(),
+                               news_http_getter=lambda *_: "", calendar_http_getter=lambda *_: "[]")
+    threads = []
+    monkeypatch.setattr(orch.notifier, "_deliver", lambda *args: threads.append(current_thread().name))
+    assert orch.start(interval_seconds=240)
+    try:
+        orch.notifier.notify("Signal", "Test")
+    finally:
+        orch.stop(wait=True)
+    assert sum(name.startswith("fx-reports") for name in threads) >= 2
