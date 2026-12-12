@@ -809,9 +809,16 @@ class TradingRepository:
         return {row["symbol"]: json.loads(row["document_json"]) for row in rows}
 
     def get_quantitative_observations(self, mode: str, as_of: datetime) -> list[QuantitativeObservation]:
+        from fx_trading_platform.financial_engineering.quantitative import spread_band
+
         with self.connection() as conn:
             rows = conn.execute(
-                """SELECT o.*, v.available_at FROM financial_quantitative_observations o
+                """SELECT o.*, v.available_at, json_extract(a.document_json, '$.regime.volatility') AS volatility,
+                          json_extract(a.document_json, '$.execution.spread_as_stop_fraction') AS spread_fraction,
+                          json_extract(t.metadata_json, '$.management_policy') AS policy
+                   FROM financial_quantitative_observations o
+                   JOIN trades t ON t.trade_id=o.trade_id
+                   JOIN financial_analysis_snapshots a ON a.signal_id=t.signal_id
                    JOIN financial_outcome_availability v ON v.trade_id = o.trade_id
                    WHERE o.mode = ? AND julianday(o.outcome_at) < julianday(?) AND julianday(v.available_at) < julianday(?)
                    ORDER BY o.outcome_at, o.trade_id""", (mode, as_of.isoformat(), as_of.isoformat()),
@@ -825,6 +832,7 @@ class TradingRepository:
             observations.append(QuantitativeObservation(
                 row["symbol"], row["strategy_name"], session_at(decision_at), row["regime"], row["fundamentals"],
                 decision_at, outcome_at, float(row["score"]), float(row["net_pnl"]), row["realized_r"], mode,
+                row["volatility"], spread_band(row["spread_fraction"]), row["policy"],
             ))
         return observations
 

@@ -23,6 +23,9 @@ class QuantitativeObservation:
     net_pnl: float
     realized_r: float | None
     mode: str
+    volatility: str | None = None
+    entry_cost: str | None = None
+    management_policy: str | None = None
 
     def __post_init__(self) -> None:
         if (self.decision_at.utcoffset() is None or self.outcome_at.utcoffset() is None
@@ -46,6 +49,13 @@ class EdgeMetrics:
     mean_r: float | None
     sharpe_per_trade: float | None
     sortino_per_trade: float | None
+    expectancy_interval_95: tuple[float, float] | None = None
+
+
+def spread_band(fraction):
+    if fraction is None:
+        return None
+    return "<5% of stop" if fraction < .05 else "5–10% of stop" if fraction < .10 else "≥10% of stop"
 
 
 def session_at(at: datetime) -> str:
@@ -86,11 +96,21 @@ class QuantitativeEdgeEngine:
         fully_covered = len(r_values) == count and count >= 2
         sigma = pstdev(r_values) if fully_covered else 0.0
         downside = sqrt(mean(min(r, 0.0) ** 2 for r in r_values)) if fully_covered else 0.0
+        # Cluster the mean's standard error by decision day. Require 30 independent dates.
+        average = mean(returns)
+        residuals = defaultdict(float)
+        for row in ordered:
+            residuals[row.decision_at.astimezone(timezone.utc).date()] += row.net_pnl - average
+        days = len(residuals)
+        interval = None
+        if days >= 30:
+            error = sqrt(days / (days - 1) * sum(x*x for x in residuals.values())) / count
+            interval = (average - z * error, average + z * error)
         return EdgeMetrics(
             count, wins, rate, (max(0.0, center - margin), min(1.0, center + margin)), mean(returns),
             sum(x for x in returns if x > 0) / gross_loss if gross_loss else None,
             dd, mean(r_values) if r_values else None, mean(r_values) / sigma if sigma else None,
-            mean(r_values) / downside if downside else None,
+            mean(r_values) / downside if downside else None, interval,
         )
 
     def cohorts(
@@ -102,6 +122,9 @@ class QuantitativeEdgeEngine:
                 continue
             for dimension in ("strategy", "symbol", "session", "regime", "fundamentals"):
                 grouped[(dimension, getattr(row, dimension))].append(row)
+            for dimension in ("volatility", "entry_cost", "management_policy"):
+                if value := getattr(row, dimension):
+                    grouped[(dimension, value)].append(row)
             grouped[("strategy by regime", f"{row.strategy} · {row.regime}")].append(row)
             grouped[("strategy by symbol and regime", f"{row.strategy} · {row.symbol} · {row.regime}")].append(row)
         return {key: self.metrics(values) for key, values in grouped.items()}

@@ -54,3 +54,17 @@ def test_calibration_history_survives_restart_and_respects_as_of(tmp_path):
     assert reopened.latest_calibration("BACKTEST", as_of) == (model_id, model)
     assert reopened.latest_calibration("LIVE", as_of) is None
     assert reopened.latest_calibration("BACKTEST", as_of - timedelta(seconds=1)) is None
+
+
+def test_uncertainty_and_new_dimensions_require_observed_data():
+    _, rows = _sample()
+    analyst = QuantitativeAnalyst()
+    assert analyst.edge.metrics(rows).expectancy_interval_95 is None
+    separated = [replace(r, decision_at=r.decision_at+timedelta(days=i),
+                         outcome_at=r.outcome_at+timedelta(days=i), volatility="HIGH",
+                         entry_cost="low", management_policy="dynamic") for i, r in enumerate(rows)]
+    cohorts = analyst.edge.cohorts(separated, separated[-1].outcome_at+timedelta(days=1), "BACKTEST")
+    for key in [("volatility", "HIGH"), ("entry_cost", "low"), ("management_policy", "dynamic")]:
+        metric = cohorts[key]
+        low, high = metric.expectancy_interval_95
+        assert low < metric.expectancy < high

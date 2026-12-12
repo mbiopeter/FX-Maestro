@@ -420,6 +420,10 @@ class OrderExecutor:
                 "metadata": {
                     "score": signal.score, "structural_target_basis": signal.evidence.get("structural_target_basis"),
                     "initial_sl": risk_stop, "initial_volume": actual_volume, "initial_risk": actual_risk,
+                    "management_policy": (
+                        "legacy" if not self.settings.trade_management.adaptive_management_enabled else
+                        "dynamic" if self.settings.trade_management.dynamic_management_enabled else "adaptive"
+                    ),
                     "original_thesis": signal.evidence.get("position_thesis"),
                     "agreeing_strategies": signal.agreeing_strategies,
                     "opportunity_key": signal.opportunity_key,

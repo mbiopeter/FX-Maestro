@@ -109,13 +109,16 @@ class BacktestResult:
 
 
 def _quantitative_observation(trade: BacktestTrade) -> QuantitativeObservation | None:
+    from fx_trading_platform.financial_engineering.quantitative import spread_band
+
     analysis = trade.analysis
     if analysis is None or trade.exit_reason == "END_OF_DATA":
         return None
     return QuantitativeObservation(
         trade.symbol, trade.strategy_name, session_at(analysis.as_of), analysis.regime.primary, analysis.macro.outlook,
         analysis.as_of, datetime.fromisoformat(trade.outcome_available_at or trade.exit_time), analysis.score, trade.net_profit,
-        trade.r_multiple, "BACKTEST",
+        trade.r_multiple, "BACKTEST", analysis.regime.volatility,
+        spread_band(analysis.execution.spread_as_stop_fraction),
     )
 
 
