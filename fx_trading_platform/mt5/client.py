@@ -262,7 +262,7 @@ class MT5Client:
         return AccountInfoData(
             login=login,
             server=server,
-            currency=str(getattr(raw, "currency", "USD")),
+            currency=str(getattr(raw, "currency", "")),
             balance=float(getattr(raw, "balance", 0.0)),
             equity=float(getattr(raw, "equity", 0.0)),
             margin=float(getattr(raw, "margin", 0.0)),
@@ -302,7 +302,7 @@ class MT5Client:
             trade_contract_size=float(getattr(raw, "trade_contract_size", 100000.0)),
             volume_min=float(getattr(raw, "volume_min", 0.01)),
             volume_max=float(getattr(raw, "volume_max", 100.0)),
-            filling_mode=int(getattr(raw, "filling_mode", 2)),
+            filling_mode=int(getattr(raw, "filling_mode", 0)),
             volume_step=float(getattr(raw, "volume_step", 0.01)),
             trade_stops_level=int(getattr(raw, "trade_stops_level", 0)),
             trade_freeze_level=int(getattr(raw, "trade_freeze_level", 0)),
@@ -513,12 +513,13 @@ class MT5Client:
             return self._send_locked(request)
 
     def _send_locked(self, request):
-        if self._order_mode is not None:
-            account = self.get_account_info()
-            if account is None or not account.trade_allowed or TradingMode.for_account(account.is_real) != self._order_mode():
-                message = "SAFETY BLOCK: MT5 account unavailable, trading disabled, or account type differs from selected mode."
-                logger.warning(message)
-                return OrderSendResultData(retcode=10017, deal=0, order=0, volume=0.0, price=0.0, comment=message)
+        account = self.get_account_info()
+        if (not account or not account.trade_allowed or account.trade_mode not in (0, 2)
+                or (self._order_mode and TradingMode.for_account(account.is_real) != self._order_mode())
+                or (account.is_real and os.getenv("FX_MAESTRO_LIVE_ACCOUNT") != f"{account.server}/{account.login}")):
+            message = "SAFETY BLOCK: MT5 account unavailable, disabled, mismatched or unauthorized."
+            logger.warning(message)
+            return OrderSendResultData(retcode=10017, deal=0, order=0, volume=0.0, price=0.0, comment=message)
         res = self._backend.order_send(request)
         if res is None:
             code, msg = self._backend.last_error()

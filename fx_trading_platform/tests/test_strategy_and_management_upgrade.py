@@ -413,6 +413,9 @@ def test_live_structural_target_survives_fill_slippage(tmp_path, monkeypatch):
         return result
 
     monkeypatch.setattr(backend, "order_send", send_with_slippage)
+    assert not orch.executor.execute_signal(signal, mapped, now_utc=backend._now).executed
+    assert not backend.sent_requests
+    monkeypatch.setattr(orch.executor, "calendar_allowed", lambda *_: True)
     result = orch.executor.execute_signal(signal, mapped, now_utc=backend._now)
     assert result.executed
     assert result.executed_price > entry

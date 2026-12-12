@@ -133,6 +133,12 @@ class TradingOrchestrator:
             repository=self.repository,
             on_execution_screenshot=self._capture_lifecycle_chart,
         )
+        self.executor.calendar_allowed = lambda mapped, at: (
+            self.calendar_service.health(at) == "AVAILABLE"
+            and not self.calendar_service.is_in_blackout(
+                [mapped.definition.base_currency, mapped.definition.quote_currency], now_utc=at,
+            )[0]
+        )
         self.executor.entry_allowed = lambda: self.status not in (BotStatus.EMERGENCY_STOPPED, BotStatus.PAUSED)
         self.position_monitor = PositionMonitor(
             mt5_client=self.mt5_client,

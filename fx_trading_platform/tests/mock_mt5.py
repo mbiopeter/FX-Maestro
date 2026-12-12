@@ -262,7 +262,10 @@ class MockMT5Backend:
         return symbol in self._specs
 
     def symbol_info(self, symbol: str) -> Any:
-        return self._specs.get(symbol)
+        spec = self._specs.get(symbol)
+        if spec and not hasattr(spec, "filling_mode"):
+            spec.filling_mode = 2
+        return spec
 
     def symbol_info_tick(self, symbol: str) -> Any:
         return self._ticks.get(symbol)

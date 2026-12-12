@@ -119,3 +119,12 @@ def test_boot_connection_allows_terminal_time_to_sign_in(monkeypatch):
     assert client.connect(broker_wait_seconds=20)
     assert waits == [1]
     assert client.is_connected
+
+
+def test_live_mutations_require_specific_account(monkeypatch):
+    backend = MockMT5Backend(MockMT5Config(trade_mode=2))
+    client = MT5Client(MT5Settings(), backend=backend)
+    assert client.connect()
+    monkeypatch.setenv("FX_MAESTRO_LIVE_ACCOUNT", "OtherServer/999999")
+    assert client.order_send({"action": 6}).retcode == 10017
+    assert not backend.sent_requests

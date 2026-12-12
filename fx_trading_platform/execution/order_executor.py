@@ -65,6 +65,7 @@ class OrderExecutor:
         self._repo = repository
         self._on_screenshot = on_execution_screenshot
         self.entry_allowed = lambda: True
+        self.calendar_allowed = lambda mapped, at: True
 
     def _reserve(self, signal, trade_id, request):
         with self._repo.connection() as conn:
@@ -173,6 +174,11 @@ class OrderExecutor:
             )
 
         spec = snapshot.spec
+        if (not spec.is_valid() or not 0 < snapshot.tick.bid <= snapshot.tick.ask
+                or not account.equity > 0 or account.trade_mode not in (0, 2)
+                or signal.direction != signal.decision.value or signal.broker_symbol != mapped.broker_symbol
+                or signal.canonical_symbol != defn.canonical):
+            return ExecutionOutcome(False, None, None, 0., None, -1, "Invalid account, symbol or quote")
         reclaim_level = signal.evidence.get("m5_pullback_reclaim_level")
         if reclaim_level is not None:
             confirmed_at = datetime.fromisoformat(signal.evidence["m5_pullback_confirmation_bar"])
@@ -297,7 +303,9 @@ class OrderExecutor:
             current = self._mt5.get_account_info()
             if (not fresh or fresh.is_stale or not fresh.market_open or fresh.spec != spec
                     or (fresh.tick.ask, fresh.tick.bid) != (snapshot.tick.ask, snapshot.tick.bid)
-                    or positions != open_positions or current != account or not self.entry_allowed()):
+                    or positions != open_positions or current != account or not self.entry_allowed()
+                    or not self.calendar_allowed(mapped, now_utc or datetime.now(timezone.utc))
+                    or self._mt5.get_symbol_spec(mapped.broker_symbol, defn.canonical) != spec):
                 raise ConnectionError("Account, portfolio, controls or quote changed during preflight")
         except ConnectionError as exc:
             with self._repo.connection() as conn:
@@ -306,7 +314,11 @@ class OrderExecutor:
 
         # 11. order_send()
         before_send = perf_counter()
-        result = self._mt5.order_send(request)
+        try:
+            result = self._mt5.order_send(request)
+        except Exception as exc:
+            self._state(trade_id, "UNCERTAIN")
+            return ExecutionOutcome(False, None, None, 0., None, -1, f"Order status uncertain: {exc}")
         send_ms = (perf_counter() - before_send) * 1000
         exec_ok = result.retcode in (TRADE_RETCODE_DONE, TRADE_RETCODE_DONE_PARTIAL) and result.order > 0
 
@@ -316,7 +328,10 @@ class OrderExecutor:
         # 12. Verify actual broker execution
         verified_pos = None
         if exec_ok:
-            positions = self._mt5.get_positions(symbol=mapped.broker_symbol, magic=self.settings.mt5.magic_number)
+            try:
+                positions = self._mt5.get_positions(symbol=mapped.broker_symbol, magic=self.settings.mt5.magic_number)
+            except ConnectionError:
+                return ExecutionOutcome(False, None, None, 0., None, result.retcode, "Fill verification unavailable")
             tickets = {result.order}
             if result.deal and not any(p.ticket == result.order for p in positions):
                 now = now_utc or datetime.now(timezone.utc)
@@ -404,7 +419,8 @@ class OrderExecutor:
                 "strategy_name": signal.strategy_name,
                 "metadata": {
                     "score": signal.score, "structural_target_basis": signal.evidence.get("structural_target_basis"),
-                    "initial_sl": risk_stop,
+                    "initial_sl": risk_stop, "initial_volume": actual_volume, "initial_risk": actual_risk,
+                    "original_thesis": signal.evidence.get("position_thesis"),
                     "agreeing_strategies": signal.agreeing_strategies,
                     "opportunity_key": signal.opportunity_key,
                 },
@@ -422,7 +438,7 @@ class OrderExecutor:
                 "symbol": defn.canonical,
                 "direction": signal.direction,
                 "requested_volume": risk_res.volume,
-                "filled_volume": result.volume,
+                "filled_volume": actual_volume,
                 "requested_price": live_entry,
                 "executed_price": actual_price,
                 "sl_price": sl_price,
@@ -430,7 +446,7 @@ class OrderExecutor:
                 "slippage_points": round(slippage_pts, 2),
                 "retcode": result.retcode,
                 "comment": result.comment,
-                "status": "FILLED",
+                "status": "PARTIAL" if actual_volume < risk_res.volume else "FILLED",
                 "raw": {**result.raw, "execution_quality": execution_quality(
                     actual_price if verified_pos or result.price else None, actual_volume, send_ms, verified_pos is not None,
                 )},

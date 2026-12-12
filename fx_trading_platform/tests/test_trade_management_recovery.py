@@ -10,7 +10,8 @@ from fx_trading_platform.trade_monitoring.management import ManagementDecision, 
 
 
 @pytest.fixture
-def broker_trade(tmp_path, request):
+def broker_trade(tmp_path, request, monkeypatch):
+    monkeypatch.setenv("FX_MAESTRO_LIVE_ACCOUNT", "MockBroker-Demo/999999")
     mode = getattr(request, "param", TradingMode.DEMO)
     backend = MockMT5Backend(MockMT5Config(trade_mode=2 if mode == TradingMode.LIVE else 0))
     settings = AppSettings(base_dir=tmp_path, trading_mode=mode)
