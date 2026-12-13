@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import date, datetime, timedelta, timezone
-import calendar
+from datetime import datetime, timedelta, timezone
 from html import escape
 from itertools import zip_longest
 from math import ceil
@@ -698,62 +697,57 @@ def _calendar_event(st: Any, item: dict) -> None:
             details = {"Currency": currencies, "Impact": record.get("importance"),
                        "Source": record.get("source"), "Sentiment": record.get("sentiment"),
                        "Expected impact": record.get("expected_impact")}
-        st.markdown(_detail_fields({key: value for key, value in details.items() if value is not None and value != ""}), unsafe_allow_html=True)
+        for label, value in details.items():
+            if value is not None and value != "":
+                st.write(f"{label}: {value}")
 
-
-def _shift_calendar_date(day: date, view: str, direction: int) -> date:
-    if view == "Month":
-        month = day.month - 1 + direction
-        year = day.year + month // 12
-        month = month % 12 + 1
-        return date(year, month, min(day.day, calendar.monthrange(year, month)[1]))
-    return day + timedelta(days=direction * (7 if view == "Week" else 1))
 
 
 def _render_intelligence_calendar(st: Any, events: list[dict], news: list[dict]) -> None:
     st.markdown("#### Economic Calendar & Financial News")
     today = datetime.now(NAIROBI).date()
     st.session_state.setdefault("intelligence_calendar_date", today)
-    controls = st.columns([1, 1, 1, 3])
-    view = controls[3].segmented_control("Calendar view", ["Day", "Week", "Month"], default="Week", key="intelligence_calendar_view") or "Week"
-    if controls[0].button("‹", key="calendar_previous", help="Previous period"):
-        st.session_state.intelligence_calendar_date = _shift_calendar_date(st.session_state.intelligence_calendar_date, view, -1)
+    controls = st.columns([0.65, 1, 0.65, 6, 2], gap="small", vertical_alignment="bottom")
+    if controls[0].button("‹", key="calendar_previous", help="Previous week"):
+        st.session_state.intelligence_calendar_date -= timedelta(days=7)
     if controls[1].button("Today", key="calendar_today"):
         st.session_state.intelligence_calendar_date = today
-    if controls[2].button("›", key="calendar_next", help="Next period"):
-        st.session_state.intelligence_calendar_date = _shift_calendar_date(st.session_state.intelligence_calendar_date, view, 1)
-    selected = st.date_input("Calendar date (EAT)", key="intelligence_calendar_date")
+    if controls[2].button("›", key="calendar_next", help="Next week"):
+        st.session_state.intelligence_calendar_date += timedelta(days=7)
+    selected = controls[4].date_input("Calendar date (EAT)", key="intelligence_calendar_date")
     items = _calendar_items(events, news)
     st.caption("📊 Economic event  ·  📰 Financial news  ·  🔴 High  ·  🟠 Medium  ·  🟢 Low  ·  Times in EAT")
     if not items:
         st.caption("No economic events or headlines available.")
-    if view == "Month":
-        st.markdown(f"**{selected:%B %Y}**")
-        for week in calendar.Calendar(firstweekday=0).monthdatescalendar(selected.year, selected.month):
-            cols = st.columns(7, gap="small")
-            for col, day in zip(cols, week):
+    start = selected - timedelta(days=selected.weekday())
+    days = [start + timedelta(days=i) for i in range(7)]
+    st.markdown(f"**{start:%d %b %Y} – {days[-1]:%d %b %Y}**")
+    # Keep a readable seven-day grid on narrow screens via horizontal scrolling.
+    st.markdown("""<style>
+        .st-key-intelligence_calendar_grid [data-testid="stVerticalBlock"] { gap: 0; }
+        .st-key-intelligence_calendar_grid [data-testid="stHorizontalBlock"] {
+            min-width: 850px; flex-wrap: nowrap; gap: 0; align-items: stretch;
+        }
+        .st-key-intelligence_calendar_grid [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+            border-right: 1px solid var(--line, #a9a2b7);
+            border-bottom: 1px solid var(--line, #a9a2b7);
+            padding: .2rem; min-height: 2.7rem;
+        }
+        .st-key-intelligence_calendar_grid { overflow-x: auto; }
+    </style>""", unsafe_allow_html=True)
+    with st.container(height=600, border=True, key="intelligence_calendar_grid"):
+        header = st.columns([1] + [3] * 7, gap=None)
+        header[0].caption("EAT")
+        for col, day in zip(header[1:], days):
+            col.markdown(f"**{day:%a %d %b}**")
+        for hour in range(24):
+            cols = st.columns([1] + [3] * 7, gap=None)
+            cols[0].caption(f"{hour:02d}:00")
+            for col, day in zip(cols[1:], days):
                 with col:
-                    st.caption(f'{day:%a %d}' + (" ·" if day.month != selected.month else ""))
                     for item in items:
-                        if item["time"].date() == day:
+                        if item["time"].date() == day and item["time"].hour == hour:
                             _calendar_event(st, item)
-    else:
-        start = selected if view == "Day" else selected - timedelta(days=selected.weekday())
-        days = [start + timedelta(days=i) for i in range(1 if view == "Day" else 7)]
-        st.markdown(f"**{start:%d %b %Y}" + (f" – {days[-1]:%d %b %Y}" if len(days) > 1 else "") + "**")
-        with st.container(height=600, border=True):
-            header = st.columns([1] + [3] * len(days), gap="small")
-            header[0].caption("EAT")
-            for col, day in zip(header[1:], days):
-                col.markdown(f"**{day:%a %d %b}**")
-            for hour in range(24):
-                cols = st.columns([1] + [3] * len(days), gap="small")
-                cols[0].caption(f"{hour:02d}:00")
-                for col, day in zip(cols[1:], days):
-                    with col:
-                        for item in items:
-                            if item["time"].date() == day and item["time"].hour == hour:
-                                _calendar_event(st, item)
 
 
 def _page_open_positions(st: Any, orch: TradingOrchestrator, *, show_chart: bool = True) -> None:
