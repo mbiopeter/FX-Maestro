@@ -237,6 +237,7 @@ class WalkForwardReport:
     validation_metrics: BacktestMetrics
     test_metrics: BacktestMetrics
     missing_timeframes: tuple[str, ...] = ()
+    daily_net: dict[str, dict[str, float]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -738,8 +739,14 @@ class BacktestEngine:
         train = engine.run(*args, trade_until=train_end)
         validation = engine.run(*args, trade_from=train_end, trade_until=validation_end)
         test = engine.run(*args, trade_from=validation_end)
+        daily = {}
+        for name, result in (("train", train), ("validation", validation), ("test", test)):
+            amounts = daily[name] = {}
+            for trade in result.trades:
+                day = pd.Timestamp(trade.entry_time).tz_convert("UTC").date().isoformat()
+                amounts[day] = amounts.get(day, 0.) + trade.net_profit
         return WalkForwardReport(defn.canonical, train.metrics, validation.metrics, test.metrics,
-                                 train.missing_timeframes)
+                                 train.missing_timeframes, daily)
 
     @staticmethod
     def _compute_metrics(

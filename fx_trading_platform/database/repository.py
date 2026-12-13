@@ -1057,6 +1057,35 @@ class TradingRepository:
             ).fetchall()
         return [json.loads(row["review_json"]) for row in rows]
 
+    def reserve_holdout(self, symbol, start, end, protocol):
+        """Consume the entire test window before reading its outcomes, including on interrupted runs."""
+        if start.utcoffset() is None or end.utcoffset() is None or start >= end:
+            raise ValueError("Invalid test interval")
+        with self.connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            overlap = conn.execute(
+                "SELECT 1 FROM financial_holdouts WHERE symbol=? AND start_at<=? AND end_at>=?",
+                (symbol, end.timestamp(), start.timestamp()),
+            ).fetchone()
+            if overlap:
+                raise ValueError("This instrument already used part of the test window. Wait for fresh history.")
+            conn.execute("INSERT INTO financial_holdouts VALUES (?,?,?,?,?)",
+                         (symbol, start.timestamp(), end.timestamp(), _to_json(protocol), _utc_now_iso()))
+
+    def save_policy_comparison(self, symbol, report):
+        document = _to_json(report)
+        run_id = hashlib.sha256(document.encode()).hexdigest()
+        with self.connection() as conn:
+            conn.execute("INSERT OR IGNORE INTO financial_policy_comparisons VALUES (?,?,?,?)",
+                         (run_id, symbol, _utc_now_iso(), document))
+        return run_id
+
+    def latest_policy_comparison(self, symbol):
+        with self.connection() as conn:
+            row = conn.execute("""SELECT report_json FROM financial_policy_comparisons WHERE symbol=?
+                                  ORDER BY recorded_at DESC,rowid DESC LIMIT 1""", (symbol,)).fetchone()
+        return json.loads(row[0]) if row else None
+
     def save_configuration_proposal(self, proposal: ConfigurationProposal) -> None:
         with self.connection() as conn:
             conn.execute(
@@ -1096,12 +1125,16 @@ class TradingRepository:
                 if (json.loads(saved["value_json"]) if saved else None) != expected:
                     raise ValueError("Saved settings changed since this proposal was researched.")
             score = proposal["proposed_minimum_score"]
+            paired = {row["window"]: row.get("paired", {}) for row in proposal["evidence"]}
+            if not all(paired.get(name, {}).get("days", 0) >= 30 and paired[name].get("interval")
+                       and paired[name]["interval"][0] > 0 for name in ("validation", "test")):
+                raise ValueError("Fresh paired validation and test evidence required.")
             if not proposal["eligible"]:
                 raise ValueError("The proposal does not meet the research requirements.")
             revised = dict(current["signals"])
             period = proposal.get("strategy_period_change")
             if period is None:
-                if not revised["min_signal_score"] < score <= 100:
+                if score != min(100., revised["min_signal_score"] + 2.5) or score <= revised["min_signal_score"]:
                     raise ValueError("The threshold proposal is invalid.")
                 revised["min_signal_score"] = score
             else:

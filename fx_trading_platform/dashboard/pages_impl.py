@@ -904,20 +904,30 @@ def _page_performance(st: Any, orch: TradingOrchestrator) -> None:
                        "A missed fill is an hour filled by the current policy and skipped by the variant.")
             st.dataframe(entries[1], hide_index=True, width="stretch")
     if compare_management and orch.symbol_mapper.get(bt_sym):
-        with st.spinner("Replaying management policies on matched entries"):
-            try:
-                st.session_state["management_comparison"] = (bt_sym, orch.compare_position_management(bt_sym))
-            except ValueError as exc:
-                st.warning(str(exc))
-    comparison = st.session_state.get("management_comparison")
-    if comparison and comparison[0] == bt_sym:
+        try:
+            orch.compare_position_management(bt_sym, background=True)
+            st.info("Matched replay queued. Refresh Performance to check completion.")
+        except ValueError as exc:
+            st.warning(str(exc))
+    job = getattr(orch, "_research_future", None)
+    if job and not job.done():
+        st.caption("Background research running. Any displayed results are from the last completed replay.")
+    elif job and job.exception():
+        st.warning(str(job.exception()))
+    comparison = orch.repository.latest_policy_comparison(bt_sym)
+    if comparison:
         with st.expander("Management policy comparison", expanded=True):
             st.caption("All policies replay identical dynamic fills and costs. Longer holds can overlap in this research comparison. "
                        "Runner proposals are shadow only. Extension success counts final fills beyond the prior TP. "
                        "Pullback stops use the last available closed candle. "
                        "A premature exit is a resolved case where holding the remaining volume to the current "
                        "broker SL or TP over the next 24 hours would have yielded more.")
-            st.dataframe(comparison[1], hide_index=True, width="stretch")
+            st.caption(f'BACKTEST · {comparison["policy"]} · {comparison["start"]} to {comparison["end"]}')
+            st.dataframe(comparison["metrics"], hide_index=True, width="stretch")
+            if comparison["groups"]:
+                st.dataframe(comparison["groups"], hide_index=True, width="stretch")
+                st.caption("Daily differences use UTC entry dates. End-of-history marks stay included. "
+                           "Intervals require 30 active dates. These comparisons cannot approve a change.")
     if run_backtest:
         if orch.symbol_mapper.get(bt_sym):
             with st.container(key="backtest_spinner"), st.spinner("Replaying closed historical candles"):
@@ -1083,6 +1093,7 @@ def _trade_management_settings(st: Any, orch: TradingOrchestrator) -> None:
             stop_step = b.number_input("Minimum SL improvement (ATR)", .01, 5., model.stop_improvement_atr, .05)
             buffer = a.number_input("Structure buffer (ATR)", .01, 3., model.structure_buffer_atr, .05)
         with st.expander("Monitoring and shadow runner"):
+            horizon = st.number_input("Post-exit observation hours", 1, 168, model.review_horizon_hours)
             poll = st.number_input("Position poll interval in seconds after restart", 3, 60, model.position_poll_seconds)
             latency = st.number_input("Estimated execution latency in seconds", 0., 60., model.runner_latency_seconds)
             room = st.number_input("Trailing room in ATR", .5, 5., model.runner_room_atr, .1)
@@ -1099,7 +1110,7 @@ def _trade_management_settings(st: Any, orch: TradingOrchestrator) -> None:
                 early_profit_exit_enabled=early_profit, early_loss_exit_enabled=early_loss,
                 require_heikin_ashi=ha, require_momentum=momentum,
                 expansion_approach_atr=approach, expansion_step_atr=extension_step, stop_improvement_atr=stop_step,
-                structure_buffer_atr=buffer, position_poll_seconds=poll, runner_latency_seconds=latency,
+                structure_buffer_atr=buffer, review_horizon_hours=horizon, position_poll_seconds=poll, runner_latency_seconds=latency,
                 runner_room_atr=room, runner_start_r=start, runner_giveback=giveback,
             )
             orch.repository.set_config("trade_management", updated.model_dump(), updated_by="dashboard")

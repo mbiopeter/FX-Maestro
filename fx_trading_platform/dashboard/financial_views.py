@@ -241,14 +241,16 @@ def _render_proposals(st: Any, orch: TradingOrchestrator) -> None:
                 if orch.settings.signals.enabled_strategies.get(cls.name)
             }}
             strategy = st.selectbox("Research parameter", list(parameters), format_func=parameters.__getitem__)
-            bars = st.number_input("M5 lookback bars", 500, 10000, 3500, 500)
+            bars = st.number_input("M5 lookback bars", 500, 60000, 3500, 500)
+            st.caption("The final 20% can be tested only once per instrument. Validation and test each need "
+                       "30 active dates. Short samples cannot support promotion.")
             submit = st.form_submit_button("Research configuration proposal")
         if submit:
-            with st.spinner("Replaying baseline and candidate across chronological windows"):
-                try:
-                    orch.research_configuration(symbol, bars, strategy=strategy)
-                except ValueError as exc:
-                    st.error(str(exc))
+            try:
+                orch.research_configuration(symbol, bars, strategy=strategy, background=True)
+                st.info("Research queued. Refresh Performance for the recorded proposal.")
+            except ValueError as exc:
+                st.error(str(exc))
     proposals = orch.repository.get_configuration_proposals()
     if not proposals:
         st.caption("No research proposals have been recorded.")
@@ -267,7 +269,9 @@ def _render_proposals(st: Any, orch: TradingOrchestrator) -> None:
                    "Candidate trades": row["candidate"]["total_trades"], "Baseline expectancy": row["baseline"]["expectancy"],
                    "Candidate expectancy": row["candidate"]["expectancy"],
                    "Baseline drawdown %": row["baseline"]["max_drawdown_pct"],
-                   "Candidate drawdown %": row["candidate"]["max_drawdown_pct"]} for row in proposal["evidence"]],
+                   "Candidate drawdown %": row["candidate"]["max_drawdown_pct"],
+                   "Paired dates": row.get("paired", {}).get("days"),
+                   "95% daily P&L change interval": row.get("paired", {}).get("interval")} for row in proposal["evidence"]],
                  hide_index=True, width="stretch")
     if proposal["status"] == "PENDING":
         with st.form(f"approve_financial_{key}"):

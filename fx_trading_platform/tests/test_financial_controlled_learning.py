@@ -26,9 +26,12 @@ def test_proposal_requires_approval_and_cannot_overwrite_changed_configuration(t
     repo = TradingRepository(settings.resolved_db_path)
     baseline = configuration_baseline(settings)
     metrics = BacktestMetrics("BACKTEST", "EURUSD", 30, 15, 15, 50, 1.1, 1, 30, .5, .4, .4, .1, 2, 10030)
-    report = WalkForwardReport("EURUSD", metrics, metrics, metrics)
+    dates = {name: {str(i + offset): 1 for i in range(30)}
+             for name, offset in (("train", 0), ("validation", 30), ("test", 60))}
+    report = WalkForwardReport("EURUSD", metrics, metrics, metrics, daily_net=dates)
     improved = replace(metrics, expectancy=2, net_profit=60, max_drawdown_pct=.4)
-    candidate = WalkForwardReport("EURUSD", improved, improved, improved)
+    candidate = WalkForwardReport("EURUSD", improved, improved, improved,
+                                  daily_net={name: {day: 2 for day in rows} for name, rows in dates.items()})
     at = datetime(2025, 2, 20, 12, tzinfo=timezone.utc)
     proposal = assess_proposal("EURUSD", at, at + timedelta(days=7), baseline, {"signal_settings": None},
                                report, candidate)

@@ -249,3 +249,19 @@ class QuantitativeAnalyst:
                      and sum(f.brier < f.baseline_brier for f in folds) >= 3)
         return CalibrationResult("logistic-score-v2", mode, as_of, float(beta[0]), float(beta[1]), tuple(folds),
                                  validated, score_range, interval, sample_size=len(data))
+
+
+def paired_daily_interval(baseline, candidate):
+    """Paired change in net totals per active UTC date, circular five-date block bootstrap."""
+    dates = sorted(set(baseline) | set(candidate))
+    if not dates:
+        return {"days": 0, "mean_delta": None, "interval": None}
+    changes = np.asarray([candidate.get(day, 0.) - baseline.get(day, 0.) for day in dates], dtype=float)
+    interval = None
+    n = len(dates)
+    if n >= 30:
+        starts = np.random.default_rng(20261213).integers(0, n, size=(2000, (n + 4) // 5))
+        indices = ((starts[:, :, None] + np.arange(5)) % n).reshape(2000, -1)[:, :n]
+        limits = np.quantile(changes[indices].mean(axis=1), (.025, .975))
+        interval = tuple(float(x) for x in limits)
+    return {"days": n, "mean_delta": float(changes.mean()), "interval": interval}

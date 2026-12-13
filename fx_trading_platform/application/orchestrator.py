@@ -28,10 +28,10 @@ from fx_trading_platform.economic_calendar import EconomicCalendarService
 from fx_trading_platform.execution import OrderExecutor
 from fx_trading_platform.financial_engineering.director import FinancialAnalysis, FinancialEngineerIntelligenceDirector
 from fx_trading_platform.financial_engineering.experience import (
-    decision_context, entry_experience, learn_setups, policy_version, similar_experience,
+    decision_context, entry_experience, learn_setups, management_lessons, policy_version, similar_experience,
 )
 from fx_trading_platform.financial_engineering.optimization import (
-    ConfigurationProposal, StrategyPeriodChange, assess_proposal, configuration_baseline,
+    StrategyPeriodChange, assess_proposal, configuration_baseline,
 )
 from fx_trading_platform.financial_engineering.reviews import review_trade
 from fx_trading_platform.fundamental_analysis import FundamentalAnalysisEngine
@@ -440,12 +440,38 @@ class TradingOrchestrator:
                 logger.exception("Could not archive replay research for %s", symbol)
         return result
 
-    def compare_position_management(self, symbol: str) -> list[dict]:
+    def _research_task(self, callback, background):
+        if not background:
+            return callback()
+        # Only immutable replay inputs cross this boundary. No worker calls MT5.
+        with self._scheduler_lock:
+            last = getattr(self, "_research_future", None)
+            if last and not last.done():
+                raise ValueError("A replay is already running.")
+            worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fx-research")
+            self._research_future = worker.submit(callback)
+            worker.shutdown(wait=False)
+            return self._research_future
+
+    def compare_position_management(self, symbol: str, *, background=False):
         self.reload_analysis_settings()
         frames, mapped, windows, context_at = self._replay_inputs(symbol)
-        engine = BacktestEngine(settings=self.settings.model_copy(deep=True), load_saved_settings=False)
-        results = engine.compare_management(frames, mapped.definition, mapped.spec, BacktestConfig(), windows, context_at)
-        return [{"Policy": policy, **management_metrics(result)} for policy, result in results.items()]
+        frozen = self.settings.model_copy(deep=True)
+        cfg = BacktestConfig()
+
+        def compare():
+            engine = BacktestEngine(settings=frozen, load_saved_settings=False)
+            results = engine.compare_management(frames, mapped.definition, mapped.spec, cfg, windows, context_at)
+            rows = [{"Policy": name, **management_metrics(result)} for name, result in results.items()]
+            candles = frames["M5"]
+            self.repository.save_policy_comparison(symbol, {
+                "mode": "BACKTEST", "symbol": symbol, "policy": policy_version(frozen),
+                "settings": configuration_baseline(frozen), "costs": asdict(cfg), "spec": asdict(mapped.spec),
+                "start": str(candles.timestamp.min()), "end": str(candles.timestamp.max()),
+                "metrics": rows, **management_lessons(results),
+            })
+            return rows
+        return self._research_task(compare, background)
 
     def compare_entry_policies(self, symbol: str) -> list[dict]:
         self.reload_analysis_settings()
@@ -505,9 +531,9 @@ class TradingOrchestrator:
             archive = self.repository.get_financial_archive(self.settings.trading_mode.value, definition.canonical, start, now)
         return frames, mapped, windows, archived_context_provider(definition.canonical, archive)
 
-    def research_configuration(self, symbol: str, research_bars: int = 3500, *, strategy: str | None = None) -> ConfigurationProposal:
-        if not 500 <= research_bars <= 10000:
-            raise ValueError("Research lookback must be between 500 and 10,000 M5 bars.")
+    def research_configuration(self, symbol: str, research_bars: int = 3500, *, strategy: str | None = None, background=False):
+        if not 500 <= research_bars <= 60000:
+            raise ValueError("Research lookback must be between 500 and 60,000 M5 bars.")
         self.reload_analysis_settings()
         base = self.settings.model_copy(deep=True)
         baseline = configuration_baseline(base)
@@ -532,15 +558,26 @@ class TradingOrchestrator:
         if candles is None or candles.empty:
             raise ValueError("M5 closed history is unavailable for research.")
         inputs = (frames, mapped.definition, mapped.spec, BacktestConfig(), windows, context_at)
-        reference = BacktestEngine(settings=base, load_saved_settings=False).walk_forward(*inputs)
-        candidate = BacktestEngine(settings=modified, load_saved_settings=False).walk_forward(*inputs)
-        proposal = assess_proposal(
-            mapped.definition.canonical, pd.Timestamp(candles.timestamp.min()).to_pydatetime(),
-            pd.Timestamp(candles.timestamp.max()).to_pydatetime(), baseline, stored, reference, candidate,
-            period_change=period_change,
-        )
-        self.repository.save_configuration_proposal(proposal)
-        return proposal
+        times = pd.to_datetime(candles.timestamp, utc=True).drop_duplicates().sort_values().reset_index(drop=True)
+        if len(times) < 5:
+            raise ValueError("Insufficient completed M5 bars.")
+        test_start = times.iloc[int(.8 * len(times))].to_pydatetime()
+        end = times.iloc[-1].to_pydatetime()
+
+        def research():
+            self.repository.reserve_holdout(mapped.definition.canonical, test_start, end, {
+                "baseline": baseline, "candidate": configuration_baseline(modified), "costs": asdict(inputs[3]),
+                "spec": asdict(mapped.spec), "split": [60, 20, 20], "method": "paired-days-v2",
+            })
+            reference = BacktestEngine(settings=base, load_saved_settings=False).walk_forward(*inputs)
+            candidate = BacktestEngine(settings=modified, load_saved_settings=False).walk_forward(*inputs)
+            proposal = assess_proposal(
+                mapped.definition.canonical, times.iloc[0].to_pydatetime(), end, baseline, stored,
+                reference, candidate, period_change=period_change,
+            )
+            self.repository.save_configuration_proposal(proposal)
+            return proposal
+        return self._research_task(research, background)
 
     def approve_research_proposal(self, proposal_id: str, *, confirmed: bool) -> None:
         with self._cycle_lock:
