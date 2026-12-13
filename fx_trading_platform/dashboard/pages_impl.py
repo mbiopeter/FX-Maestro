@@ -664,7 +664,6 @@ def _page_news_fundamental(st: Any, orch: TradingOrchestrator) -> None:
     news = orch.repository.get_recent_news(limit=30)
     _render_intelligence_calendar(st, rows, news)
 
-    _render_high_impact_cards(st, rows, news)
 
 
 
@@ -755,71 +754,6 @@ def _render_intelligence_calendar(st: Any, events: list[dict], news: list[dict])
                         for item in items:
                             if item["time"].date() == day and item["time"].hour == hour:
                                 _calendar_event(st, item)
-
-
-def _render_high_impact_cards(st: Any, events: list[dict], news: list[dict]) -> None:
-    st.markdown("#### High-Impact Briefing")
-    events = [event for event in events if event["importance"] == "HIGH"]
-    news = [article for article in news if article["importance"] == "HIGH"]
-    if not events and not news:
-        st.caption("No high-impact items in the current calendar or news feed.")
-        return
-
-    calendar, headlines = st.columns(2, gap="small")
-    for event in events:
-        currency = str(event["currency"])
-        actual, forecast = event.get("actual"), event.get("forecast")
-        direction = event.get("impact_direction")
-        if actual is None:
-            expectation = f" The consensus forecast is {forecast}." if forecast is not None else ""
-            impact = (
-                f"{currency} pairs may see wider spreads and faster price moves around the release."
-                f"{expectation} The actual reading and any revisions will help determine the direction."
-            )
-        elif direction in ("BULLISH", "BEARISH") and forecast is not None:
-            bias = "support" if direction == "BULLISH" else "put pressure on"
-            impact = (
-                f"The release came in at {actual} against a forecast of {forecast}. "
-                f"The platform's surprise model reads that as likely to {bias} {currency}. "
-                "Watch the price reaction for confirmation."
-            )
-        elif forecast is None:
-            impact = f"The reported reading was {actual}. A consensus forecast is unavailable to assess the surprise for {currency}."
-        else:
-            impact = f"The reported reading was {actual} against {forecast}. The platform found no clear directional surprise for {currency}."
-        with calendar.container(border=True, gap="xsmall"):
-            st.markdown(
-                f'<strong class="high-impact-title">{escape(currency)} · {escape(str(event["title"]))}</strong>',
-                unsafe_allow_html=True,
-            )
-            st.caption(_nairobi_time(event["scheduled_at"]))
-            st.text(impact)
-
-    for article in news:
-        assets = ", ".join(dict.fromkeys(
-            json.loads(article.get("currencies_json") or "[]")
-            + json.loads(article.get("instruments_json") or "[]")
-        ))
-        direction = article.get("expected_impact")
-        subject = assets or "the markets covered by the headline"
-        if direction == "BULLISH":
-            impact = f"The feed flags potential support for {subject}."
-        elif direction == "BEARISH":
-            impact = f"The feed flags potential downward pressure on {subject}."
-        elif direction == "MIXED":
-            impact = f"The feed indicates mixed effects for {subject}. Price swings may increase as traders react."
-        else:
-            impact = f"The feed provides no directional bias for {subject}. Watch for a price or volatility reaction."
-        with headlines.container(border=True, gap="xsmall"):
-            st.markdown(
-                f'<strong class="high-impact-title">{escape(str(article["title"]))}</strong>',
-                unsafe_allow_html=True,
-            )
-            st.caption(f'{article["source"]} · {_nairobi_time(article["published_at"])}')
-            summary = str(article.get("summary") or "").strip()
-            if summary and summary != article["title"]:
-                st.text(summary)
-            st.text(impact)
 
 
 def _page_open_positions(st: Any, orch: TradingOrchestrator, *, show_chart: bool = True) -> None:
