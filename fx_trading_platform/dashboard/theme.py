@@ -64,8 +64,8 @@ SHELL_CSS = """
     }
     .st-key-expanded_chart .st-key-expand_chart_workspace {
         position: absolute;
-        top: 48px;
-        right: 8px;
+        top: 2px;
+        right: 44px;
         z-index: 1;
     }
     .st-key-expanded_chart .st-key-expand_chart_workspace button {
@@ -93,6 +93,23 @@ SHELL_CSS = """
     .stApp:has(.st-key-workspace_tradingview) .st-key-terminal_chrome {
         position: fixed;
         inset: 0 0 auto;
+    }
+    /* Keep the scrolling chart toolbar accessible on narrow phones. */
+    @media (max-width: 640px) {
+        .stApp:has(.st-key-workspace_tradingview) .st-key-terminal_chrome .st-key-terminal_nav {
+            padding-right: 3.25rem;
+            anchor-name: --workspace-nav;
+        }
+        .st-key-expanded_chart:has(.st-key-workspace_tradingview) {
+            z-index: 21;
+            overflow: visible;
+        }
+        .st-key-expanded_chart .st-key-expand_chart_workspace {
+            position: fixed;
+            top: anchor(--workspace-nav center, 30px);
+            transform: translateY(-50%);
+            right: 8px;
+        }
     }
     .st-key-expanded_chart [data-testid="stPlotlyChart"] {
         height: var(--expanded-chart-height) !important;
