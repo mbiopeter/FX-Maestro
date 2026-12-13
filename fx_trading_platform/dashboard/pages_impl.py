@@ -825,6 +825,27 @@ def _page_open_positions(st: Any, orch: TradingOrchestrator, *, show_chart: bool
         )
 
 
+def _management_outcome(trade):
+    events = trade.management_history
+    initial = events[0] if events else {}
+    actions = [e["decision"] for e in events if e.get("status") == "SIMULATED"]
+    stop = next((a["stop"] for a in reversed(actions) if a.get("stop")), trade.sl_price)
+    return {
+        "Entry": trade.entry_time, "Initial SL": trade.sl_price, "Final SL": stop,
+        "Initial TP": initial.get("initial_target"), "Final TP": trade.tp_price,
+        "Final stop R (gross)": round((stop - trade.entry_price) / (trade.entry_price - trade.sl_price), 2)
+        if trade.entry_price != trade.sl_price else None,
+        "Shadow runner eligible": events[-1].get("runner_eligible") if events else None,
+        "Continuation bars": events[-1].get("continuation_bars") if events else None,
+        "Realized R": trade.r_multiple, "Peak R": round(trade.highest_r, 2),
+        "Captured (%)": round(100 * trade.r_multiple / trade.highest_r, 1) if trade.highest_r else None,
+        "Giveback R": round(max(0., trade.highest_r - trade.r_multiple), 2),
+        "Simulated extensions": sum(a["action"] == "EXPAND_TARGET" for a in actions),
+        "Last momentum": events[-1].get("condition") if events else None, "Exit": trade.exit_reason,
+        "Last action reason": actions[-1].get("reason") if actions else None,
+    }
+
+
 def _page_performance(st: Any, orch: TradingOrchestrator) -> None:
     st.subheader("Performance Analytics")
     mode_sel = st.selectbox("Execution Ledger", ["DEMO", "LIVE"])
@@ -883,7 +904,7 @@ def _page_performance(st: Any, orch: TradingOrchestrator) -> None:
                        "A missed fill is an hour filled by the current policy and skipped by the variant.")
             st.dataframe(entries[1], hide_index=True, width="stretch")
     if compare_management and orch.symbol_mapper.get(bt_sym):
-        with st.spinner("Replaying both management policies on the same history"):
+        with st.spinner("Replaying management policies on matched entries"):
             try:
                 st.session_state["management_comparison"] = (bt_sym, orch.compare_position_management(bt_sym))
             except ValueError as exc:
@@ -891,7 +912,9 @@ def _page_performance(st: Any, orch: TradingOrchestrator) -> None:
     comparison = st.session_state.get("management_comparison")
     if comparison and comparison[0] == bt_sym:
         with st.expander("Management policy comparison", expanded=True):
-            st.caption("Same data, costs and entry settings. Exit timing can change subsequent entries. "
+            st.caption("All policies replay identical dynamic fills and costs. Longer holds can overlap in this research comparison. "
+                       "Runner proposals are shadow only. Extension success counts final fills beyond the prior TP. "
+                       "Pullback stops use the last available closed candle. "
                        "A premature exit is a resolved case where holding the remaining volume to the current "
                        "broker SL or TP over the next 24 hours would have yielded more.")
             st.dataframe(comparison[1], hide_index=True, width="stretch")
@@ -916,6 +939,9 @@ def _page_performance(st: Any, orch: TradingOrchestrator) -> None:
             if breakdown:
                 with st.expander("Backtest Strategy Breakdown"):
                     st.markdown(_detail_fields(breakdown), unsafe_allow_html=True)
+            if res.trades:
+                with st.expander("Position management at exit"):
+                    st.dataframe([_management_outcome(t) for t in res.trades], hide_index=True, width="stretch")
             if res.thesis_comparisons:
                 with st.expander("Setup thesis exit comparison"):
                     st.caption("Same historical entries. Each row compares the first exit disagreement or a tightened stop "
@@ -1056,6 +1082,13 @@ def _trade_management_settings(st: Any, orch: TradingOrchestrator) -> None:
             extension_step = a.number_input("Minimum TP expansion (ATR)", .01, 5., model.expansion_step_atr, .05)
             stop_step = b.number_input("Minimum SL improvement (ATR)", .01, 5., model.stop_improvement_atr, .05)
             buffer = a.number_input("Structure buffer (ATR)", .01, 3., model.structure_buffer_atr, .05)
+        with st.expander("Monitoring and shadow runner"):
+            poll = st.number_input("Position poll interval in seconds after restart", 3, 60, model.position_poll_seconds)
+            latency = st.number_input("Estimated execution latency in seconds", 0., 60., model.runner_latency_seconds)
+            room = st.number_input("Trailing room in ATR", .5, 5., model.runner_room_atr, .1)
+            start = st.number_input("Start retention at peak R", .5, 5., model.runner_start_r, .1)
+            giveback = st.number_input("Giveback coefficient", .1, 1., model.runner_giveback, .05)
+            st.caption("Runner settings affect research proposals and replay only.")
         if st.form_submit_button("Save trade management settings", type="primary"):
             updated = type(model)(
                 reversal_enabled=enabled, reversal_confidence=threshold,
@@ -1066,7 +1099,8 @@ def _trade_management_settings(st: Any, orch: TradingOrchestrator) -> None:
                 early_profit_exit_enabled=early_profit, early_loss_exit_enabled=early_loss,
                 require_heikin_ashi=ha, require_momentum=momentum,
                 expansion_approach_atr=approach, expansion_step_atr=extension_step, stop_improvement_atr=stop_step,
-                structure_buffer_atr=buffer,
+                structure_buffer_atr=buffer, position_poll_seconds=poll, runner_latency_seconds=latency,
+                runner_room_atr=room, runner_start_r=start, runner_giveback=giveback,
             )
             orch.repository.set_config("trade_management", updated.model_dump(), updated_by="dashboard")
             orch.reload_analysis_settings()

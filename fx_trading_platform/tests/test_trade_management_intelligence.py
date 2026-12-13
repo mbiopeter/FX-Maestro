@@ -332,6 +332,8 @@ def test_dynamic_confirmed_exit_before_broker_stop(inputs, losing, direction):
     confirmed, live = decisions
     assert confirmed.management == live.management  # DEMO/replay shadow has no authority over orders.
     assert confirmed.management.action == ("THESIS_EXIT" if losing else "REVERSAL")
+    assert confirmed.references["runner_shadow"]["proposal"]["action"] == confirmed.management.action
+    assert confirmed.references["runner_shadow"]["condition"] == "Confirmed reversal"
     assert confirmed.management.current_r == pytest.approx(-.55 if losing else 4.8)
     assert side * (position.quote - stop) > 0
 
@@ -488,5 +490,8 @@ def test_gold_runner_respects_spread_costs_and_protection(inputs, side):
     assert report.management.action == "EXPAND_TARGET"
     assert report.references["runner_shadow"]["protected_r"] == pytest.approx(5.975)
     assert 7.9 < side * (report.management.stop - entry) / 10 < 8
+    shock = assess(15, True, replace(position, quote=quote - side * 2.1))
+    assert not shock.references["runner_shadow"]["active"]
+    assert shock.management.action not in {"EXPAND_TARGET", "REVERSAL"}
     assert assess(15, True, replace(position, target=quote + side * .05)).management.action == "HOLD"
     assert assess(15, True, replace(position, quote=position.current_sl)).management.action == "HOLD"

@@ -319,6 +319,23 @@ def render_thesis_health(st: Any, orch: TradingOrchestrator) -> None:
             st.write(decision["reason"])
             st.caption(f'Current result {decision["current_r"]:+.2f}R · SL {assessment["stop"]:g} · TP {assessment["target"]:g}')
         reference = assessment.get("references", {})
+        runner = reference.get("runner_shadow")
+        if runner:
+            proposal = runner["proposal"]
+            capture = runner["capture_pct"]
+            label = "Active" if runner["active"] else "Inactive"
+            st.markdown(f'**Runner research · {label} · {runner["condition"]}**')
+            st.caption(f'Initial SL {entry["initial_sl"]:g} · Initial recorded TP {entry["recorded_tp"]:g} · '
+                       f'Peak {runner["peak_r"]:.2f}R · Giveback {runner["giveback_r"]:.2f}R · '
+                       f'Protected after negative swap {runner["protected_r"]:+.2f}R')
+            if capture is not None:
+                st.caption(f'Current price move retains {capture:.1f}% of observed peak before fees.')
+            votes = ", ".join(v.replace("_", " ") for v in runner["evidence"]) or "no aligned signals"
+            st.caption(f'Continuation {runner["strength"]}/100 · {runner["confirmations"]} confirming bars · {votes}')
+            st.write(f'Shadow only · {proposal["action"]} · {proposal["reason"]}')
+            if proposal["stop"] or proposal["target"]:
+                st.caption(f'Proposed SL {proposal["stop"] or assessment["stop"]:g} · '
+                           f'{runner.get("objective_type", "Existing")} TP {proposal["target"] or assessment["target"]:g}')
         if "protected_r" in reference:
             st.caption(f'Highest {reference["highest_r"]:+.2f}R | Lowest {reference["lowest_r"]:+.2f}R | '
                        f'Current stop {reference["protected_r"]:+.2f}R relative to entry')

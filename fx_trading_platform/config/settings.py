@@ -118,7 +118,7 @@ class SignalSettings(BaseModel):
 
 class TradeManagementSettings(BaseModel):
     position_poll_seconds: int = Field(default=10, ge=3, le=60)
-    runner_latency_seconds: float = Field(default=2, ge=0, le=60)
+    runner_latency_seconds: float = Field(default=2.0, ge=0, le=60)
     runner_room_atr: float = Field(default=1.6, ge=.5, le=5)
     runner_start_r: float = Field(default=1.5, ge=.5, le=5)
     runner_giveback: float = Field(default=.35, ge=.1, le=1)

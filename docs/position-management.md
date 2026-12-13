@@ -2,7 +2,7 @@
 
 ## Operator guide
 
-Open **Positions → Open position thesis and management** and select a bot-managed position. The panel shows its last observed health, evidence confidence, proposed action, originally recorded entry and risk, current market context, and broker management history. A proposed action appears separately from a broker-confirmed change. Position intelligence runs on the existing scan and reconciliation cadence.
+Open **Positions → Open position thesis and management** and select a bot-managed position. The panel shows its last observed health, evidence confidence, proposed action, originally recorded entry and risk, current market context, and broker management history. A proposed action appears separately from a broker-confirmed change. The full scan and a separate position poll share the same execution lease.
 
 Adaptive management, dynamic management, break-even, reversal exits, partial take-profit and all confirmation options default to enabled. Existing saved switches keep their values. Already open trades retain their broker bracket until a qualified management decision changes it. Positions tracked before the upgrade can have incomplete entry evidence.
 
@@ -43,9 +43,30 @@ ATR measures typical price movement. One R represents the original risk distance
 - **Exit before the bracket when confirmed.** A favourable move of at least one M5 ATR can arm profitable reversal monitoring. Completed candles must meet the confidence and evidence requirements before a close. When Heikin-Ashi confirmation is enabled, each qualifying M5 candle needs an opposing Heikin-Ashi body at least 0.15 M5 ATR wide. A shrinking body and a long wick in the trade direction flag exhaustion and pause target expansion. The exhaustion candle does not count as a reversal confirmation. A losing exit additionally requires invalidation of verified entry or scenario structure. If the only verified boundary is the original stop, there may be no defensible early thesis exit.
 - **Verify with MT5.** A pending or uncertain request blocks further mutations for that position. Both prices in a combined amendment must match the broker read-back before it counts as confirmed.
 
-The Positions panel shows the original and current bracket, current and observed highest and lowest R, protection, adjustment counts, evidence and the broker outcome. R uses original risk. Live excursions reflect executable quotes observed on normal scans. Replay also includes intrabar extremes for bars the position survived.
+The Positions panel shows the original and current bracket, current and observed highest and lowest R, protection, adjustment counts, evidence and the broker outcome. R uses original risk. Live excursions reflect executable quotes observed on scans and position polls. Replay also includes intrabar extremes for bars the position survived.
 
-**Performance > Compare Management Policies** runs both policies against the same historical inputs, settings and costs. It shows realised R, profit factor, drawdown, win rate, MFE capture and the frequency of earlier exits where the current broker bracket would have returned more over the next 24 hours. Unresolved cases stay outside the rate denominator.
+## Monitoring and runner research
+
+The scheduler polls every 10 seconds by default. Set 3–60 seconds under **Trade Management → Monitoring and shadow runner** and restart the engine to reschedule. During a long scan, the scan itself services due polls between instruments. A blocking call can still delay a poll. The running engine applies its existing management policy to executable bid for BUY and ask for SELL. The poll refreshes expired completed frames for held instruments, rechecks the calendar and reuses fresh analyses. It drops cached signal votes when rebuilding the market context. A disconnected terminal, unavailable account, stale data or unverified intent cannot authorize a new order. Repeated quotes on one M5 candle cannot accumulate confirmations.
+
+**Runner proposals are research only.** Positions shows what the adaptive runner would do against the actual broker bracket. Only the ordinary management decision reaches the executor. A shadow proposal never updates a confirmed extension count. The existing append-only intent history records the before and verified after prices. Added fields use the existing JSON assessment and state with defaults for older records. Recovered legacy trades may lack their original target or entry evidence.
+
+The runner requires a profitable trade, healthy thesis, aligned higher timeframe, directional structure and consecutive closed M5 advances with efficient Heikin-Ashi bodies, MACD, RSI, ADX and directional confirmation. An opposing sweep or structural break can suspend expansion. Divergence here means an advancing close with both MACD histogram and RSI deteriorating. Exhaustion or a pullback alone does not confirm reversal. Confirmed exits and break-even retain priority.
+
+- The approach window adds momentum and estimated travel during the poll and execution delay to the ATR setting. The default delay assumption is two seconds. There is no guarantee that an amendment can beat a broker fill.
+- A buffered H1, H4 or D1 swing, liquidity level or zone comes first. If none qualifies, a projected increment uses ATR, capped volatility expansion and up to three recent directional close changes. The candidate can extend again on another confirmed bar without an R ceiling.
+- From 1.5R peak by default, adaptive retention allows 0.35 times the square root of peak R in R units, subject to at least 1.6 ATR of room or broker clearance. The ATR alternative uses just that floor. Weakening reduces the volatility allowance by a quarter. An eligible confirmed swing can improve protection. An existing tighter stop stays in place. Strong continuation defers discretionary partial exits.
+- Peak and current price R use the original stop distance. Capture divides current R by peak R. A stop estimate includes known negative swap in live shadow and modeled commission, adverse swap and exit slippage in replay. Actual gaps, fees, partial fills and changing tick values can change realized results.
+
+## Matched historical comparison
+
+**Performance → Compare Management Policies** copies each dynamic fill, including volume, risk, initial bracket and thesis, into independent adaptive, runner and ATR runner replays. Each variant uses the same history and cost settings. Longer holds can overlap. Drawdown combines their time-aligned equity changes without reapplying portfolio limits to hypothetical overlapping entries. Use this as an exit comparison only. The normal portfolio simulation and entry controls are unchanged.
+
+Decisions use completed history and the next M5 open after checking opening gaps. Intrabar extremes cannot trigger amendments. Ambiguous bars hit the stop first. Extension success counts each simulated expansion whose final exit price beats its prior TP. Pullback stops use the last available momentum classification. Exceptional winners contribute their net realized R at 5R or above. Giveback compares gross peak price R to net realized R for trades with positive excursion. A premature exit means the prior bracket would have yielded more within 24 hours among resolved cases. Missing outcomes are excluded from that rate.
+
+### Local diagnostic, December 2026
+
+The cached EURUSD sample contained 634 M5 bars from December 9–11 UTC. Default replay without external context produced zero qualifying entries. As a separate mechanical check, both directions were injected at zero-based M5 rows 150 through 600 in steps of 90 with 0.10 lot, five pips of risk and a 2R target. The assumed five-digit contract used a USD 1 tick per lot, two-point minimum stop, prior spread and default replay costs. Across 12 hypothetical fills, the dynamic policy totaled −7.45R and both runners totaled −8.01R. One earlier stop accounted for the difference. No target was extended. These probes test execution behavior and provide no basis for promotion. Evaluate longer out-of-sample histories across instruments, regimes, costs and broker conditions before considering any live change.
 
 ## Setup-specific thesis comparison
 

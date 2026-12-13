@@ -437,7 +437,9 @@ class BacktestEngine:
             pos.volume = round(pos.volume - volume, 8)
             if pos.volume == 0:
                 pos.management_history.append({"at": at.isoformat(), "position_volume": volume,
-                                               "condition": pos.management.momentum_condition})
+                                               "condition": pos.management.momentum_condition,
+                                               "runner_eligible": pos.management.runner_active,
+                                               "continuation_bars": pos.management.runner_bars})
                 net = pos.gross + pos.commission + pos.swap
                 trades.append(BacktestTrade(
                     defn.canonical, pos.strategy, pos.direction, pos.opened.isoformat(), at.isoformat(),
