@@ -683,6 +683,7 @@ def _calendar_event(st: Any, item: dict) -> None:
     icon = {"HIGH": "🔴", "MEDIUM": "🟠", "LOW": "🟢"}.get(impact, "⚪")
     symbol = "📊" if kind == "Economic" else "📰"
     with st.popover(f'{symbol} {time:%H:%M} {icon} {record.get("title", "Untitled")}', use_container_width=True, key=item["key"]):
+        st.markdown('<span class="calendar-event-detail-marker"></span>', unsafe_allow_html=True)
         st.markdown(f'**{escape(str(record.get("title") or "Untitled"))}**')
         st.caption(f'{kind} · {time:%d %b %Y, %H:%M} EAT · {impact or "Unspecified impact"}')
         if kind == "Economic":
@@ -737,6 +738,12 @@ def _render_intelligence_calendar(st: Any, events: list[dict], news: list[dict])
             padding: .2rem; min-height: 2.7rem; align-self: stretch;
         }
         .st-key-intelligence_calendar_grid { overflow-x: auto; }
+        [data-baseweb="popover"]:has(.calendar-event-detail-marker),
+        [data-baseweb="popover"]:has(.calendar-event-detail-marker) *,
+        [data-testid="stPopoverBody"]:has(.calendar-event-detail-marker),
+        [data-testid="stPopoverBody"]:has(.calendar-event-detail-marker) * {
+            border-radius: 0 !important;
+        }
     </style>""", unsafe_allow_html=True)
     with st.container(height=600, border=True, key="intelligence_calendar_grid"):
         header = st.columns([1] + [3] * 7, gap=None)
