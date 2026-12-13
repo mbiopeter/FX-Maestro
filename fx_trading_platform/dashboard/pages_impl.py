@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 import plotly.graph_objects as go
+import streamlit.components.v1 as components
 
 from fx_trading_platform.application.orchestrator import TradingOrchestrator
 from fx_trading_platform.config.instruments import get_instrument_definition
@@ -677,31 +678,82 @@ def _calendar_items(events: list[dict], news: list[dict]) -> list[dict]:
     return sorted(items, key=lambda item: item["time"])
 
 
-def _calendar_event(st: Any, item: dict) -> None:
-    record, kind, time = item["record"], item["kind"], item["time"]
-    impact = str(record.get("importance") or "").upper()
-    icon = {"HIGH": "🔴", "MEDIUM": "🟠", "LOW": "🟢"}.get(impact, "⚪")
-    symbol = "📊" if kind == "Economic" else "📰"
-    with st.popover(f'{symbol} {time:%H:%M} {icon} {record.get("title", "Untitled")}', use_container_width=True, key=item["key"]):
-        st.markdown('<span class="calendar-event-detail-marker"></span>', unsafe_allow_html=True)
-        st.markdown(f'**{escape(str(record.get("title") or "Untitled"))}**')
-        st.caption(f'{kind} · {time:%d %b %Y, %H:%M} EAT · {impact or "Unspecified impact"}')
-        if kind == "Economic":
-            details = {"Currency": record.get("currency"), "Impact": record.get("importance"),
-                       "Forecast": record.get("forecast"), "Previous": record.get("previous"),
-                       "Actual": record.get("actual"), "Direction": record.get("impact_direction")}
-        else:
-            try:
-                currencies = ", ".join(json.loads(record.get("currencies_json") or "[]"))
-            except (TypeError, ValueError):
-                currencies = ""
-            details = {"Currency": currencies, "Impact": record.get("importance"),
-                       "Source": record.get("source"), "Sentiment": record.get("sentiment"),
-                       "Expected impact": record.get("expected_impact")}
-        for label, value in details.items():
-            if value is not None and value != "":
-                st.write(f"{label}: {value}")
 
+def _calendar_event_details(item: dict) -> dict:
+    record, kind, time = item["record"], item["kind"], item["time"]
+    if kind == "Economic":
+        details = {"Currency": record.get("currency"), "Impact": record.get("importance"),
+                   "Forecast": record.get("forecast"), "Previous": record.get("previous"),
+                   "Actual": record.get("actual"), "Direction": record.get("impact_direction")}
+    else:
+        try:
+            currencies = ", ".join(json.loads(record.get("currencies_json") or "[]"))
+        except (TypeError, ValueError):
+            currencies = ""
+        details = {"Currency": currencies, "Impact": record.get("importance"),
+                   "Source": record.get("source"), "Sentiment": record.get("sentiment"),
+                   "Expected impact": record.get("expected_impact")}
+    return {"title": str(record.get("title") or "Untitled"),
+            "subtitle": f"{kind} · {time:%d %b %Y, %H:%M} EAT",
+            "details": {key: str(value) for key, value in details.items() if value is not None and value != ""}}
+
+
+def _calendar_table(days: list, items: list[dict]) -> str:
+    """Build a semantic weekly table; event data is escaped before embedding."""
+    headers = "".join(f'<th scope="col">{day:%a %d %b}</th>' for day in days)
+    cells = []
+    for hour in range(24):
+        row = [f'<tr><th scope="row">{hour:02d}:00</th>']
+        for day in days:
+            buttons = []
+            for index, item in enumerate(items):
+                if item["time"].date() == day and item["time"].hour == hour:
+                    impact = str(item["record"].get("importance") or "").upper()
+                    icon = {"HIGH": "🔴", "MEDIUM": "🟠", "LOW": "🟢"}.get(impact, "⚪")
+                    symbol = "📊" if item["kind"] == "Economic" else "📰"
+                    title = escape(str(item["record"].get("title") or "Untitled"))
+                    buttons.append(f'<button type="button" class="event" data-event="{index}">{symbol} {item["time"]:%H:%M} {icon} {title}</button>')
+            row.append('<td>' + ''.join(buttons) + '</td>')
+        cells.append(''.join(row) + '</tr>')
+    data = json.dumps([_calendar_event_details(item) for item in items], ensure_ascii=True).replace('<', chr(92) + 'u003c')
+    return """<!doctype html><html><head><meta name="color-scheme" content="light dark"><style>
+        :root { color-scheme: light dark; font-family: "Segoe UI", sans-serif;
+            --bg: light-dark(#fff, #15181d); --text: light-dark(#182331, #ecedf0);
+            --line: light-dark(#d1d8e0, #343941); --button: light-dark(#f7f8fa, #252a30); }
+        * { box-sizing: border-box; border-radius: 0; }
+        body { margin: 0; background: var(--bg); color: var(--text); }
+        .scroll { height: 590px; overflow: auto; border: 1px solid var(--line); }
+        table { border-collapse: collapse; table-layout: fixed; width: 100%; min-width: 850px; font-size: .8rem; }
+        th, td { border: 1px solid var(--line); padding: .25rem; text-align: left; vertical-align: top; }
+        th:first-child { width: 5%; } thead th { position: sticky; top: 0; background: var(--bg); z-index: 1; }
+        tbody tr { height: 2.7rem; } tbody th { font-weight: normal; white-space: nowrap; }
+        .event { display: block; width: 100%; text-align: left; margin: 0 0 .2rem; padding: .25rem;
+            background: var(--button); color: var(--text); border: 1px solid var(--line); cursor: pointer;
+            overflow-wrap: anywhere; font: inherit; }
+        .event:focus-visible, .close:focus-visible { outline: 2px solid #ff2e93; }
+        dialog { width: min(30rem, 90vw); max-height: 80vh; overflow: auto; border: 1px solid var(--line);
+            background: var(--bg); color: var(--text); padding: 1rem; }
+        dialog::backdrop { background: #0008; } dialog h2 { font-size: 1rem; margin: 0 2rem .5rem 0; }
+        .close { float: right; color: var(--text); background: var(--button); border: 1px solid var(--line); cursor: pointer; }
+        #subtitle { opacity: .75; } dt { font-weight: 600; } dd { margin: .2rem 0 .7rem; overflow-wrap: anywhere; }
+    </style></head><body><div class="scroll"><table><thead><tr><th scope="col">EAT</th>""" + headers + """</tr></thead><tbody>""" + ''.join(cells) + """</tbody></table></div>
+    <dialog aria-labelledby="event-title"><button class="close" type="button" aria-label="Close">✕</button>
+    <h2 id="event-title"></h2><p id="subtitle"></p><dl id="details"></dl></dialog><script>
+    const events = """ + data + """;
+    const dialog = document.querySelector('dialog');
+    document.querySelectorAll('.event').forEach(button => button.addEventListener('click', () => {
+        const event = events[Number(button.dataset.event)];
+        document.querySelector('#event-title').textContent = event.title;
+        document.querySelector('#subtitle').textContent = event.subtitle;
+        const details = document.querySelector('#details'); details.replaceChildren();
+        Object.entries(event.details).forEach(([label, value]) => {
+            const dt = document.createElement('dt'), dd = document.createElement('dd');
+            dt.textContent = label; dd.textContent = value; details.append(dt, dd);
+        });
+        dialog.showModal();
+    }));
+    document.querySelector('.close').addEventListener('click', () => dialog.close());
+    </script></body></html>"""
 
 
 def _render_intelligence_calendar(st: Any, events: list[dict], news: list[dict]) -> None:
@@ -725,39 +777,7 @@ def _render_intelligence_calendar(st: Any, events: list[dict], news: list[dict])
     start = selected - timedelta(days=selected.weekday())
     days = [start + timedelta(days=i) for i in range(7)]
     st.markdown(f"**{start:%d %b %Y} – {days[-1]:%d %b %Y}**")
-    # Keep a readable seven-day grid on narrow screens via horizontal scrolling.
-    st.markdown("""<style>
-        .st-key-intelligence_calendar_grid [data-testid="stVerticalBlock"] { gap: 0; }
-        .st-key-intelligence_calendar_grid [data-testid="stHorizontalBlock"] {
-            min-width: 850px; flex-wrap: nowrap; gap: 0; align-items: stretch;
-            border-bottom: 1px solid var(--line, #a9a2b7);
-        }
-        .st-key-intelligence_calendar_grid [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
-            box-sizing: border-box;
-            border-right: 1px solid var(--line, #a9a2b7);
-            padding: .2rem; min-height: 2.7rem; align-self: stretch;
-        }
-        .st-key-intelligence_calendar_grid { overflow-x: auto; }
-        [data-baseweb="popover"]:has(.calendar-event-detail-marker),
-        [data-baseweb="popover"]:has(.calendar-event-detail-marker) *,
-        [data-testid="stPopoverBody"]:has(.calendar-event-detail-marker),
-        [data-testid="stPopoverBody"]:has(.calendar-event-detail-marker) * {
-            border-radius: 0 !important;
-        }
-    </style>""", unsafe_allow_html=True)
-    with st.container(height=600, border=True, key="intelligence_calendar_grid"):
-        header = st.columns([1] + [3] * 7, gap=None)
-        header[0].caption("EAT")
-        for col, day in zip(header[1:], days):
-            col.markdown(f"**{day:%a %d %b}**")
-        for hour in range(24):
-            cols = st.columns([1] + [3] * 7, gap=None)
-            cols[0].caption(f"{hour:02d}:00")
-            for col, day in zip(cols[1:], days):
-                with col:
-                    for item in items:
-                        if item["time"].date() == day and item["time"].hour == hour:
-                            _calendar_event(st, item)
+    components.html(_calendar_table(days, items), height=600, scrolling=False)
 
 
 def _page_open_positions(st: Any, orch: TradingOrchestrator, *, show_chart: bool = True) -> None:
