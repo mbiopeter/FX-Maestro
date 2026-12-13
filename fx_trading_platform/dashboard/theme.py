@@ -56,6 +56,44 @@ SHELL_CSS = """
         container-type: size;
         --expanded-chart-height: max(8rem, calc(100cqh - 5.5rem));
     }
+    .st-key-expanded_chart:has(.st-key-workspace_tradingview) {
+        top: anchor(--terminal-ticker bottom, 6rem);
+        bottom: env(safe-area-inset-bottom, 0px);
+        padding: 0;
+        overflow: hidden;
+    }
+    .st-key-expanded_chart .st-key-expand_chart_workspace {
+        position: absolute;
+        top: 48px;
+        right: 8px;
+        z-index: 1;
+    }
+    .st-key-expanded_chart .st-key-expand_chart_workspace button {
+        width: 36px;
+        height: 36px;
+        padding: 0;
+        color: #e0e3eb;
+        background: #1e222dee;
+        border: 1px solid #434651;
+        box-shadow: 0 2px 6px #0004;
+    }
+    .st-key-expanded_chart .st-key-expand_chart_workspace button:hover {
+        background: #363a45;
+        color: white;
+    }
+    .st-key-expanded_chart .st-key-expand_chart_workspace button [data-testid="stMarkdownContainer"] {
+        position: absolute;
+        clip-path: inset(50%);
+        width: 1px;
+        height: 1px;
+    }
+    .stApp:has(.st-key-workspace_tradingview) .workstation-footer {
+        display: none;
+    }
+    .stApp:has(.st-key-workspace_tradingview) .st-key-terminal_chrome {
+        position: fixed;
+        inset: 0 0 auto;
+    }
     .st-key-expanded_chart [data-testid="stPlotlyChart"] {
         height: var(--expanded-chart-height) !important;
     }
@@ -127,6 +165,7 @@ SHELL_CSS = """
         }
     }
     .terminal-ticker {
+        anchor-name: --terminal-ticker;
         overflow: hidden; border-block: 1px solid var(--line, #a9a2b7);
         background: var(--panel, Canvas); font: .77rem var(--mono, monospace); color: var(--ink, CanvasText);
     }

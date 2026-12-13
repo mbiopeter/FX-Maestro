@@ -1,4 +1,4 @@
-"""Local TradingView charts backed exclusively by MT5 and recorded trade data."""
+"""Local broker charts and the hosted TradingView overview workspace."""
 
 from contextlib import contextmanager
 from functools import lru_cache
@@ -168,13 +168,76 @@ def _chart_component():
 
 def render_price_chart(bars: pd.DataFrame, *, key: str, height: int, dark: bool | None = None,
                        trade: dict | None = None, plan: dict | None = None,
-                       analysis: dict | None = None, show_layers: bool = False) -> None:
+                       analysis: dict | None = None, show_layers: bool = False,
+                       panel: bool = True) -> None:
     data = chart_data(bars, height=height, dark=dark, trade=trade, plan=plan,
                       analysis=analysis, show_layers=show_layers)
     import streamlit as st
 
-    with chart_panel(st, key):
+    if panel:
+        with chart_panel(st, key):
+            _chart_component()(data=data, key=key, height="content")
+    else:
         _chart_component()(data=data, key=key, height="content")
+
+
+@lru_cache(maxsize=1)
+def _tradingview_component():
+    """Hosted advanced chart, with TradingView's own tools and market feed."""
+    import streamlit as st
+
+    return st.components.v2.component(
+        "fx_tradingview_advanced_chart",
+        isolate_styles=False,
+        html='<div class="fx-chart-viewport"><div class="tradingview-widget-container"></div></div>'
+             '<div class="fx-tradingview-error" role="status" hidden>TradingView could not load. Check your internet connection or open '
+             '<a href="https://www.tradingview.com/chart/" target="_blank" rel="noopener noreferrer">TradingView</a>.</div>',
+        css="""
+            /* TradingView sets its own container to 100% on load. Give it a definite parent height. */
+            .fx-chart-viewport { height: 100cqh; width: 100%; }
+            .tradingview-widget-container,
+            .tradingview-widget-container__widget { height: 100%; width: 100%; }
+            .fx-tradingview-error { padding: .75rem; }
+        """,
+        js="""
+            export default function render({ parentElement, data }) {
+                const container = parentElement.querySelector('.tradingview-widget-container');
+                const error = parentElement.querySelector('.fx-tradingview-error');
+                const signature = JSON.stringify(data);
+                if (container.dataset.signature === signature) return;
+                container.dataset.signature = signature;
+                container.parentElement.hidden = false;
+                error.hidden = true;
+                container.replaceChildren();
+                const target = document.createElement('div');
+                target.className = 'tradingview-widget-container__widget';
+                container.append(target);
+                const script = document.createElement('script');
+                script.async = true;
+                script.src = 'https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js';
+                script.textContent = JSON.stringify({
+                    autosize: true, symbol: data.symbol, interval: data.interval,
+                    timezone: 'Africa/Nairobi', theme: 'dark', style: '1', locale: 'en',
+                    allow_symbol_change: true, hide_side_toolbar: false,
+                    save_image: true, calendar: false, support_host: 'https://www.tradingview.com'
+                });
+                script.onerror = () => {
+                    container.parentElement.hidden = true;
+                    error.hidden = false;
+                };
+                container.append(script);
+            }
+        """,
+    )
+
+
+def render_tradingview_chart(symbol: str, timeframe: str) -> None:
+    intervals = {"M1": "1", "M5": "5", "M15": "15", "M30": "30",
+                 "H1": "60", "H4": "240", "D1": "D"}
+    _tradingview_component()(
+        data={"symbol": f"FX_IDC:{symbol}", "interval": intervals[timeframe]},
+        key="workspace_tradingview", height="content",
+    )
 
 
 @contextmanager

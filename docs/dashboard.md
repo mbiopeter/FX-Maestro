@@ -8,6 +8,8 @@ The screenshots are existing captures. Market values and available controls depe
 
 Check account and portfolio metrics, select an instrument and chart interval, and read the status strip for MT5 connectivity and the next scheduled scan.
 
+Select **Full screen** on the Price Chart to open TradingView with its drawing tools and indicators. The expanded chart uses TradingView market data, which may differ from your broker's quotes. Use the floating collapse icon below the camera to return to the broker chart.
+
 ## Markets
 
 ![Markets showing Forex and gold instruments](screenshots/markets.webp)

@@ -233,13 +233,17 @@ def test_dashboard_routes_and_live_data(tmp_path, monkeypatch):
     assert any("ticker-strength" in item.value and "+2.50" in item.value for item in app.markdown)
     assert any("strength-row" in item.value and "+2.50" in item.value for item in app.markdown)
     assert all(button.label != "Scan now" for button in app.button)
-    chart_toggle = next(button for button in app.button if button.key and button.key.startswith("expand_chart_workspace:"))
-    app.button(key=chart_toggle.key).click().run()
+    app.selectbox(key="workspace_symbol").select("XAUUSD").run()
+    app.button(key="expand_chart_workspace").click().run()
     assert not app.exception
-    assert app.button(key=chart_toggle.key).label == "Exit full screen"
+    assert not any(widget.key == "workspace_symbol" for widget in app.selectbox)
     assert any("terminal-ticker" in item.value for item in app.markdown)
-    app.button(key=chart_toggle.key).click().run()
-    assert app.button(key=chart_toggle.key).label == "Full screen"
+    app.run()
+    assert app.session_state["workspace_symbol"] == "XAUUSD"
+    assert app.button(key="expand_chart_workspace").label == "Exit full screen"
+    app.button(key="expand_chart_workspace").click().run()
+    assert app.button(key="expand_chart_workspace").label == "Full screen"
+    assert app.selectbox(key="workspace_symbol").value == "XAUUSD"
     first_quotes = app.dataframe[0].value.set_index("Instrument")
 
     backend = orch.mt5_client._backend

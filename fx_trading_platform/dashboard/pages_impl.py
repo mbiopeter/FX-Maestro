@@ -21,7 +21,7 @@ from fx_trading_platform.config.instruments import get_instrument_definition
 from fx_trading_platform.strategies import ALL_STRATEGIES, DEFAULT_SELECTION, LEGACY_DETAILS
 from fx_trading_platform.strategies.additional import CandleStrategy
 from fx_trading_platform.dashboard.charts import (
-    BUY, PRICE_HISTORY, SELL, chart_panel, historical_candles, live_candles, render_price_chart,
+    BUY, PRICE_HISTORY, SELL, chart_panel, historical_candles, live_candles, render_price_chart, render_tradingview_chart,
 )
 from fx_trading_platform.dashboard.skeletons import loading_page, loading_skeleton
 from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
@@ -433,24 +433,34 @@ def _market_chart(st: Any, orch: TradingOrchestrator, height: int) -> None:
     if not symbols:
         st.caption("Broker instruments are unavailable.")
         return
-    with st.container(horizontal=True, gap="xsmall", vertical_alignment="center"):
-        symbol = st.selectbox("Chart instrument", symbols, key="workspace_symbol", label_visibility="collapsed", width=140)
-        timeframe = st.segmented_control(
-            "Chart timeframe", list(TIMEFRAME_SECONDS), default="H1", required=True,
-            label_visibility="collapsed", key="workspace_tf",
+    with chart_panel(st, "workspace") as expanded:
+        if expanded:
+            symbol = st.session_state.get("workspace_symbol", symbols[0])
+            timeframe = st.session_state.get("workspace_tf", "H1") or "H1"
+            # Retain the selection while the compact controls are unmounted on live refreshes.
+            st.session_state.workspace_symbol = symbol
+            st.session_state.workspace_tf = timeframe
+            render_tradingview_chart(symbol, timeframe)
+            return
+        with st.container(horizontal=True, gap="xsmall", vertical_alignment="center"):
+            symbol = st.selectbox("Chart instrument", symbols, key="workspace_symbol", label_visibility="collapsed", width=140)
+            timeframe = st.segmented_control(
+                "Chart timeframe", list(TIMEFRAME_SECONDS), default="H1", required=True,
+                label_visibility="collapsed", key="workspace_tf",
+            )
+        mapped = orch.symbol_mapper.get(symbol)
+        if mapped is None:
+            st.caption("The selected instrument is unavailable.")
+            return
+        bars, source = live_candles(orch, mapped, timeframe)
+        st.caption(f"{source} | Up to 90 days")
+        if bars.empty:
+            st.caption("No broker candles available for this chart.")
+            return
+        render_price_chart(
+            bars, key=f"workspace:{symbol}:{timeframe}", height=height,
+            panel=False,
         )
-    mapped = orch.symbol_mapper.get(symbol)
-    if mapped is None:
-        st.caption("The selected instrument is unavailable.")
-        return
-    bars, source = live_candles(orch, mapped, timeframe)
-    st.caption(f"{source} | Up to 90 days")
-    if bars.empty:
-        st.caption("No broker candles available for this chart.")
-        return
-    render_price_chart(
-        bars, key=f"workspace:{symbol}:{timeframe}", height=height,
-    )
 
 
 def _page_overview(st: Any, orch: TradingOrchestrator, ov: dict[str, Any]) -> None:
