@@ -81,3 +81,7 @@ The matched management report uses the same procedure in R within strategy and r
 Schema version 10 preserves existing tables. The review, outcome availability and post-exit watch are recorded transactionally. Review recovery fills missing experience fields without replacing an earlier review or inventing older market inputs. Watch progress, skipped signal reasons, proposal test reservations and completed policy comparisons survive restart. The application processes review backlogs in batches of 50. A stopped research job produces no approval. See [simulation and metrics](backtesting.md) for assumptions.
 
 [Documentation index](README.md)
+
+## Replay setup attribution
+
+[Setup history](../fx_trading_platform/financial_engineering/setup_history.py) uses exact account, mode, selection policy and management partitions. It derives the session at decision time with the London and New York timezone databases. Existing fixed UTC ledger labels remain unchanged. The [paired comparison](selection-research.md) keeps each configuration's records in its own in-memory history and freezes adjustments before each fold. Scores remain heuristic. No calibration model or execution setting consumes these adjustments.

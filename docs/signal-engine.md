@@ -7,7 +7,7 @@ flowchart TD
     A[Closed frames and live quote] --> B[Run enabled strategies]
     B --> C{Valid setup agrees with D1?}
     C -->|No| W[WAIT]
-    C -->|Yes| V[Vote and select lead]
+    C -->|Yes| V[Select highest-confidence lead]
     V --> P[Score context and build structural plan]
     P --> F{Safety or bracket failure?}
     F -->|Yes| R[REJECT]
@@ -20,9 +20,9 @@ flowchart TD
 
 ## How a candidate becomes a signal
 
-1. **Choose a direction.** The engine groups active setups by BUY and SELL. The side with more setups wins. If counts tie, the highest strategy confidence wins, with BUY winning an exact tie. The most confident strategy on the chosen side supplies the plan inputs. Up to two other agreeing strategies add a capped scoring bonus, while each opposing setup reduces the strategy component. If no strategy finds a setup, the engine returns `WAIT`.
+1. **Choose a direction.** Invalidated setups are discarded. The D1 gate admits only one side, so there is no two-sided vote or BUY tie-break. The highest-confidence remaining setup supplies the plan. No eligible setup means `WAIT`. See the [replay-only comparison](selection-research.md) for family-based ranking and intraday research.
 2. **Check safety and build the trade plan.** The engine checks market data freshness, market hours, spread, volatility, and the stop-loss and take-profit plan. A high-impact event for a relevant currency triggers a blackout by default from 30 minutes before to 15 minutes after the scheduled release. Gold also has session, spread, and ATR spike checks. A technical countertrend setup requires countertrend trading to be enabled and a directional CHoCH or liquidity sweep.
-3. **Confirm the entry.** A bullish closed D1 bias allows buys only, and a bearish closed D1 bias allows sells only. Neutral or missing D1 analysis blocks entries. The daily filter applies before strategies vote on direction, including when countertrend trading is enabled for the blended higher-timeframe bias. Every strategy also requires a closed five-minute candle against the trade direction, immediately followed by a closed five-minute candle that closes beyond the pullback candle's open in the trade direction. The confirmation is usable during the next five-minute candle, while the bid holds beyond the reclaimed level. The order executor checks the level again against its fresh quote. The shared M5/M1 score and Gold's price-action confirmation also apply.
+3. **Confirm the entry.** A bullish closed D1 bias allows buys only, and a bearish closed D1 bias allows sells only. Neutral or missing D1 analysis blocks entries. The daily filter applies before lead selection, including when countertrend trading is enabled for the blended higher-timeframe bias. Every strategy also requires a closed five-minute candle against the trade direction, immediately followed by a closed five-minute candle that closes beyond the pullback candle's open in the trade direction. The confirmation is usable during the next five-minute candle, while the bid holds beyond the reclaimed level. The order executor checks the level again against its fresh quote. The shared M5/M1 score and Gold's price-action confirmation also apply.
 4. **Score and classify.** The default threshold is 75. A technical countertrend setup or an opposing fundamental outlook raises it to 85. A safety failure yields `REJECT`. Pending confirmation or a score below the applicable threshold yields `WAIT`. A candidate that passes yields `BUY` or `SELL`.
 5. **Check order eligibility.** An approved signal can proceed to execution when the bot's state permits it. The executor still applies portfolio risk, position sizing, duplicate checks, and account-mode safeguards before sending an order to MT5.
 
@@ -47,7 +47,7 @@ flowchart TD
 | Unavailable | 3 | 2.5 | 75 |
 | Opposes the direction | 1 | 2 | 85 |
 
-The score is the sum of rounded components capped at 100. Confidence on the signal is score divided by 100. Changing weights does not automatically normalize them. The strategy factor is bounded to [0,1] after taking 0.75 times leader confidence, adding 0.12 per extra agreement up to two, and subtracting 0.10 per opponent. This limits the score bonus but correlated votes can still determine the winning side.
+The score is the sum of rounded components capped at 100. Confidence on the signal is score divided by 100. Changing weights does not automatically normalize them. The strategy factor is bounded to [0,1] after taking 0.75 times leader confidence, adding 0.12 per extra agreement up to two. Correlated triggers can still inflate this baseline bonus. The replay selector replaces that component and the other score weights together.
 
 M5 and M1 earn up to five lower-timeframe points each for direction, candle action, structure, momentum and sweeps. Divide their weighted sum by the available maximum, using weights 1 and 0.8. Confirmation requires at least 0.45 and acceptable spread. M1 alone cannot supply the distinct M5 reclaim. For countertrend confirmation the engine looks at H1 when available. A safety rejection takes precedence over waiting.
 

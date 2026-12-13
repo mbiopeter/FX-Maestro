@@ -8,7 +8,7 @@ A strategy describes a setup at the current quote midpoint. It returns a [Strate
 
 - ATR is average true range on the reference frame unless otherwise specified. R in this catalog is the strategy's working risk distance. The final executable bracket establishes a different, immutable entry risk.
 - Every row requires the directional closed D1 filter, M5 pullback and reclaim, lower-frame confirmation, safety checks and score threshold. BUY enters at ask, SELL at bid. A BUY stop belongs below price and a SELL stop above. Midpoint through the proposed invalidation discards the setup before voting.
-- Each surviving enabled engine contributes a directional vote. The most confident member of the winning side leads. Additional confirming votes earn a capped bonus. Similar triggers may still be correlated. See [risk checks](risk-management.md) and [management after entry](position-management.md).
+- The most confident eligible D1-aligned setup leads. Additional confirming votes earn a capped bonus. Similar triggers may still be correlated. See [risk checks](risk-management.md) and [management after entry](position-management.md).
 - The strength and limitation columns describe design tradeoffs. No strategy in this catalog has established out-of-sample profitability.
 
 ## Core strategies
@@ -45,6 +45,20 @@ Condition keys refer to local technical labels. T includes ordinary and strong b
 | `bbrevert` band reversion | M15 / 20 / R V | Bullish rejection of prior lower two-sigma band, close inside envelope | Bearish upper-band rejection, close inside | Bar | Measures stretch. A new trend can invalidate the range |
 | `sessionbreak` opening range | M15 / 4 / T R B | First close above complete opening range beginning 07:00 UTC | First close below it | Breakout bar | Requires continuous M15 history and bar start before 12:00 UTC. Fixed UTC window does not follow DST |
 | `hastoch` Heikin-Ashi and stochastic | M15 / 14 / T R V B | Red to green synthetic body and K crosses above three-bar D from prior K ≤20 | Green to red and K crosses below D from prior K ≥80 | Two-bar extreme | Combines smoothing and momentum. Synthetic prices cannot be used as fills |
+
+## Replay families
+
+The [experimental selector](../fx_trading_platform/backtesting/selection.py) groups triggers by the evidence they use. These families serve a different purpose from dashboard categories. Existing per-strategy eligibility still applies.
+
+| Family | IDs |
+|---|---|
+| Trend | trend_following, trendpull, emacross |
+| Breakout | breakout_retest, donchian, retest, squeeze, nr7, sessionbreak |
+| Level | support_resistance, supply_demand, setforget |
+| Turn | reversal_trading, failbreak, ict, smc |
+| Oscillator | rsi2, bbrevert, hastoch |
+
+Names alone do not establish independence. For example, SMC and supply/demand both depend on structural levels. A trend-following setup and RSI2 both use momentum. Neither pair earns extra credit. The [implementation report](selection-research.md) describes limitations and evidence requirements.
 
 ## Research status
 

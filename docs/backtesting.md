@@ -54,3 +54,16 @@ The simulator reuses allocation, risk and entry checks. It marks outstanding pos
 [Research cohorts](quantitative-learning.md) distinguish BACKTEST, DEMO and LIVE. [Archived findings](archive/ENGINEERING_REVIEW.md) are historical observations with limited samples. No profitability conclusion follows.
 
 [Documentation index](README.md)
+
+## Strategy selection comparison
+
+Use [selection_validation.compare](../fx_trading_platform/backtesting/selection_validation.py) with timestamped closed frames, definition, contract specification, frozen settings, and optional archived context and blackout windows. The comparison reserves the last fifth after warmup for fixed policies. See [methodology and results](selection-research.md).
+
+```python
+from fx_trading_platform.backtesting.selection_validation import compare
+
+report = compare(frames, definition, spec, settings, context_at=archived_context)
+print(report["holdout"]["intraday"])
+```
+
+For a single replay, pass `BacktestConfig(selection="aligned")` or `BacktestConfig(selection="intraday")` to `BacktestEngine.run`. The default remains `baseline`. Use identical settings across variants. Keep archived observations point-in-time and supply broker-specific costs and contract specifications.
