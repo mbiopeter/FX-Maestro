@@ -171,6 +171,12 @@ SHELL_CSS = """
         height: 2.55rem;
         min-height: 2.55rem;
     }
+    @media (641px <= width <= 1050px) {
+        .st-key-backtest_controls [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"]) {
+            display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .st-key-backtest_controls [data-testid="stColumn"] { width: auto; max-width: none; }
+    }
     [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] { gap: .45rem; }
     [data-testid="stButton"] button, [data-testid="stPopover"] button {
         min-height: 1.75rem; padding: .11rem .52rem;

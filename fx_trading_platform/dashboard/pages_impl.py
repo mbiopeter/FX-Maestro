@@ -870,14 +870,16 @@ def _page_performance(st: Any, orch: TradingOrchestrator) -> None:
     st.markdown("---")
     st.markdown("#### Empirical Backtest Runner (Strictly Separated BACKTEST Results)")
     with st.container(key="backtest_controls", gap="xsmall"):
-        instrument, action = st.columns([2, 1], vertical_alignment="center", gap="xsmall")
+        instrument, backtest, management, entries = st.columns(
+            [1, 1.6, 1.6, 1.35], vertical_alignment="center", gap="xsmall"
+        )
         bt_sym = instrument.selectbox(
             "Backtest Instrument", list(orch.symbol_mapper.mapped_symbols) or ["EURUSD", "XAUUSD"],
             label_visibility="collapsed", width="stretch",
         )
-        run_backtest = action.button("Run Causal Historical Backtest", width="stretch")
-        compare_management = action.button("Compare Management Policies", width="stretch")
-        compare_entries = action.button("Compare Entry Policies", width="stretch")
+        run_backtest = backtest.button("Run Causal Historical Backtest", width="stretch")
+        compare_management = management.button("Compare Management Policies", width="stretch")
+        compare_entries = entries.button("Compare Entry Policies", width="stretch")
     if compare_entries and orch.symbol_mapper.get(bt_sym):
         st.session_state.pop("entry_policy_comparison", None)
         with loading_skeleton(st, "comparison"):
