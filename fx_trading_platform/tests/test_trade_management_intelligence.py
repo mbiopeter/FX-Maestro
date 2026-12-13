@@ -395,3 +395,57 @@ def test_zone_break_requires_contiguous_closes_and_is_shadow_only(inputs, strate
     baseline = evaluate(inputs, IntelligenceState())
     comparison = evaluate(inputs, IntelligenceState(), position=replace(position, setup_thesis=thesis))
     assert baseline.management == comparison.management
+
+
+@pytest.mark.parametrize("side", [1, -1])
+def test_runner_price_discovery_and_monotone_retention(inputs, side):
+    _, context, frame = inputs
+    aligned = "BULLISH" if side > 0 else "BEARISH"
+    context = replace(context, mtf=replace(context.mtf, htf_bias=aligned, primary_bias=aligned,
+                                          entry_bias=aligned, timeframes={}))
+    settings = TradeManagementSettings()
+    state = IntelligenceState()
+    def price(r):
+        return round(1.1 + side * r * .001, 5)
+
+    position = ManagedTrade("BUY" if side > 0 else "SELL", 1.1, price(-1), price(0), price(2), price(1.55), .04, OPENED)
+    for index in range(48):
+        quote = price(1.55 + .2 * index)
+        position = replace(position, quote=quote)
+        ha = (quote - side * .00015, max(quote, quote - side * .00015),
+              min(quote, quote - side * .00015), quote)
+        bar = replace(frame, ha_candles=(ha, ha), structure=replace(frame.structure, trend=aligned),
+                      indicators=replace(frame.indicators, close=quote, atr_ratio=1, macd_hist=side * .0001,
+                                         adx_14=30, plus_di_14=20 + side * 10, minus_di_14=20 - side * 10))
+        previous = replace(bar, indicators=replace(bar.indicators, close=quote - side * .0002))
+        args = (position, context, bar)
+        kwargs = dict(minute=20 + index * 5, previous_bar=previous, settings=settings)
+        live = evaluate(args, replace(state), **kwargs)
+        assert live.management.action != "EXPAND_TARGET"
+        report = evaluate(args, state, runner_research="adaptive", **kwargs)
+        proposal = report.references["runner_shadow"]
+        assert proposal["active"] == (index > 0)
+        assert state.runner_bars == index + 1
+        assert evaluate(args, state, **kwargs).references["runner_shadow"]["confirmations"] == index + 1
+        decision = report.management
+        if decision.stop or decision.target:
+            assert PortfolioRiskManager.validate_management(
+                direction=position.direction, quote=quote, current_stop=position.current_sl,
+                current_target=position.target, position_volume=.04, spec=SPEC, proposed_stop=decision.stop,
+                proposed_target=decision.target, entry_price=position.entry) is None
+        if decision.target:
+            assert proposal["objective_type"] == "Projected"
+            assert side * (decision.target - position.target) > 0
+            state.last_extension_bar = report.bar
+            state.target_extensions += 1
+        position = replace(position, current_sl=decision.stop or position.current_sl,
+                           target=decision.target or position.target)
+    assert state.target_extensions > 10
+    assert side * (position.current_sl - position.entry) > .009
+    for ratio, change in ((3, .0002), (1, -.00003)):
+        altered = replace(bar, indicators=replace(bar.indicators, atr_ratio=ratio,
+                          close=previous.indicators.close + side * change))
+        check = evaluate((position, context, altered), replace(state), settings=settings,
+                         previous_bar=previous, minute=260, runner_research="adaptive")
+        assert not check.references["runner_shadow"]["active"]
+        assert check.management.action not in {"EXPAND_TARGET", "REVERSAL"}

@@ -10,6 +10,7 @@ from fx_trading_platform.financial_engineering.thesis import ThesisAssessment, T
 from fx_trading_platform.mt5.models import SymbolSpec
 from fx_trading_platform.signals.sl_tp_calculator import round_behind_level, structural_objectives
 from fx_trading_platform.technical_analysis.mtf_analyzer import MTFAnalysisResult, TimeframeAnalysis
+from fx_trading_platform.trade_monitoring.runner import assess_runner
 from fx_trading_platform.trade_monitoring.management import (
     ManagementDecision, ReversalEvidence, ReversalState, decide_management,
 )
@@ -17,6 +18,10 @@ from fx_trading_platform.trade_monitoring.management import (
 
 @dataclass
 class IntelligenceState(ReversalState):
+    runner_active: bool = False
+    runner_bars: int = 0
+    impulses: list[float] = field(default_factory=list)
+    momentum_condition: str = "Unavailable"
     health: str = ""
     thesis_bar: str = ""
     adverse_bars: int = 0
@@ -50,6 +55,7 @@ class ManagedTrade:
     partial_taken: bool = False
     thesis_level: float | None = None
     setup_thesis: dict | None = None
+    cost_distance: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -144,7 +150,7 @@ class TradeManagementIntelligenceEngine:
         position: ManagedTrade, context: PositionContext, spec: SymbolSpec, now: datetime,
         *, spread_ok: bool, bar: TimeframeAnalysis | None = None, bar_key: str = "",
         evidence: ReversalEvidence | None = None, contiguous: bool = True, emergency: bool = False,
-        previous_bar: TimeframeAnalysis | None = None,
+        previous_bar: TimeframeAnalysis | None = None, runner_research: str | None = None,
     ) -> IntelligenceDecision:
         evidence = evidence or ReversalEvidence()
         side = 1 if position.direction == "BUY" else -1
@@ -162,6 +168,7 @@ class TradeManagementIntelligenceEngine:
         policy = settings.model_dump_json(exclude={"setup_thesis_shadow_enabled"})
         policy_key = policy
         if state.policy_key and state.policy_key != policy_key:
+            state.runner_bars = 0
             state.last_bar, state.activated, state.consecutive, state.previous_evidence = "", False, 0, {}
             state.adverse_bars = state.breach_bars = state.supportive_bars = 0
             state.confirmed_opposition_bars = state.continuation_bars = 0
@@ -221,6 +228,7 @@ class TradeManagementIntelligenceEngine:
             if frame is not None and confirmation.observe(setup, frame, position.opened_at, now, side):
                 state.dynamic_setup_confirmation = asdict(confirmation)
             setup_invalidated = confirmation.invalidated
+        consecutive = False
         if new_bar:
             consecutive = not state.thesis_bar or (
                 datetime.fromisoformat(bar_key) - datetime.fromisoformat(state.thesis_bar) == timedelta(minutes=5)
@@ -290,6 +298,17 @@ class TradeManagementIntelligenceEngine:
             atr, buffer, structural_stop, swings[-1].price if swings else None, levels,
         )
         if dynamic:
+            proposal, runner = assess_runner(
+                settings, state, position, context, spec, action, side=side, healthy=healthy,
+                eligible=bool(spread_ok and bar_key and bar and bar.indicators.atr_ratio > 0
+                              and bar.indicators.atr_ratio <= 2 and not invalidated),
+                new_bar=new_bar, consecutive=consecutive, bar_key=bar_key, directional=directional,
+                continuation=continuation, atr=atr, structural_stop=structural_stop,
+                levels=levels, buffer=buffer, retention=runner_research or "adaptive",
+            )
+            references["runner_shadow"] = {**runner, "proposal": asdict(proposal)}
+            if runner_research:
+                action = proposal
             confirmations = state.confirmed_opposition_bars if bar_key else 0
             reversal = ("Confirmed reversal" if confirmations >= settings.confirmation_bars else
                         "Developing reversal" if confirmations or technical else
