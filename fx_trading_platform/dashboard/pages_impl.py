@@ -693,10 +693,13 @@ def _calendar_table(days: list, items: list[dict]) -> str:
             for item in items:
                 if item["time"].date() == day and item["time"].hour == hour:
                     impact = str(item["record"].get("importance") or "").upper()
-                    icon = {"HIGH": "🔴", "MEDIUM": "🟠", "LOW": "🟢"}.get(impact, "⚪")
+                    level = {"HIGH": "high", "MEDIUM": "medium", "LOW": "low"}.get(impact, "unknown")
                     symbol = "📊" if item["kind"] == "Economic" else "📰"
                     title = escape(str(item["record"].get("title") or "Untitled"))
-                    entries.append(f'<div class="event">{symbol} {item["time"]:%H:%M} {icon} {title}</div>')
+                    entries.append(
+                        f'<div class="event event-{level}"><span class="sr-only">{level.title()} impact: </span>'
+                        f'{symbol} {item["time"]:%H:%M} {title}</div>'
+                    )
             row.append('<td>' + ''.join(entries) + '</td>')
         cells.append(''.join(row) + '</tr>')
     return """<!doctype html><html><head><meta name="color-scheme" content="light dark"><style>
@@ -714,6 +717,10 @@ def _calendar_table(days: list, items: list[dict]) -> str:
         .event { display: block; width: 100%; text-align: left; margin: 0 0 .2rem; padding: .25rem;
             background: var(--button); color: var(--text); border: 1px solid var(--line);
             overflow-wrap: anywhere; font: inherit; }
+        .event-high { background: light-dark(#ffdadd, #54272d); border-color: light-dark(#b42337, #ef7f89); }
+        .event-medium { background: light-dark(#fff0b3, #51431d); border-color: light-dark(#997000, #e1be59); }
+        .event-low { background: light-dark(#d4f1df, #1b4932); border-color: light-dark(#16724e, #70c993); }
+        .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     </style></head><body><div class="scroll"><table><thead><tr><th scope="col">EAT</th>""" + headers + """</tr></thead><tbody>""" + ''.join(cells) + """</tbody></table></div>
     </body></html>"""
 
@@ -733,7 +740,7 @@ def _render_intelligence_calendar(st: Any, events: list[dict], news: list[dict])
                 st.session_state.intelligence_calendar_date += timedelta(days=7)
     selected = controls[1].date_input("Calendar date (EAT)", key="intelligence_calendar_date")
     items = _calendar_items(events, news)
-    st.caption("📊 Economic event  ·  📰 Financial news  ·  🔴 High  ·  🟠 Medium  ·  🟢 Low  ·  Times in EAT")
+    st.caption("📊 Economic event  ·  📰 Financial news  ·  🟥 High  ·  🟨 Medium  ·  🟩 Low  ·  Neutral: unknown impact  ·  Times in EAT")
     if not items:
         st.caption("No economic events or headlines available.")
     start = selected - timedelta(days=selected.weekday())
