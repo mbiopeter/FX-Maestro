@@ -117,6 +117,7 @@ class SignalSettings(BaseModel):
 
 
 class TradeManagementSettings(BaseModel):
+    review_horizon_hours: int = Field(default=24, ge=1, le=168)
     position_poll_seconds: int = Field(default=10, ge=3, le=60)
     runner_latency_seconds: float = Field(default=2.0, ge=0, le=60)
     runner_room_atr: float = Field(default=1.6, ge=.5, le=5)

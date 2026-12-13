@@ -24,3 +24,36 @@ def test_process_review_independent_of_profit():
     assert any(f["category"] == "Market uncertainty" for f in loss.experience["findings"])
     missing = review_trade(trade, None, [], None)
     assert missing.experience["mfe_r"] is None and missing.experience["initial_tp"] is None
+
+
+@pytest.mark.parametrize("side", [1, -1])
+def test_exit_observation_uses_next_quote_once_and_resumes(tmp_path, side):
+    from types import SimpleNamespace
+    from fx_trading_platform.database.repository import TradingRepository
+    from fx_trading_platform.financial_engineering.shadow import observe_exits
+
+    repo = TradingRepository(tmp_path / "ledger")
+    trade = dict(trade_id="probe", symbol="EURUSD", broker_symbol="EURUSD", magic_number=42, mode="DEMO",
+                 direction="BUY" if side == 1 else "SELL", entry_price=100., volume=.1,
+                 sl_price=100-side, tp_price=100+2*side, strategy_name="trend_following",
+                 opened_at=(NOW - timedelta(hours=1)).isoformat(),
+                 metadata={"initial_tp": 100+2*side, "initial_risk": 10})
+    repo.insert_trade(trade)
+    repo.update_trade_on_close("probe", 100+.5*side, 5, 0, 0, .5, "SL", NOW.isoformat())
+    row, = repo.get_unreviewed_trades("DEMO", NOW)
+    review = review_trade(row, {}, [], None)
+    repo.insert_trade_review(review, 1)
+    repo.insert_trade_review(review, 2)
+    assert not repo.get_unreviewed_trades("DEMO", NOW)
+    assert len(repo.get_trade_reviews("DEMO")) == 1
+    repo = TradingRepository(repo.db_path)
+    with repo.connection() as db:
+        for seconds, price in ((0, 3), (1, 1), (1, -2), (2, 3), (3, -1)):
+            quote = 100 + side * price
+            tick = SimpleNamespace(time=NOW+timedelta(seconds=seconds),
+                                   bid=quote if side == 1 else quote-.1, ask=quote if side == -1 else quote+.1)
+            observe_exits(db, "DEMO", "EURUSD", tick)
+    assert not repo.get_exit_observations("LIVE", NOW + timedelta(hours=1))
+    result, = repo.get_exit_observations("DEMO", NOW + timedelta(hours=1))
+    assert result["samples"] == 2 and result["state"] == "TARGET" and result["difference_r"] == 1.5
+    assert result["deadline"] - result["closed"] == 3600

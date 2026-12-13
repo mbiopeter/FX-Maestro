@@ -35,7 +35,7 @@ from fx_trading_platform.financial_engineering.reviews import review_trade
 from fx_trading_platform.fundamental_analysis import FundamentalAnalysisEngine
 from fx_trading_platform.gold_analysis import GoldAnalysisEngine
 from fx_trading_platform.market_data import MarketDataService, MarketSnapshot
-from fx_trading_platform.financial_engineering.shadow import observe
+from fx_trading_platform.financial_engineering.shadow import observe, record_dispositions
 from fx_trading_platform.financial_engineering.allocation import aligned_correlations, priority, redundant_exposure
 from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
 from fx_trading_platform.mt5 import MT5BackendProtocol, MT5Client, SymbolMapper
@@ -960,6 +960,7 @@ class TradingOrchestrator:
         self.latest_financial_analyses = financial_analyses
         try:
             self.repository.insert_financial_analyses(list(financial_analyses.values()))
+            record_dispositions(self.repository, financial_analyses, self._latest_signals, version)
         except Exception:
             logger.exception("Could not persist advisory financial analysis")
         self._submit_report(self._review_closed_trades, ref_now, mode)
@@ -1003,7 +1004,7 @@ class TradingOrchestrator:
                     events = [e for e in events if datetime.fromisoformat(e["observed_at"]) <= datetime.fromisoformat(trade["closed_at"])]
                     review = review_trade(trade, json.loads(trade["entry_analysis_json"] or "{}"),
                                           executions, trade["thesis_state"], snapshot=snapshot, events=events)
-                    self.repository.insert_trade_review(review)
+                    self.repository.insert_trade_review(review, self.settings.trade_management.review_horizon_hours)
                 except Exception:
                     logger.exception("Could not review trade %s", trade["trade_id"])
         except Exception:

@@ -986,7 +986,7 @@ class TradingRepository:
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def insert_trade_review(self, review: PostTradeReview) -> None:
+    def insert_trade_review(self, review: PostTradeReview, horizon_hours: int = 24) -> None:
         with self.connection() as conn:
             inserted = conn.execute(
                 """INSERT OR IGNORE INTO financial_trade_reviews (trade_id, mode, closed_at, review_json)
@@ -1005,6 +1005,32 @@ class TradingRepository:
                     "INSERT INTO financial_outcome_availability (trade_id, available_at) VALUES (?, ?)",
                     (review.trade_id, datetime.now(timezone.utc).isoformat()),
                 )
+
+            memory = review.experience or {}
+            stop, target = memory.get("initial_sl"), memory.get("initial_tp")
+            entry, actual = memory.get("entry_price"), memory.get("close_price")
+            side = 1 if review.direction == "BUY" else -1
+            if (all(v and v > 0 for v in (stop, target, entry, actual)) and side * (entry-stop) > 0
+                    and side * (target-entry) > 0 and side * (actual-stop) > 0 and side * (target-actual) > 0
+                    and not review.exit_reason.lower().startswith(("[tp", "tp", "take profit"))):
+                closed = datetime.fromisoformat(review.closed_at).timestamp()
+                conn.execute(
+                    """INSERT OR IGNORE INTO financial_exit_observations
+                       (trade_id, mode, symbol, side, closed, deadline, actual_exit, original_stop,
+                        original_target, distance, state) VALUES (?,?,?,?,?,?,?,?,?,?,'WATCH')""",
+                    (review.trade_id, review.mode, review.symbol, side, closed, closed + 3600 * horizon_hours,
+                     actual, stop, target, abs(entry - stop)),
+                )
+
+    def get_exit_observations(self, mode, now):
+        with self.connection() as conn:
+            rows = conn.execute(
+                """SELECT o.*, t.strategy_name FROM financial_exit_observations o JOIN trades t USING(trade_id)
+                   WHERE o.mode=? AND o.closed<? AND coalesce(last_tick,closed)<? ORDER BY o.closed DESC""",
+                (mode, now.timestamp(), now.timestamp()),
+            )
+            return [{**dict(row), "state": "UNRESOLVED" if row["state"] == "WATCH"
+                     and row["deadline"] < now.timestamp() else row["state"]} for row in rows]
 
     def get_trade_reviews(self, mode: str, limit: int = 50) -> list[dict[str, Any]]:
         with self.connection() as conn:

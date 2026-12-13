@@ -167,7 +167,7 @@ class TradeManagementIntelligenceEngine:
         dynamic = settings.adaptive_management_enabled and settings.dynamic_management_enabled
 
         policy = settings.model_dump_json(exclude={
-            "setup_thesis_shadow_enabled", "position_poll_seconds", "runner_latency_seconds",
+            "setup_thesis_shadow_enabled", "review_horizon_hours", "position_poll_seconds", "runner_latency_seconds",
             "runner_room_atr", "runner_start_r", "runner_giveback",
         })
         policy_key = policy

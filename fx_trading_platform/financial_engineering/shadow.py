@@ -12,6 +12,7 @@ def observe(repo, signal, tick, now, atr, regime, minimum):
     decision = signal.decision.value
     with repo.connection() as db:
         db.execute("BEGIN IMMEDIATE")
+        observe_exits(db, mode, symbol, tick)
         rows = db.execute(
             """SELECT * FROM shadow_setups WHERE mode=? AND symbol=?
                AND state IN ('WATCH','CONFIRMED','REJECTED_PROBE','OPEN') AND last_tick < ?""", (mode, symbol, at),
@@ -63,3 +64,41 @@ def observe(repo, signal, tick, now, atr, regime, minimum):
             (mode, key, symbol, signal.strategy_name, decision, regime, side, now.timestamp(), now.timestamp(),
              state, anchor, atr, stop, target, signal.reason),
         )
+
+
+def observe_exits(db, mode, symbol, tick):
+    """Quote-sampled continuation of the final tranche. Unobserved paths stay unknown."""
+    at = tick.time.timestamp()
+    db.execute("""UPDATE financial_exit_observations SET state='UNRESOLVED'
+                  WHERE mode=? AND symbol=? AND state='WATCH' AND deadline<?""", (mode, symbol, at))
+    for row in db.execute(
+        """SELECT * FROM financial_exit_observations WHERE mode=? AND symbol=? AND state='WATCH'
+           AND coalesce(last_tick,closed) < ? AND deadline >= ?""", (mode, symbol, at, at),
+    ).fetchall():
+        side = row["side"]
+        quote = tick.bid if side > 0 else tick.ask
+        if side * (quote - row["original_stop"]) <= 0:
+            state = "STOP"
+        elif side * (quote - row["original_target"]) >= 0:
+            quote, state = row["original_target"], "TARGET"
+        else:
+            state = "WATCH"
+        delta = side * (quote - row["actual_exit"]) / row["distance"] if state != "WATCH" else None
+        db.execute("""UPDATE financial_exit_observations SET state=?,last_tick=?,quote=?,difference_r=?,
+                      samples=samples+1 WHERE trade_id=?""", (state, at, quote, delta, row["trade_id"]))
+
+
+def record_dispositions(repo, analyses, signals, version):
+    """Preserve the actual gate reason without rewriting the shadow setup's origin."""
+    with repo.connection() as db:
+        for symbol, report in analyses.items():
+            signal = signals.get(symbol)
+            if not signal or signal.signal_id != report.signal_id or signal.direction not in ("BUY", "SELL"):
+                continue
+            key = f"{signal.opportunity_key}:{signal.strategy_name}:{signal.direction}"
+            db.execute(
+                """INSERT OR IGNORE INTO financial_shadow_decisions
+                   SELECT ?,mode,setup,?,?,? FROM shadow_setups WHERE mode=? AND setup=? AND state!='EXECUTED'""",
+                (signal.signal_id, report.as_of.isoformat(), report.execution_outcome or signal.reason,
+                 version, signal.mode, key),
+            )

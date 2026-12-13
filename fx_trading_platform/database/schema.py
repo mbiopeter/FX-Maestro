@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
@@ -433,6 +433,30 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_position_management_pending ON position_ma
 """
 
 
+EXPERIENCE_MIGRATION = """
+CREATE TABLE IF NOT EXISTS financial_exit_observations (
+    trade_id TEXT PRIMARY KEY REFERENCES financial_trade_reviews(trade_id),
+    mode TEXT NOT NULL, symbol TEXT NOT NULL, side INTEGER NOT NULL, closed REAL NOT NULL,
+    deadline REAL NOT NULL, actual_exit REAL NOT NULL, original_stop REAL NOT NULL,
+    original_target REAL NOT NULL, distance REAL NOT NULL, state TEXT NOT NULL,
+    samples INTEGER NOT NULL DEFAULT 0, last_tick REAL, quote REAL, difference_r REAL
+);
+CREATE INDEX IF NOT EXISTS idx_exit_watch ON financial_exit_observations(mode,state,symbol);
+CREATE TABLE IF NOT EXISTS financial_shadow_decisions (
+    signal_id TEXT PRIMARY KEY, mode TEXT NOT NULL, setup TEXT NOT NULL, observed_at TEXT NOT NULL,
+    reason TEXT NOT NULL, policy TEXT, FOREIGN KEY(mode,setup) REFERENCES shadow_setups(mode,setup)
+);
+CREATE INDEX IF NOT EXISTS idx_shadow_decision ON financial_shadow_decisions(mode,setup);
+CREATE TABLE IF NOT EXISTS financial_holdouts (
+    symbol TEXT NOT NULL, start_at REAL NOT NULL, end_at REAL NOT NULL, protocol TEXT NOT NULL,
+    recorded_at TEXT NOT NULL, PRIMARY KEY(symbol,start_at,end_at)
+);
+CREATE TABLE IF NOT EXISTS financial_policy_comparisons (
+    run_id TEXT PRIMARY KEY, symbol TEXT NOT NULL, recorded_at TEXT NOT NULL, report_json TEXT NOT NULL
+);
+"""
+
+
 def initialize_database(db_path: Path) -> None:
     """Create all tables, indexes, and record schema migration version."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -442,7 +466,7 @@ def initialize_database(db_path: Path) -> None:
         conn.executescript(
             "BEGIN IMMEDIATE;\n" + INTELLIGENCE_MIGRATION + RESEARCH_MIGRATION + THESIS_MIGRATION + REVIEW_MIGRATION
             + AVAILABILITY_MIGRATION + OPTIMIZATION_MIGRATION + REPLAY_RESEARCH_MIGRATION
-            + POSITION_INTELLIGENCE_MIGRATION
+            + POSITION_INTELLIGENCE_MIGRATION + EXPERIENCE_MIGRATION
         )
         conn.executemany(
             "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)", ((v,) for v in range(1, SCHEMA_VERSION + 1)),
