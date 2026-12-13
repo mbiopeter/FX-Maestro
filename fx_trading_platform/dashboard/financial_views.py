@@ -8,6 +8,7 @@ from typing import Any
 from fx_trading_platform.application.orchestrator import TradingOrchestrator
 from fx_trading_platform.backtesting.backtest_engine import BacktestResult
 from fx_trading_platform.financial_engineering.experience import EXECUTION_MODES, learn_setups, summarize_exit_lessons, policy_version
+from fx_trading_platform.financial_engineering.reviews import review_patterns
 from fx_trading_platform.strategies.additional import ADDITIONAL_STRATEGIES
 
 
@@ -158,6 +159,7 @@ def render_quantitative_research(st: Any, orch: TradingOrchestrator) -> None:
             else:
                 st.caption("No closed trades with usable decision-time evidence for this ledger.")
             if mode in EXECUTION_MODES:
+                _review_lessons(st, orch.repository, mode, now)
                 with orch.repository.connection() as conn:
                     shadow = conn.execute(
                         """SELECT strategy,regime,origin,state,count(*) AS setups,avg(gross_r) AS mean_gross_r,
@@ -166,6 +168,14 @@ def render_quantitative_research(st: Any, orch: TradingOrchestrator) -> None:
                            FROM shadow_setups WHERE mode=? AND state!='EXECUTED'
                            GROUP BY strategy,regime,origin,state""", (mode,),
                     ).fetchall()
+                    gates = conn.execute(
+                        """SELECT d.observed_at, s.symbol,s.strategy,s.origin,s.state,d.reason,d.policy
+                           FROM financial_shadow_decisions d JOIN shadow_setups s USING(mode,setup)
+                           WHERE d.mode=? ORDER BY d.observed_at DESC LIMIT 100""", (mode,),
+                    ).fetchall()
+                if gates:
+                    st.caption("Recent skipped decisions and recorded reasons. A later signal can still execute.")
+                    st.dataframe([dict(row) for row in gates], hide_index=True)
                 if shadow:
                     st.caption("Hypothetical missed setups · sampled quotes · gross R excludes fees, swap and slippage")
                     st.dataframe([dict(row) for row in shadow], hide_index=True)
@@ -439,6 +449,13 @@ def render_post_trade_reviews(st: Any, orch: TradingOrchestrator) -> None:
             st.caption(f"Observed MFE {high:+.2f}R · MAE {low:+.2f}R")
             if high > 0 and review["realized_r"] is not None:
                 st.caption(f"Net realized R / sampled MFE · {review['realized_r']/high:.1%}")
+        memory = review.get("experience")
+        if memory:
+            st.caption(f'Policy {memory.get("policy") or "unversioned"} · {memory.get("event_count", 0)} management events')
+            st.dataframe(memory["findings"], hide_index=True, width="stretch")
+            earlier = memory.get("earlier_exit_quote_delta_r")
+            if earlier is not None:
+                st.caption(f'First proposed exit quote minus final fill in trade direction · {earlier:+.2f}R before costs')
         if review["entry_thesis"]:
             st.write(review["entry_thesis"])
         if review["thesis_state"]:
@@ -450,7 +467,7 @@ def render_post_trade_reviews(st: Any, orch: TradingOrchestrator) -> None:
             st.caption(f'Entry spread {quality["spread_points"]:g} points · Estimated spread cost {quality["spread_cost_estimate"]:.2f}')
         if review["management_actions"]:
             st.dataframe(review["management_actions"], hide_index=True, width="stretch",
-                         column_order=["at", "action", "status", "reason"])
+                         column_order=["at", "action", "status", "stop", "target", "volume", "reason"])
 
 
 
@@ -489,3 +506,27 @@ def _similar_cases(st, experience):
     if experience.get("defer"):
         st.write(f'Entry deferred under the existing caution rule below {experience["review_score"]:g} points.')
     st.caption("Broader matches and drift estimates are advisory.")
+
+
+def _review_lessons(st, repo, mode, now):
+    reviews = repo.get_trade_reviews(mode, limit=-1)
+    if not reviews:
+        return
+    exits = repo.get_exit_observations(mode, now)
+    lessons, actions, moves = review_patterns(reviews, exits)
+    st.markdown("#### Lessons from closed positions")
+    st.caption("All recorded versions in this ledger. These are descriptive associations. "
+               "One trade can contribute to multiple rows. Sparse observations cannot justify policy changes.")
+    if lessons:
+        st.dataframe(lessons, hide_index=True, width="stretch")
+    if actions:
+        st.caption("Confirmed actions and shadow eligibility · each trade counted once per action")
+        st.dataframe(actions, hide_index=True, width="stretch")
+    if moves:
+        st.caption("Exceptional moves · sampled MFE and net realized outcomes have separate bands at 3, 5, 8 and 10R.")
+        st.dataframe(moves, hide_index=True, width="stretch")
+    if exits:
+        st.caption("Hypothetical post-exit holds · first observed barrier on sampled quotes for the final tranche. "
+                   "Differences exclude incremental costs. Unseen intrabar touches are unknown.")
+        st.dataframe(exits, column_order=["trade_id", "symbol", "strategy_name", "state", "samples",
+                                         "actual_exit", "quote", "difference_r"], hide_index=True, width="stretch")

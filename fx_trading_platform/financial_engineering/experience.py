@@ -101,7 +101,7 @@ def policy_version(settings):
     return "entry-v1/" + hashlib.sha256(json.dumps(document, sort_keys=True).encode()).hexdigest()[:16]
 
 
-def decision_context(signal, mtf, policy, account, portfolio, now):
+def decision_context(signal, mtf, policy, account, portfolio, now, analysis=None):
     """Freeze evidence before dispatch. No historical lookup or future bar is needed."""
     frame = mtf.timeframes.get("M5")
     side = 1 if signal.direction == "BUY" else -1
@@ -112,9 +112,17 @@ def decision_context(signal, mtf, policy, account, portfolio, now):
         "requested_entry": signal.entry_price, "requested_rr": signal.risk_reward,
         "portfolio": [(p.symbol, p.direction) for p in portfolio],
     }
+    if analysis:
+        result.update(regime=analysis.regime.primary, volatility=analysis.regime.volatility,
+                      fundamentals=analysis.macro.outlook, news_count=len(analysis.macro.observations),
+                      supporting=analysis.supporting, opposing=analysis.contradictory, score=signal.score,
+                      spread_fraction=analysis.execution.spread_as_stop_fraction)
     if frame:
         ind = frame.indicators
         ha = frame.ha_candles[-2:]
+        if len(ha) == 2:
+            bodies = [side * (c - o) for o, _, _, c in ha]
+            result["ha_acceleration"] = bool(bodies[1] > bodies[0] > 0)
         result.update(bar=frame.last_bar_time, structure=frame.structure.structure_event,
                       trend=frame.structure.trend, atr_ratio=ind.atr_ratio, macd=ind.macd_hist,
                       adx=ind.adx_14, rsi=ind.rsi_14, directional_di=side * (ind.plus_di_14 - ind.minus_di_14),

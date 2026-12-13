@@ -652,7 +652,8 @@ class TradingRepository:
             def runner_vote(row):
                 runner = row.get("references", {}).get("runner_shadow", {})
                 decision = runner.get("proposal", {})
-                return runner.get("active"), runner.get("condition"), decision.get("action"), decision.get("target")
+                return (runner.get("active"), runner.get("condition"), decision.get("action"),
+                        decision.get("target"), row.get("management_settings"))
 
             if (runner_vote(previous), previous.get("bar"), previous.get("thesis"), previous.get("management", {}).get("action"),
                 previous_shadow.get("closed_bar"), previous_shadow.get("candidate", {}).get("action")) != (

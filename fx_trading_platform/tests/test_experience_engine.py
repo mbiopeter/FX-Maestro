@@ -114,3 +114,16 @@ def test_research_worker_never_blocks_for_replay_or_overlaps():
     finally:
         release.set()
     assert job.result(timeout=5)
+
+
+def test_action_attribution_counts_trades_once_and_keeps_unresolved():
+    from fx_trading_platform.financial_engineering.reviews import review_patterns
+    base = dict(strategy="trend", entry_regime="TRENDING", realized_r=2, outcome="WIN",
+                management_actions=[{"action": "TRAIL_STOP", "status": "FILLED"}] * 3,
+                experience={"policy": "v1", "capture": .25, "mfe_r": 8, "mae_r": -.1,
+                            "excursion_band": 8, "runner_observations": 3})
+    _, actions, extremes = review_patterns([dict(base, trade_id="a"), dict(base, trade_id="b")],
+                                         [{"trade_id": "a", "difference_r": .2}])
+    assert len(extremes) == 2 and extremes[0]["Realized band"] is None
+    assert len(actions) == 2
+    assert all(a["Trades"] == 2 and a["Resolved holds"] == 1 and a["Better sampled hold"] == 1 for a in actions)

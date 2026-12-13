@@ -284,7 +284,8 @@ class PositionMonitor:
             contiguous=contiguous, emergency=not self._can_manage(), shadow=True,
             previous_bar=previous if isinstance(previous, TimeframeAnalysis) else None,
         )
-        document = {**asdict(report), "market": describe_market(context), "quote": quote,
+        document = {**asdict(report), "management_settings": self.management.model_dump(mode="json"),
+                    "market": describe_market(context), "quote": quote,
                     "stop": pos.sl, "target": pos.tp, "volume": pos.volume}
         self._repo.save_position_assessment(trade["trade_id"], observed_at.isoformat(), asdict(state), document)
         action = self._executor.submit(

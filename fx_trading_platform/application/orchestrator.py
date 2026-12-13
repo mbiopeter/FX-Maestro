@@ -862,7 +862,7 @@ class TradingOrchestrator:
                 logger.exception("Advisory financial analysis failed for %s", sym)
             if sig.direction in ("BUY", "SELL"):
                 sig = replace(sig, evidence={**sig.evidence, "decision_context": decision_context(
-                    sig, mtf, version, acct, portfolio, ref_now)})
+                    sig, mtf, version, acct, portfolio, ref_now, financial_analyses.get(sym))})
                 self._latest_signals[sym] = sig
             analysis_for_position = financial_analyses.get(sym)
             learning = matched = None

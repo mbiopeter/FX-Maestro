@@ -34,6 +34,7 @@ class PostTradeReview:
 def review_trade(trade: dict, entry: dict | None, executions: list[dict], thesis_state: str | None,
                  *, snapshot=None, events=()) -> PostTradeReview:
     entry = (snapshot or {}).get("entry", {}).get("entry_analysis") or entry or {}
+    captured = json.loads(trade.get("signal_json") or "{}").get("decision_context", {})
     opening = next((row for row in executions if row["action_type"] == "OPEN_DEAL" and row["status"] == "FILLED"), None)
     quality = json.loads(opening["raw_json"] or "{}").get("execution_quality") if opening else None
     management = tuple(
@@ -63,8 +64,8 @@ def review_trade(trade: dict, entry: dict | None, executions: list[dict], thesis
     return PostTradeReview(
         trade["trade_id"], trade["symbol"], trade["mode"], trade["strategy_name"], trade["direction"],
         trade["closed_at"], "WIN" if net > 0 else "LOSS" if net < 0 else "BREAK_EVEN", net, trade["r_multiple"],
-        exit_reason, entry.get("narrative", {}).get("summary"), entry.get("regime", {}).get("primary"),
-        entry.get("score"), tuple(entry.get("execution", {}).get("entry_evidence", ())),
+        exit_reason, entry.get("narrative", {}).get("summary"), entry.get("regime", {}).get("primary", captured.get("regime")),
+        entry.get("score", captured.get("score")), tuple(entry.get("execution", {}).get("entry_evidence", ())),
         quality, commission, swap, thesis_state, management, tuple(notes),
         experience=experience_record(trade, entry, snapshot, events, quality, management, trade["r_multiple"], thesis_state),
     )
@@ -110,6 +111,14 @@ def experience_record(trade, analysis, snapshot, events, quality, actions, reali
     if risk and risk > 0 and initial_tp and evidence.get("minimum_target_rr"):
         if side * (initial_tp - price) / risk < evidence["minimum_target_rr"] - 1e-6:
             note("Entry", "Potential mistake", "Filled reward to risk below recorded floor")
+    if (decision.get("spread_fraction") or 0) >= .10:
+        note("Execution", "Execution problem", "Entry spread consumed at least 10% of stop distance")
+    if (decision.get("atr_ratio") or 0) > 2:
+        note("Context", "Observed outcome", "Entry ATR exceeded twice its baseline")
+    if evidence.get("fundamental_conflict"):
+        note("Context", "Observed outcome", "Recorded conflict with fundamentals")
+    if (decision.get("news_count") or 0) > 0:
+        note("Context", "Observed outcome", "Macro observations present at entry")
     if quality and (quality.get("adverse_slippage_points") or 0) > 0:
         note("Execution", "Execution problem", "Adverse fill slippage")
     if quality and (quality.get("decision_to_request_points") or 0) > 0:
@@ -129,6 +138,13 @@ def experience_record(trade, analysis, snapshot, events, quality, actions, reali
         note("Management", "Insufficient evidence", "No comparable positive excursion")
     observed = [json.loads(e["evidence_json"]) for e in reversed(events)]
     runner = [e for e in observed if e.get("references", {}).get("runner_shadow", {}).get("active")]
+    filled = [a["action"] for a in actions if a["status"] == "FILLED"]
+    proposed = [e for e in runner if e["references"]["runner_shadow"]["proposal"]["action"] == "EXPAND_TARGET"]
+    if proposed and "EXPAND_TARGET" not in filled:
+        note("Management", "Observed outcome", "Runner proposed expansion without a confirmed extension")
+    if any(e.get("thesis") and e["thesis"]["state"] == "INVALIDATED"
+           and e.get("management", {}).get("action") == "HOLD" for e in observed):
+        note("Management", "Observed outcome", "Hold recorded during thesis invalidation")
     earlier = next((e for e in observed if e.get("management", {}).get("action") in
                     {"THESIS_EXIT", "REVERSAL", "TIME_EXIT"} and e.get("quote")), None)
     if earlier and risk and risk > 0 and trade.get("close_price"):
@@ -146,12 +162,55 @@ def experience_record(trade, analysis, snapshot, events, quality, actions, reali
         decision=decision, thesis=setup, entry_price=price, initial_sl=initial_sl, initial_tp=initial_tp,
         risk_amount=metadata.get("initial_risk", trade.get("open_risk_amount")), close_price=trade.get("close_price"),
         policy=decision.get("policy"), management_policy=metadata.get("management_policy"),
-        supporting=analysis.get("supporting"), opposing=analysis.get("contradictory"),
-        volatility=(analysis.get("regime") or {}).get("volatility"),
-        fundamentals=(analysis.get("macro") or {}).get("outlook"),
+        supporting=analysis.get("supporting", decision.get("supporting")),
+        opposing=analysis.get("contradictory", decision.get("opposing")),
+        volatility=(analysis.get("regime") or {}).get("volatility", decision.get("volatility")),
+        fundamentals=(analysis.get("macro") or {}).get("outlook", decision.get("fundamentals")),
         mfe_r=high, mae_r=low, capture=realized / high if high and high > 0 and realized is not None else None,
         excursion_band=next((r for r in (10, 8, 5, 3) if high is not None and high >= r), None),
         winner_band=next((r for r in (10, 8, 5, 3) if realized is not None and realized >= r), None),
         runner_observations=len(runner), earlier_exit_quote_delta_r=delta,
         findings=findings, event_count=len(events),
     )
+
+
+def review_patterns(reviews, observations):
+    """One vote per trade and finding, including losses and unresolved outcomes."""
+    from collections import defaultdict
+    from statistics import mean
+
+    exits = {row["trade_id"]: row for row in observations}
+    lessons, actions, extremes = defaultdict(list), defaultdict(list), []
+    for review in reviews:
+        memory = review.get("experience") or {}
+        group = (memory.get("policy") or "Unversioned", review["strategy"], review.get("entry_regime") or "Unknown")
+        for finding in memory.get("findings", ()):
+            lessons[(*group, finding["category"], finding["reason"])].append(review)
+        labels = {a["action"] for a in review.get("management_actions", ()) if a["status"] == "FILLED"}
+        if memory.get("runner_observations"):
+            labels.add("RUNNER ELIGIBLE (SHADOW)")
+        for label in labels:
+            actions[(*group, label)].append(review)
+        if memory.get("excursion_band") or memory.get("winner_band"):
+            context = memory.get("decision", {})
+            extremes.append({
+                "Trade": review["trade_id"], "Policy": group[0], "Strategy": group[1], "Regime": group[2],
+                "Realized R": review["realized_r"], "MFE": memory["mfe_r"], "MAE": memory["mae_r"],
+                "Realized band": memory.get("winner_band"), "Excursion band": memory.get("excursion_band"),
+                "HTF": context.get("htf"), "Structure": context.get("structure"), "ATR ratio": context.get("atr_ratio"),
+                "Momentum": context.get("momentum"), "HA continuation": context.get("ha_follow_through"),
+                "HA acceleration": context.get("ha_acceleration"), "Fundamentals": memory.get("fundamentals"),
+            })
+
+    def summarize(key, cases):
+        values = [r["realized_r"] for r in cases if r["realized_r"] is not None]
+        ratios = [r["experience"]["capture"] for r in cases if (r.get("experience") or {}).get("capture") is not None]
+        resolved = [exits[r["trade_id"]]["difference_r"] for r in cases
+                    if exits.get(r["trade_id"], {}).get("difference_r") is not None]
+        return {"Policy": key[0], "Strategy": key[1], "Regime": key[2], "Observation": key[-1],
+                "Trades": len(cases), "Losses": sum(r["outcome"] == "LOSS" for r in cases),
+                "Mean R": mean(values) if values else None, "Capture": mean(ratios) if ratios else None,
+                "Resolved holds": len(resolved), "Better sampled hold": sum(x > 0 for x in resolved)}
+
+    return ([{**summarize(k, v), "Category": k[3]} for k, v in sorted(lessons.items(), key=lambda x: -len(x[1]))],
+            [summarize(k, v) for k, v in sorted(actions.items())], extremes)
