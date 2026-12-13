@@ -27,7 +27,9 @@ from fx_trading_platform.database import TradingRepository
 from fx_trading_platform.economic_calendar import EconomicCalendarService
 from fx_trading_platform.execution import OrderExecutor
 from fx_trading_platform.financial_engineering.director import FinancialAnalysis, FinancialEngineerIntelligenceDirector
-from fx_trading_platform.financial_engineering.experience import decision_context, entry_experience, learn_setups, policy_version
+from fx_trading_platform.financial_engineering.experience import (
+    decision_context, entry_experience, learn_setups, policy_version, similar_experience,
+)
 from fx_trading_platform.financial_engineering.optimization import (
     ConfigurationProposal, StrategyPeriodChange, assess_proposal, configuration_baseline,
 )
@@ -736,9 +738,12 @@ class TradingOrchestrator:
         mode = self.settings.trading_mode.value
         version = policy_version(self.settings)
         mode_lessons = {}
+        quantitative_rows = []
         calibration = None
         try:
-            quantitative_rows = self.repository.get_quantitative_observations(mode, ref_now)
+            quantitative_rows = self.repository.get_quantitative_observations(
+                mode, ref_now, policy=version, account=(acct.login, acct.server),
+            )
             cohorts = self.financial_director.quantitative.edge.cohorts(quantitative_rows, ref_now, mode)
             mode_lessons = learn_setups(quantitative_rows, ref_now, (mode,))
         except Exception:
@@ -746,7 +751,7 @@ class TradingOrchestrator:
             cohorts = {}
         else:
             try:
-                calibration = self._refresh_calibration(quantitative_rows, ref_now, mode)
+                calibration = self._refresh_calibration(quantitative_rows, ref_now, mode, version)
             except Exception:
                 logger.exception("Could not refresh trade score calibration")
         enabled_strategies = tuple(strategy.name for strategy in self.signal_engine.strategies)
@@ -834,6 +839,11 @@ class TradingOrchestrator:
                     threshold = sig.evidence.get("approval_threshold", self.settings.signals.min_signal_score)
                     learning = entry_experience(lesson, mode, self.settings.signals.demo_experience_filter,
                                                 sig.score, threshold)
+                    learning["policy_version"] = version
+                    learning["similar"] = similar_experience(
+                        quantitative_rows, ref_now, mode, version, sig.strategy_name, sym,
+                        analysis_for_position.regime.primary, sig.evidence["decision_context"],
+                    )
                     if matched and matched.assessment == "SUPPORT":
                         learning["supported_mean_daily_r"] = matched.mean_daily_r
                     if calibration is not None:
@@ -978,16 +988,20 @@ class TradingOrchestrator:
         self._last_cycle = summary
         return summary
 
-    def _refresh_calibration(self, observations, as_of: datetime, mode: str):
-        stored = self.repository.latest_calibration(mode, as_of)
+    def _refresh_calibration(self, observations, as_of: datetime, mode: str, version):
+        stored = self.repository.latest_calibration(mode, as_of, version)
+        key = f"{mode}/{version}"
         sample_size = stored[1].sample_size if stored else 0
-        attempted = self._calibration_attempts.get(mode, 0)
+        attempted = self._calibration_attempts.get(key, 0)
         count = len(observations)
         if count >= max(120, sample_size + 20, attempted + 20):
-            model = self.financial_director.quantitative.calibrate(observations, as_of, mode)
-            if model is not None:
-                stored = (self.repository.save_calibration(model), model)
-            self._calibration_attempts[mode] = count
+            def fit():
+                model = self.financial_director.quantitative.calibrate(observations, as_of, mode)
+                if model is not None:
+                    self.repository.save_calibration(replace(model, policy_version=version))
+                self._calibration_attempts[key] = count
+
+            self._submit_report(fit)
         if stored and as_of - stored[1].fitted_as_of <= timedelta(days=90):
             return stored
         return None

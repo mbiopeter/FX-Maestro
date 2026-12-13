@@ -836,23 +836,36 @@ class TradingRepository:
             ).fetchall()
         return {row["symbol"]: json.loads(row["document_json"]) for row in rows}
 
-    def get_quantitative_observations(self, mode: str, as_of: datetime) -> list[QuantitativeObservation]:
+    def get_quantitative_observations(self, mode: str, as_of: datetime, *, policy=None, account=None) -> list[QuantitativeObservation]:
         from fx_trading_platform.financial_engineering.quantitative import spread_band
 
         with self.connection() as conn:
             rows = conn.execute(
                 """SELECT o.*, v.available_at, json_extract(a.document_json, '$.regime.volatility') AS volatility,
                           json_extract(a.document_json, '$.execution.spread_as_stop_fraction') AS spread_fraction,
-                          json_extract(t.metadata_json, '$.management_policy') AS policy
+                          json_extract(t.metadata_json, '$.management_policy') AS policy, t.direction,
+                          json_extract(s.evidence_json, '$.decision_context') AS context,
+                          json_extract(r.review_json, '$.experience.mfe_r') AS mfe,
+                          json_extract(r.review_json, '$.experience.mae_r') AS mae,
+                          json_extract(r.review_json, '$.enriched_at') AS enriched
                    FROM financial_quantitative_observations o
                    JOIN trades t ON t.trade_id=o.trade_id
                    JOIN financial_analysis_snapshots a ON a.signal_id=t.signal_id
                    JOIN financial_outcome_availability v ON v.trade_id = o.trade_id
+                   JOIN financial_trade_reviews r ON r.trade_id=o.trade_id AND r.mode=o.mode
+                   LEFT JOIN signals s ON s.signal_id=t.signal_id AND s.mode=t.mode
                    WHERE o.mode = ? AND julianday(o.outcome_at) < julianday(?) AND julianday(v.available_at) < julianday(?)
                    ORDER BY o.outcome_at, o.trade_id""", (mode, as_of.isoformat(), as_of.isoformat()),
             ).fetchall()
         observations = []
         for row in rows:
+            context = json.loads(row["context"] or "{}")
+            if policy and context.get("policy") != policy:
+                continue
+            if account and context.get("account") != list(account):
+                continue
+            if row["enriched"] and datetime.fromisoformat(row["enriched"]) >= as_of:
+                continue
             decision_at = datetime.fromisoformat(row["decision_at"])
             outcome_at = max(datetime.fromisoformat(row["outcome_at"]), datetime.fromisoformat(row["available_at"]))
             if outcome_at < decision_at or outcome_at >= as_of:
@@ -861,6 +874,9 @@ class TradingRepository:
                 row["symbol"], row["strategy_name"], session_at(decision_at), row["regime"], row["fundamentals"],
                 decision_at, outcome_at, float(row["score"]), float(row["net_pnl"]), row["realized_r"], mode,
                 row["volatility"], spread_band(row["spread_fraction"]), row["policy"],
+                context.get("policy"), row["direction"], context.get("momentum"), context.get("structure"),
+                context.get("confirmation"), row["mfe"], row["mae"], row["trade_id"],
+                context.get("htf"), context.get("ha_follow_through"),
             ))
         return observations
 
@@ -885,12 +901,13 @@ class TradingRepository:
             )
         return model_id
 
-    def latest_calibration(self, mode: str, as_of: datetime) -> tuple[str, CalibrationResult] | None:
+    def latest_calibration(self, mode: str, as_of: datetime, policy=None) -> tuple[str, CalibrationResult] | None:
         with self.connection() as conn:
             row = conn.execute(
                 """SELECT model_id, report_json FROM financial_model_versions
                    WHERE mode = ? AND julianday(fitted_as_of) <= julianday(?)
-                   ORDER BY fitted_as_of DESC, rowid DESC LIMIT 1""", (mode, as_of.isoformat()),
+                   AND (? IS NULL OR json_extract(report_json,'$.policy_version')=?)
+                   ORDER BY fitted_as_of DESC, rowid DESC LIMIT 1""", (mode, as_of.isoformat(), policy, policy),
             ).fetchone()
         if row is None:
             return None

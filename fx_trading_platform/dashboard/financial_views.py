@@ -1,13 +1,13 @@
 """Financial engineering panels rendered inside the existing terminal routes."""
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from typing import Any
 
 from fx_trading_platform.application.orchestrator import TradingOrchestrator
 from fx_trading_platform.backtesting.backtest_engine import BacktestResult
-from fx_trading_platform.financial_engineering.experience import EXECUTION_MODES, learn_setups, summarize_exit_lessons
+from fx_trading_platform.financial_engineering.experience import EXECUTION_MODES, learn_setups, summarize_exit_lessons, policy_version
 from fx_trading_platform.strategies.additional import ADDITIONAL_STRATEGIES
 
 
@@ -52,6 +52,7 @@ def render_market_intelligence(st: Any, orch: TradingOrchestrator) -> None:
         if experience:
             st.caption(f'Historical setup evidence · {experience["assessment"].title()} · '
                        f'{experience["trades"]} closed trades across {experience["decision_days"]} UTC days')
+            _similar_cases(st, experience)
             if experience.get("supported_mean_daily_r") is not None:
                 st.caption(f"Same-ledger mean R per active day · {experience['supported_mean_daily_r']:+.2f}")
             if experience.get("estimated_win_probability") is not None:
@@ -122,6 +123,7 @@ def render_quantitative_research(st: Any, orch: TradingOrchestrator) -> None:
         mode = st.selectbox("Research ledger", ["DEMO", "LIVE", "BACKTEST"], key="financial_research_mode")
         now = datetime.now(timezone.utc)
         with research_tab:
+            version = None
             if mode == "BACKTEST":
                 cached = st.session_state.get("backtest_result")
                 replay = cached[1] if cached and isinstance(cached[1], BacktestResult) else None
@@ -133,7 +135,9 @@ def render_quantitative_research(st: Any, orch: TradingOrchestrator) -> None:
                     if stored_replay:
                         st.caption(f"Latest archived replay · {stored_replay[0]}")
             else:
-                observations = orch.repository.get_quantitative_observations(mode, now)
+                version = policy_version(orch.settings)
+                st.caption(f"Current decision configuration · {version} · {mode} ledger")
+                observations = orch.repository.get_quantitative_observations(mode, now, policy=version)
             analyst = orch.financial_director.quantitative
             cohorts = analyst.edge.cohorts(observations, now, mode)
             if cohorts:
@@ -145,6 +149,8 @@ def render_quantitative_research(st: Any, orch: TradingOrchestrator) -> None:
                         " to ".join(f"{value:+.2f}" for value in edge.expectancy_interval_95)
                         if edge.expectancy_interval_95 else "Insufficient dates"
                     ),
+                    "Decision days": edge.decision_days, "Avg winner": edge.mean_winner,
+                    "Avg loser": edge.mean_loser, "Total R": edge.total_r, "Mean capture": edge.mean_capture,
                     "Net expectancy": edge.expectancy, "Profit factor": edge.profit_factor,
                     "Realized drawdown": edge.max_realized_drawdown, "Mean R": edge.mean_r,
                     "Sharpe per trade": edge.sharpe_per_trade, "Sortino per trade": edge.sortino_per_trade,
@@ -163,13 +169,7 @@ def render_quantitative_research(st: Any, orch: TradingOrchestrator) -> None:
                 if shadow:
                     st.caption("Hypothetical missed setups · sampled quotes · gross R excludes fees, swap and slippage")
                     st.dataframe([dict(row) for row in shadow], hide_index=True)
-                other_mode = next(candidate for candidate in EXECUTION_MODES if candidate != mode)
-                other_rows = orch.repository.get_quantitative_observations(other_mode, now)
-                lessons = learn_setups([*observations, *other_rows], now, EXECUTION_MODES)
-                if lessons:
-                    st.caption("Setup experience uses reviewed DEMO and LIVE trades together.")
-            else:
-                lessons = learn_setups(observations, now, mode)
+            lessons = learn_setups(observations, now, mode)
             if lessons:
                 st.dataframe([{
                     "Strategy": strategy, "Symbol": symbol, "Regime": regime,
@@ -184,11 +184,14 @@ def render_quantitative_research(st: Any, orch: TradingOrchestrator) -> None:
             st.caption("Calibration uses four chronological test windows and compares Brier error with the training win rate.")
             if st.button("Run walk-forward calibration", key="financial_calibration", disabled=not observations):
                 model = analyst.calibrate(observations, now, mode)
+                if model:
+                    model = replace(model, policy_version=version)
                 model_id = orch.repository.save_calibration(model) if model else None
                 st.session_state["financial_calibration_result"] = (mode, model_id, model)
             saved = st.session_state.get("financial_calibration_result")
-            if not saved or saved[0] != mode:
-                persisted = orch.repository.latest_calibration(mode, now)
+            if not saved or saved[0] != mode or (saved[2] and saved[2].policy_version != version):
+                saved = None
+                persisted = orch.repository.latest_calibration(mode, now, version)
                 if persisted:
                     saved = (mode, *persisted)
             if saved and saved[0] == mode:
@@ -299,6 +302,7 @@ def render_thesis_health(st: Any, orch: TradingOrchestrator) -> None:
         entry, assessment = position["entry"], position["assessment"]
         entry_experience = entry.get("signal_evidence", {}).get("historical_learning")
         if entry_experience:
+            _similar_cases(st, entry_experience)
             st.caption(f'Historical setup evidence at entry · {entry_experience["assessment"].title()} · '
                        f'{entry_experience["trades"]} comparable closed trades')
         thesis = assessment.get("thesis") or {}
@@ -464,3 +468,20 @@ def _render_account_health(st, orch, mode):
     if exposure:
         st.caption("Last entry risk check · percentages of equity · signed legs exclude the proposed order")
         st.json(exposure)
+
+
+def _similar_cases(st, experience):
+    match = experience.get("similar")
+    if not match:
+        return
+    st.caption(f'Entry policy {experience["policy_version"]} · Similar cases {match["status"]} · '
+               f'{match["trades"]} trades across {match["days"]} UTC decision days')
+    if match["days"]:
+        interval = match["interval"]
+        bounds = f'{interval[0]:+.2f} to {interval[1]:+.2f}' if interval else "insufficient dates"
+        st.caption(f'Same strategy and regime · {match["scope"]} · Decayed daily R {match["weighted_daily_r"]:+.2f} · '
+                   f'95% net expectancy interval {bounds} · {match["exceptional_moves"]} moves ≥3R')
+        st.caption("Recent examples · " + ", ".join(filter(None, match["examples"])))
+    if experience.get("defer"):
+        st.write(f'Entry deferred under the existing caution rule below {experience["review_score"]:g} points.')
+    st.caption("Broader matches and drift estimates are advisory.")

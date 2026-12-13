@@ -119,7 +119,8 @@ def _quantitative_observation(trade: BacktestTrade) -> QuantitativeObservation |
         trade.symbol, trade.strategy_name, session_at(analysis.as_of), analysis.regime.primary, analysis.macro.outlook,
         analysis.as_of, datetime.fromisoformat(trade.outcome_available_at or trade.exit_time), analysis.score, trade.net_profit,
         trade.r_multiple, "BACKTEST", analysis.regime.volatility,
-        spread_band(analysis.execution.spread_as_stop_fraction),
+        spread_band(analysis.execution.spread_as_stop_fraction), direction=trade.direction,
+        mfe_r=trade.highest_r, mae_r=trade.lowest_r,
     )
 
 

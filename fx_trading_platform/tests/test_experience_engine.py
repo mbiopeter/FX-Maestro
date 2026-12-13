@@ -57,3 +57,26 @@ def test_exit_observation_uses_next_quote_once_and_resumes(tmp_path, side):
     result, = repo.get_exit_observations("DEMO", NOW + timedelta(hours=1))
     assert result["samples"] == 2 and result["state"] == "TARGET" and result["difference_r"] == 1.5
     assert result["deadline"] - result["closed"] == 3600
+
+
+def test_advisory_fallback_decay_drift_and_censoring():
+    from dataclasses import replace
+    from fx_trading_platform.financial_engineering.experience import similar_experience
+    from fx_trading_platform.financial_engineering.quantitative import QuantitativeObservation
+
+    rows = []
+    for i in range(40):
+        at = NOW - timedelta(days=i * 3 + 1)
+        r = -1 if i < 20 else 1
+        rows.append(QuantitativeObservation("EURUSD", "smc", "LONDON", "TRENDING", "NEUTRAL", at,
+                    at + timedelta(hours=1), 80, r * 10, r, "DEMO", policy_version="v1", direction="BUY"))
+    args = (NOW, "DEMO", "v1", "smc", "EURUSD", {"direction": "SELL"})
+    def lookup(data):
+        return similar_experience(data, *args[:-1], "TRENDING", args[-1])
+    result = lookup(rows + [replace(rows[0], mode="LIVE"), replace(rows[1], policy_version="v2"),
+                            replace(rows[2], outcome_at=NOW)])
+    assert result["status"] == "DRIFT" and result["scope"] == "instrument"
+    assert result["trades"] == 40 and result["days"] == 40
+    assert result["weighted_daily_r"] < 0 and result["expectancy"] == 0
+    assert lookup(rows[-10:])["status"] == "STALE"
+    assert lookup([rows[0]] * 300)["interval"] is None

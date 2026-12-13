@@ -121,3 +121,45 @@ def decision_context(signal, mtf, policy, account, portfolio, now):
                       ha_follow_through=all(side * (c - o) > 0 for o, _, _, c in ha) if len(ha) == 2 else None,
                       momentum="Aligned" if side * ind.macd_hist > 0 and ind.adx_14 >= 20 else "Mixed")
     return result
+
+
+def similar_experience(rows, as_of, mode, policy, strategy, symbol, regime, context):
+    """Advisory fallback only. Never inherit permission from a broader group."""
+    from fx_trading_platform.financial_engineering.quantitative import QuantitativeEdgeEngine
+
+    rows = [r for r in rows if r.mode == mode and r.policy_version == policy and r.strategy == strategy
+            and r.regime == regime and r.realized_r is not None and r.outcome_at < as_of
+            and as_of - timedelta(days=365) <= r.decision_at]
+    exact = [r for r in rows if r.symbol == symbol]
+    levels = (
+        ("instrument, direction, session and momentum", [r for r in exact if r.direction == context.get("direction")
+         and r.session == context.get("session") and r.momentum == context.get("momentum")]),
+        ("instrument", exact), ("all instruments", rows),
+    )
+    for scope, selected in levels:
+        days = defaultdict(list)
+        for row in selected:
+            days[row.decision_at.astimezone(timezone.utc).date()].append(row.realized_r)
+        if len(days) >= 30:
+            break
+    if not days:
+        return {"status": "COLLECTING", "trades": 0, "days": 0}
+    today = as_of.astimezone(timezone.utc).date()
+    daily = sorted(((today-day).days, mean(values)) for day, values in days.items())
+    weights = [2 ** (-age / 60) for age, _ in daily]
+    weighted = sum(weight * value for weight, (_, value) in zip(weights, daily)) / sum(weights)
+    recent = [value for age, value in daily if age <= 60]
+    older = [value for age, value in daily if age > 60]
+    status = "COLLECTING"
+    if len(days) >= 30 and len(recent) >= 10 and len(older) >= 10:
+        gap = abs(mean(recent) - mean(older))
+        noise = sqrt(stdev(recent)**2 / len(recent) + stdev(older)**2 / len(older))
+        status = "DRIFT" if gap > max(.2, 2 * noise) else "STABLE"
+    elif daily[0][0] > 60:
+        status = "STALE"
+    edge = QuantitativeEdgeEngine.metrics(selected)
+    return dict(scope=scope, status=status, trades=len(selected), days=len(days), weighted_daily_r=weighted,
+                recent_daily_r=mean(recent) if recent else None, older_daily_r=mean(older) if older else None,
+                expectancy=edge.expectancy, interval=edge.expectancy_interval_95, mean_capture=edge.mean_capture,
+                examples=[r.trade_id for r in sorted(selected, key=lambda r: r.outcome_at, reverse=True)[:5]],
+                exceptional_moves=sum(r.mfe_r is not None and r.mfe_r >= 3 for r in selected))

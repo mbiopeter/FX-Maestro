@@ -26,6 +26,16 @@ class QuantitativeObservation:
     volatility: str | None = None
     entry_cost: str | None = None
     management_policy: str | None = None
+    policy_version: str | None = None
+    direction: str | None = None
+    momentum: str | None = None
+    structure: str | None = None
+    confirmation: str | None = None
+    mfe_r: float | None = None
+    mae_r: float | None = None
+    trade_id: str | None = None
+    htf: str | None = None
+    ha_follow_through: bool | None = None
 
     def __post_init__(self) -> None:
         if (self.decision_at.utcoffset() is None or self.outcome_at.utcoffset() is None
@@ -50,6 +60,11 @@ class EdgeMetrics:
     sharpe_per_trade: float | None
     sortino_per_trade: float | None
     expectancy_interval_95: tuple[float, float] | None = None
+    mean_winner: float | None = None
+    mean_loser: float | None = None
+    total_r: float | None = None
+    mean_capture: float | None = None
+    decision_days: int = 0
 
 
 def spread_band(fraction):
@@ -106,11 +121,15 @@ class QuantitativeEdgeEngine:
         if days >= 30:
             error = sqrt(days / (days - 1) * sum(x*x for x in residuals.values())) / count
             interval = (average - z * error, average + z * error)
+        captures = [r.realized_r / r.mfe_r for r in ordered if r.realized_r is not None and r.mfe_r and r.mfe_r > 0]
         return EdgeMetrics(
             count, wins, rate, (max(0.0, center - margin), min(1.0, center + margin)), mean(returns),
             sum(x for x in returns if x > 0) / gross_loss if gross_loss else None,
             dd, mean(r_values) if r_values else None, mean(r_values) / sigma if sigma else None,
             mean(r_values) / downside if downside else None, interval,
+            mean(x for x in returns if x > 0) if wins else None,
+            mean(x for x in returns if x < 0) if gross_loss else None,
+            sum(r_values) if len(r_values) == count else None, mean(captures) if captures else None, days,
         )
 
     def cohorts(
@@ -122,9 +141,12 @@ class QuantitativeEdgeEngine:
                 continue
             for dimension in ("strategy", "symbol", "session", "regime", "fundamentals"):
                 grouped[(dimension, getattr(row, dimension))].append(row)
-            for dimension in ("volatility", "entry_cost", "management_policy"):
+            for dimension in ("volatility", "entry_cost", "management_policy", "policy_version", "direction",
+                              "momentum", "structure", "confirmation", "htf"):
                 if value := getattr(row, dimension):
                     grouped[(dimension, value)].append(row)
+            if row.management_policy:
+                grouped[("management by setup", f"{row.strategy} · {row.regime} · {row.management_policy}")].append(row)
             grouped[("strategy by regime", f"{row.strategy} · {row.regime}")].append(row)
             grouped[("strategy by symbol and regime", f"{row.strategy} · {row.symbol} · {row.regime}")].append(row)
         return {key: self.metrics(values) for key, values in grouped.items()}
@@ -152,6 +174,7 @@ class CalibrationResult:
     score_range: tuple[float, float]
     brier_improvement_95: tuple[float, float] | None
     sample_size: int = 0
+    policy_version: str | None = None
 
     def probability(self, score: float, at: datetime) -> float | None:
         if not self.validated or at < self.fitted_as_of or not self.score_range[0] <= score <= self.score_range[1]:

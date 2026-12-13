@@ -155,7 +155,12 @@ def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path, monkeyp
     assert len(analysis["scenarios"]) == 3
     assert analysis["score"] > 0
     assert analysis["execution_outcome"].startswith("Executed ticket")
-    assert analysis["experience"] == {"assessment": "COLLECTING", "trades": 0, "decision_days": 0, "defer": False}
+    from fx_trading_platform.financial_engineering.experience import policy_version
+    assert analysis["experience"] == {
+        "assessment": "COLLECTING", "trades": 0, "decision_days": 0, "defer": False,
+        "policy_version": policy_version(orch.settings),
+        "similar": {"status": "COLLECTING", "trades": 0, "days": 0},
+    }
     executions = orch.repository.get_trade_executions(mode.value, trade_id=gold_trade["trade_id"])
     execution = next(row for row in executions if row["action_type"] == "OPEN_DEAL")
     quality = json.loads(execution["raw_json"])["execution_quality"]
