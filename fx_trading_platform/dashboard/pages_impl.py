@@ -740,7 +740,7 @@ def _render_intelligence_calendar(st: Any, events: list[dict], news: list[dict])
                 st.session_state.intelligence_calendar_date += timedelta(days=7)
     selected = controls[1].date_input("Calendar date (EAT)", key="intelligence_calendar_date")
     items = _calendar_items(events, news)
-    st.caption("📊 Economic event  ·  📰 Financial news  ·  🟥 High  ·  🟨 Medium  ·  🟩 Low  ·  Neutral: unknown impact  ·  Times in EAT")
+    st.caption("📊 Economic event  ·  📰 Financial news  ·  🟥 High  ·  🟨 Medium  ·  🟩 Low  ·  Neutral")
     if not items:
         st.caption("No economic events or headlines available.")
     start = selected - timedelta(days=selected.weekday())
