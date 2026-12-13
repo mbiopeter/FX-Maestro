@@ -110,13 +110,13 @@ class SignalEngine:
         sl_tp_calculator: SLTPCalculator | None = None,
         *,
         replay_entry_policy: ReplayEntryPolicy = "current",
-        replay_operational: bool = False,
+        replay_baseline: bool = False,
     ) -> None:
         self.settings = settings
         self._overrides = strategies
         self.entry_confirmer = entry_confirmer or EntryConfirmer()
         self.replay_entry_policy = replay_entry_policy
-        self.replay_operational = replay_operational
+        self.replay_baseline = replay_baseline
         self._reclaim_bracket: ReclaimBracket | None = None
         self._clearance_history: deque[tuple[str, datetime, MTFAnalysisResult]] = deque(maxlen=2)
         self.sl_tp_calculator = sl_tp_calculator or SLTPCalculator(setup_stop=replay_entry_policy == "setup_stop")
@@ -139,8 +139,8 @@ class SignalEngine:
         now_utc: datetime | None = None,
     ) -> UnifiedSignal:
         research = self._selection
-        if research and mode.value != "BACKTEST":
-            raise ValueError("Experimental selection is replay-only")
+        if (research or self.replay_baseline) and mode.value != "BACKTEST":
+            raise ValueError("Historical selection is replay-only")
         now = now_utc or datetime.now(timezone.utc)
         now_iso = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         sig_id = f"sig-{defn.canonical}-{uuid.uuid4().hex[:10]}"
@@ -159,7 +159,7 @@ class SignalEngine:
         daily_direction = {"BULLISH": "BUY", "BEARISH": "SELL"}.get(daily_bias)
 
         # Only historical comparisons can request the legacy D1 gate.
-        intraday = mode.value != "BACKTEST" or self.replay_operational
+        intraday = not self.replay_baseline and research is None
         context = {"daily_bias": daily_bias, "htf_bias": mtf.htf_bias, "primary_bias": mtf.primary_bias}
         active_results: list[StrategyResult] = []
         daily_blocked = False
@@ -173,16 +173,16 @@ class SignalEngine:
             side = 1 if res.direction == "BUY" else -1
             if res.invalidation_price is not None and side * (snapshot.tick.mid - res.invalidation_price) <= 0:
                 continue
-            if not intraday and not research and res.direction != daily_direction:
-                daily_blocked = True
-                continue
             active_results.append(res)
 
         if research:
             quality, active_results = research.choose(
                 active_results, mtf, daily_direction, snapshot, fundamental_ctx, now
             )
-        elif intraday and active_results:
+        elif self.replay_baseline and active_results:
+            active_results = [r for r in active_results if r.direction == daily_direction]
+            daily_blocked = not active_results
+        elif active_results:
             active_results, evidence, margin = choose_direction(active_results, mtf, daily_direction)
             context["intraday"] = evidence
             context["direction_margin"] = margin

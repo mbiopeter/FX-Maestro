@@ -385,7 +385,7 @@ class BacktestEngine:
             settings.trade_management.dynamic_management_enabled = dynamic_policy
         signal_engine = SignalEngine(
             settings.signals, self._strategies, replay_entry_policy=cfg.entry_policy,
-            replay_operational=cfg.selection == "operational",
+            replay_baseline=cfg.selection == "baseline",
         )
         if cfg.selection not in ("baseline", "aligned", "intraday", "operational") or not 0 < cfg.min_efficiency <= 1:
             raise ValueError("Invalid replay selection or candle efficiency")

@@ -80,30 +80,27 @@ def test_all_nineteen_strategies_and_signal_engine(tmp_path: Path):
     sig_engine = SignalEngine(SignalSettings(min_signal_score=65.0))
     fund_ctx = InstrumentFundamentalContext("XAUUSD", "BULLISH", 0.5, True, "Bullish gold macro", 0.85)
 
-    # Normal evaluation
-    sig = sig_engine.evaluate(
-        defn=mapped["XAUUSD"].definition,
-        snapshot=snap,
-        mtf=mtf,
-        fundamental_ctx=fund_ctx,
-        currency_strength_diff=0.4,
-        gold_report=gold_report,
-        news_blackout=(False, None),
-    )
-    assert sig.score > 0
-    assert sig.score <= 100.0
-    assert "higher_timeframe_alignment" in sig.score_breakdown
+    def compare_modes(blackout, fundamentals=fund_ctx):
+        inputs = dict(
+            defn=mapped["XAUUSD"].definition, snapshot=snap, mtf=mtf,
+            fundamental_ctx=fundamentals, currency_strength_diff=0.4,
+            gold_report=gold_report, news_blackout=blackout, now_utc=backend._now,
+        )
+        demo = sig_engine.evaluate(**inputs, mode=TradingMode.DEMO)
+        live = sig_engine.evaluate(**inputs, mode=TradingMode.LIVE)
+        assert (demo.mode, live.mode) == ("DEMO", "LIVE")
+        assert replace(live, signal_id=demo.signal_id, mode=demo.mode) == demo
+        return demo
 
-    # Economic blackout MUST force REJECT even if score is high
-    rejected = sig_engine.evaluate(
-        defn=mapped["XAUUSD"].definition,
-        snapshot=snap,
-        mtf=mtf,
-        fundamental_ctx=fund_ctx,
-        currency_strength_diff=0.4,
-        gold_report=gold_report,
-        news_blackout=(True, "US CPI blackout"),
-    )
+    sig = compare_modes((False, None))
+    assert 0 < sig.score <= 100
+    assert "higher_timeframe_alignment" in sig.score_breakdown
+    opposing = "BEARISH" if sig.direction == "BUY" else "BULLISH"
+    conflict = compare_modes((False, None), replace(fund_ctx, outlook=opposing))
+    assert conflict.evidence["fundamental_conflict"]
+    assert conflict.evidence["approval_threshold"] == sig_engine.settings.countertrend_min_score
+
+    rejected = compare_modes((True, "US CPI blackout"))
     assert rejected.decision == SignalDecision.REJECT
     assert "US CPI blackout" in rejected.reason
 
@@ -153,7 +150,7 @@ def test_distinct_forex_and_gold_lot_sizing(tmp_path: Path):
         assert rm.calculate_position_size(10_000.0, 1.085, 1.083, fx.spec, fx.definition)[:2] == expected
 
 
-def test_live_account_safety_block_and_demo_execution_lifecycle(tmp_path: Path):
+def test_live_account_safety_block_and_demo_execution_lifecycle(tmp_path: Path, monkeypatch):
     # 1. Safety Block: REAL account (trade_mode=2) MUST be blocked in DEMO mode
     real_backend = MockMT5Backend(MockMT5Config(trade_mode=2, balance=5000.0))
     settings_demo = AppSettings(base_dir=tmp_path, trading_mode=TradingMode.DEMO)
@@ -214,6 +211,17 @@ def test_live_account_safety_block_and_demo_execution_lifecycle(tmp_path: Path):
     assert blocked_outcome.executed is False
     assert "SAFETY BLOCK" in blocked_outcome.message
     assert len(real_backend.sent_requests) == 0
+
+    # A mode-matched LIVE signal still needs explicit broker account authorization.
+    monkeypatch.delenv("FX_MAESTRO_LIVE_ACCOUNT", raising=False)
+    live_settings = settings_demo.model_copy(update={"trading_mode": TradingMode.LIVE})
+    live_executor = OrderExecutor(live_settings, real_client, md_real, rm, repo)
+    unauthorized = live_executor.execute_signal(
+        replace(dummy_signal, mode="LIVE"), mapped_real["EURUSD"], now_utc=real_backend._now,
+    )
+    assert not unauthorized.executed
+    assert "LIVE account authorization required" in unauthorized.message
+    assert not real_backend.sent_requests
 
     # 2. Full DEMO execution, duplicate prevention, manual trade isolation, and closure detection
     demo_backend = MockMT5Backend(MockMT5Config(trade_mode=0, balance=10_000.0))

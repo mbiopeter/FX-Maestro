@@ -144,6 +144,9 @@ def test_session_dst_mismatch_weeks():
 def test_execution_mode_cannot_use_research(mode):
     engine = SignalEngine(SignalSettings())
     assert engine._selection is None
+    baseline = SignalEngine(SignalSettings(), replay_baseline=True)
+    with pytest.raises(ValueError, match="replay-only"):
+        baseline.evaluate(None, None, None, None, 0., mode=mode)
     engine._selection = Selection("intraday", .5, {})
     with pytest.raises(ValueError, match="replay-only"):
         engine.evaluate(None, None, None, None, 0., mode=mode)

@@ -28,6 +28,10 @@ flowchart TD
 
 DEMO and LIVE use the same direction rules, thresholds and entry policy fingerprint. Changing account mode keeps the rules fixed. Account history, exposure, quotes and broker fills can differ. [Replay comparison](backtesting.md#strategy-selection-comparison) uses `operational` for both modes and reserves the original D1 gate for historical comparisons.
 
+The signal engine rejects requests to use the historical baseline or experimental selectors in either execution mode. For identical market inputs, settings and decision time, the two modes produce the same decision, score, strategy, bracket and evidence. Only the generated signal ID and ledger label differ. Each account retains its own risk settings and learning history. LIVE execution still requires a matching real account and explicit authorization through `FX_MAESTRO_LIVE_ACCOUNT`.
+
+**Profitability remains unvalidated.** The [paired EURUSD replay](backtesting.md#operational-direction-comparison) produced zero fills in both runs. Decision parity cannot establish expected returns or guarantee identical fills.
+
 The alignment weight uses 0.5 plus the directional lead divided by 24, capped at 1. Structure uses 0.35 plus 0.10 per supporting frame and 0.25 for a confirmed break. Full momentum credit requires two supporting frames. The volatility component is unchanged.
 
 ### Default score weights
