@@ -19,7 +19,7 @@ from fx_trading_platform.application.lease import try_lease
 from fx_trading_platform.charting import ChartScreenshotGenerator
 from fx_trading_platform.backtesting import BacktestConfig, BacktestEngine, BacktestResult, WalkForwardReport
 from fx_trading_platform.backtesting.backtest_engine import management_metrics
-from fx_trading_platform.backtesting.archived_context import archived_context_provider
+from fx_trading_platform.backtesting.inputs import recent_frames, recorded_context
 from fx_trading_platform.config import AppSettings, TradingMode, load_settings
 from fx_trading_platform.config.settings import apply_analysis_configuration
 from fx_trading_platform.config.logging_config import configure_logging
@@ -464,13 +464,13 @@ class TradingOrchestrator:
 
     def backtest(self, symbol: str, *, walk_forward: bool = False) -> BacktestResult | WalkForwardReport:
         """Run the historical pipeline with the current saved settings and archived calendar."""
-        self.reload_analysis_settings()
-        frames, mapped, windows, context_at = self._replay_inputs(symbol)
-        frozen = self.settings.model_copy(deep=True)
+        frozen = self._replay_settings()
+        frames, mapped, windows, context_at = self._replay_inputs(symbol, frozen)
         engine = BacktestEngine(settings=frozen, load_saved_settings=False)
+        args = (frames, mapped.definition, mapped.spec, BacktestConfig.operational(frozen), windows, context_at)
         if walk_forward:
-            return engine.walk_forward(frames, mapped.definition, mapped.spec, BacktestConfig(), windows, context_at)
-        result = engine.run(frames, mapped.definition, mapped.spec, BacktestConfig(), windows, context_at)
+            return engine.walk_forward(*args)
+        result = engine.run(*args)
         if not result.missing_timeframes and not frames["M5"].empty:
             candles = frames["M5"]
             try:
@@ -496,9 +496,8 @@ class TradingOrchestrator:
             return self._research_future
 
     def compare_position_management(self, symbol: str, *, background=False):
-        self.reload_analysis_settings()
-        frames, mapped, windows, context_at = self._replay_inputs(symbol)
-        frozen = self.settings.model_copy(deep=True)
+        frozen = self._replay_settings()
+        frames, mapped, windows, context_at = self._replay_inputs(symbol, frozen)
         cfg = BacktestConfig()
 
         def compare():
@@ -516,9 +515,9 @@ class TradingOrchestrator:
         return self._research_task(compare, background)
 
     def compare_entry_policies(self, symbol: str) -> list[dict]:
-        self.reload_analysis_settings()
-        frames, mapped, windows, context_at = self._replay_inputs(symbol)
-        engine = BacktestEngine(settings=self.settings.model_copy(deep=True), load_saved_settings=False)
+        frozen = self._replay_settings()
+        frames, mapped, windows, context_at = self._replay_inputs(symbol, frozen)
+        engine = BacktestEngine(settings=frozen, load_saved_settings=False)
         results = [
             (name, engine.run(frames, mapped.definition, mapped.spec, BacktestConfig(entry_policy=policy),
                               windows, context_at))
@@ -548,36 +547,21 @@ class TradingOrchestrator:
             for name, result in results
         ]
 
-    def _replay_inputs(self, symbol: str, *, research_bars: int = 0):
+    def _replay_inputs(self, symbol: str, frozen, *, research_bars: int = 0):
         mapped = self.symbol_mapper.get(symbol)
         if mapped is None:
             raise ValueError(f"Symbol {symbol} unavailable on connected broker")
-        counts = {"D1": 265, "H4": 275, "H1": 310, "M30": 270, "M15": 360, "M5": 500, "M1": 2700}
-        if research_bars:
-            counts["M5"] = research_bars
-            for timeframe, minutes in (("H4", 240), ("H1", 60), ("M30", 30), ("M15", 15), ("M1", 1)):
-                counts[timeframe] = max(counts[timeframe], (research_bars * 5 + minutes - 1) // minutes + 260)
-        now = datetime.now(timezone.utc)
-        frames = {
-            tf: self.market_data.sync_ohlcv(mapped, tf, bars=count, closed_only=True, now_utc=now)
-            for tf, count in counts.items() if tf in self.settings.signals.timeframes
-        }
-        definition = mapped.definition
-        windows = [(start, end) for start, end, _ in self.calendar_service.blackout_windows(
-            [definition.base_currency, definition.quote_currency], observed_only=True,
-        )]
-        execution = frames.get("M5")
-        archive = []
-        if execution is not None and not execution.empty:
-            start = pd.Timestamp(execution.timestamp.min()).to_pydatetime() - timedelta(minutes=8)
-            archive = self.repository.get_financial_archive(self.settings.trading_mode.value, definition.canonical, start, now)
-        return frames, mapped, windows, archived_context_provider(definition.canonical, archive)
+        frames = recent_frames(mapped, frozen, self.mt5_client, self.repository, datetime.now(timezone.utc), research_bars)
+        windows, context = recorded_context(mapped, frozen, self.repository, frames)
+        return frames, mapped, windows, context
+
+    def _replay_settings(self):
+        return BacktestEngine(settings=self.settings, repository=self.repository)._settings_snapshot()
 
     def research_configuration(self, symbol: str, research_bars: int = 3500, *, strategy: str | None = None, background=False):
         if not 500 <= research_bars <= 60000:
             raise ValueError("Research lookback must be between 500 and 60,000 M5 bars.")
-        self.reload_analysis_settings()
-        base = self.settings.model_copy(deep=True)
+        base = self._replay_settings()
         baseline = configuration_baseline(base)
         modified = base.model_copy(deep=True)
         period_change = None
@@ -595,7 +579,7 @@ class TradingOrchestrator:
             modified.signals.strategy_periods = {**modified.signals.strategy_periods, strategy: period_change.proposed}
         keys = ("signal_settings", "trade_management", "risk_settings", "news_session_settings")
         stored = {key: self.repository.get_config(key) for key in keys}
-        frames, mapped, windows, context_at = self._replay_inputs(symbol, research_bars=research_bars)
+        frames, mapped, windows, context_at = self._replay_inputs(symbol, base, research_bars=research_bars)
         candles = frames.get("M5")
         if candles is None or candles.empty:
             raise ValueError("M5 closed history is unavailable for research.")

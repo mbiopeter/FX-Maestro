@@ -6,17 +6,19 @@ import math
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 import numpy as np
 import pandas as pd
 
+from fx_trading_platform.backtesting.history import ReplayArchive
 from fx_trading_platform.backtesting.selection import ReplayMode, Selection
 from fx_trading_platform.financial_engineering.setup_history import Scope, adjustments
 from fx_trading_platform.config.instruments import InstrumentDefinition
 from fx_trading_platform.config.settings import AppSettings, apply_analysis_configuration, load_settings
 from fx_trading_platform.database.repository import TradingRepository
 from fx_trading_platform.financial_engineering.director import FinancialAnalysis, FinancialEngineerIntelligenceDirector
+from fx_trading_platform.financial_engineering.experience import learn_setups, entry_experience
 from fx_trading_platform.financial_engineering.macro import MacroObservation
 from fx_trading_platform.financial_engineering.quantitative import QuantitativeObservation, session_at
 from fx_trading_platform.financial_engineering.thesis import ThesisAssessment
@@ -26,6 +28,7 @@ from fx_trading_platform.market_data.data_service import MarketSnapshot
 from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
 from fx_trading_platform.mt5.models import AccountInfoData, SymbolSpec, TickData
 from fx_trading_platform.risk_management.risk_manager import PortfolioRiskManager
+from fx_trading_platform.signals.entry_confirmation import excessive_drift, pullback_still_confirmed
 from fx_trading_platform.signals.signal_engine import ReplayEntryPolicy, SignalDecision, SignalEngine
 from fx_trading_platform.signals.sl_tp_calculator import entry_reward_to_risk
 from fx_trading_platform.strategies import BaseStrategy
@@ -48,6 +51,15 @@ class BacktestConfig:
     reserve_exit_costs: bool = False
     selection: str = "baseline"
     min_efficiency: float = .50
+    spread_multiplier: float = 1.0
+    latency_seconds: float = 0.0
+    static_brackets: bool = False
+
+    @classmethod
+    def operational(cls, settings):
+        return cls(selection="operational", reserve_exit_costs=True,
+                   slippage_points=settings.risk.stop_slippage_points,
+                   commission_per_lot=settings.risk.commission_per_lot)
 
 
 @dataclass(frozen=True)
@@ -178,7 +190,7 @@ def _original_bracket_outcome(bars, timestamps, spec, config, slippage, side, en
     for index in range(first, end):
         bar = bars.iloc[index]
         prior_spread = bars.iloc[index - 1].get("spread", spec.spread)
-        spread = (float(prior_spread) if pd.notna(prior_spread) and prior_spread > 0 else spec.spread) * spec.point
+        spread = (float(prior_spread) if pd.notna(prior_spread) and prior_spread > 0 else spec.spread) * spec.point * config.spread_multiplier
         offset = spread if side < 0 else 0.0
         quote, high, low = bar.open + offset, bar.high + offset, bar.low + offset
         stop_hit = low <= stop if side > 0 else high >= stop
@@ -307,7 +319,7 @@ class BacktestEngine:
         self.settings = settings or load_settings()
         self._repository = repository
         if repository is None and load_saved_settings and self.settings.resolved_db_path.is_file():
-            self._repository = TradingRepository(self.settings.resolved_db_path)
+            self._repository = ReplayArchive(self.settings.resolved_db_path)
         self._strategies = strategies
         self._mtf = MultiTimeframeAnalyzer()
         self._gold = GoldAnalysisEngine()
@@ -316,6 +328,9 @@ class BacktestEngine:
         settings = self.settings.model_copy(deep=True)
         if self._repository is not None:
             apply_analysis_configuration(settings, self._repository)
+            overrides = self._repository.get_config("risk_settings")
+            if overrides:
+                settings.risk = type(settings.risk).model_validate({**settings.risk.model_dump(), **overrides})
         return settings
 
     @property
@@ -364,6 +379,7 @@ class BacktestEngine:
         trade_until: datetime | None = None,
         signal_observer: Callable | None = None,
         training: tuple[Scope, tuple] | None = None,
+        prior_observations: Sequence[QuantitativeObservation] = (),
         analysis_observer: Callable[[FinancialAnalysis], None] | None = None,
         dynamic_policy: bool | None = None,
         runner_research: str | None = None,
@@ -377,6 +393,11 @@ class BacktestEngine:
             cfg.slippage_points, cfg.commission_per_lot
         ) < 0:
             raise ValueError("Backtest balance, leverage and warmup must be positive, and execution costs nonnegative")
+        if (not all(math.isfinite(value) for value in (
+                cfg.spread_multiplier, cfg.latency_seconds, cfg.slippage_points, cfg.commission_per_lot,
+                cfg.swap_per_lot_per_day, cfg.initial_balance, cfg.leverage))
+                or cfg.spread_multiplier <= 0 or not 0 <= cfg.latency_seconds <= 300):
+            raise ValueError("Require finite costs, positive spread multiplier and 0–300 seconds entry latency")
         if cfg.entry_policy not in ("current", "m5_retest", "setup_stop", "cleared_objective"):
             raise ValueError(f"Unknown replay entry policy {cfg.entry_policy!r}")
         settings = self._settings_snapshot()
@@ -407,11 +428,19 @@ class BacktestEngine:
             return BacktestResult(self._compute_metrics(defn.canonical, [], [balance], balance),
                                   [], [balance], missing)
 
-        frames = {
-            tf: frame.assign(timestamp=pd.to_datetime(frame.timestamp, utc=True))
-                     .sort_values("timestamp").drop_duplicates("timestamp").reset_index(drop=True)
-            for tf, frame in frames.items() if tf in settings.signals.timeframes
-        }
+        normalized = {}
+        for tf, frame in frames.items():
+            if tf not in settings.signals.timeframes:
+                continue
+            stamp = frame.timestamp
+            utc = isinstance(stamp.dtype, pd.DatetimeTZDtype) and str(stamp.dt.tz) == "UTC"
+            if (utc and stamp.is_monotonic_increasing and stamp.is_unique
+                    and frame.index.equals(pd.RangeIndex(len(frame)))):
+                normalized[tf] = frame
+            else:
+                normalized[tf] = (frame.assign(timestamp=pd.to_datetime(stamp, utc=True))
+                                  .sort_values("timestamp").drop_duplicates("timestamp").reset_index(drop=True))
+        frames = normalized
         missing = tuple(tf for tf in self.required_timeframes if tf not in frames)
         if missing:
             balance = cfg.initial_balance
@@ -420,12 +449,17 @@ class BacktestEngine:
         times = {tf: pd.DatetimeIndex(frame.timestamp) for tf, frame in frames.items()}
         work = frames["M5"]
         if trade_until is not None:
-            work = work[work.timestamp < trade_until]
+            end = times["M5"].searchsorted(pd.Timestamp(trade_until) - pd.Timedelta(minutes=5), side="right")
+            work = work.iloc[:end]
 
         balance = cfg.initial_balance
         equity = [balance]
         trades: list[BacktestTrade] = []
-        quantitative_rows: list[QuantitativeObservation] = []
+        if any(row.mode != "BACKTEST" or trade_from is None or row.outcome_at > trade_from
+               for row in prior_observations):
+            raise ValueError("Prior observations must be closed BACKTEST outcomes before this fold")
+        quantitative_rows = list(prior_observations)
+        pending = None
         filled_opportunities: set[str] = set()
         qualified_opportunities: set[str] = set()
         risk = PortfolioRiskManager(settings.risk, settings.sessions, SimulationRiskHistory(trades),
@@ -496,15 +530,30 @@ class BacktestEngine:
                 mark_excursion(high)
                 mark_excursion(low)
 
+        def modeled_spread(points):
+            previous = float(points) if pd.notna(points) and points > 0 else spec.spread
+            return previous * spec.point * cfg.spread_multiplier
+
+        def analyze_entry():
+            return director.evaluate(
+                defn, snap, mtf, sig, fund, external.currency_strength_diff, gold, blackout, now,
+                external.macro_observations, cohorts=director.quantitative.edge.cohorts(quantitative_rows, now, "BACKTEST"),
+                enabled_strategies=enabled_strategies, analysis_mode="BACKTEST",
+            )
+
         start = cfg.warmup_bars + (isolated_fill[0] - 1 if isolated_fill else 0)
+        if trade_from is not None:
+            start = max(start, int(times["M5"].searchsorted(trade_from)))
+        clock = pd.DatetimeIndex(work.timestamp.iloc[start:])
+        closed_counts = {tf: index.searchsorted(clock - pd.Timedelta(seconds=TIMEFRAME_SECONDS[tf]), side="right")
+                         for tf, index in times.items()}
+        history_cache = {}
         for i in range(start, len(work)):
             bar = work.iloc[i]
             now = bar.timestamp.to_pydatetime()
-            if trade_from is not None and now < trade_from:
-                continue
             # Current bar spread is unavailable at its open. Use the latest completed M5 spread.
             prior_spread = work.iloc[i - 1].get("spread", spec.spread)
-            spread = (float(prior_spread) if pd.notna(prior_spread) and prior_spread > 0 else spec.spread) * spec.point
+            spread = modeled_spread(prior_spread)
             bid = float(bar.open)
             ask = bid + spread
             had_position = pos is not None
@@ -512,10 +561,12 @@ class BacktestEngine:
 
             histories = {}
             for tf, frame in frames.items():
-                end = times[tf].searchsorted(bar.timestamp - pd.Timedelta(seconds=TIMEFRAME_SECONDS[tf]), side="right")
-                limit = 260 if tf in ("D1", "H4", "H1") else 180
+                end = closed_counts[tf][i - start]
                 if end >= 25:
-                    histories[tf] = frame.iloc[max(0, end - limit):end]
+                    if tf not in history_cache or history_cache[tf][0] != end:
+                        limit = 260 if tf in ("D1", "H4", "H1") else 180
+                        history_cache[tf] = (end, frame.iloc[max(0, end - limit):end])
+                    histories[tf] = history_cache[tf][1]
             metric = spread if defn.is_metal else spread / (0.01 if spec.digits in (2, 3) else 0.0001)
             sig = None
             mtf = None
@@ -553,21 +604,16 @@ class BacktestEngine:
                     now_utc=now,
                     mode=ReplayMode.BACKTEST,
                 )
+                sig = replace(sig, signal_id=f"replay-{defn.canonical}-{bar.timestamp.value}")
                 if signal_observer is not None:
                     signal_observer(now, sig)
                 if sig.decision in (SignalDecision.BUY, SignalDecision.SELL):
                     qualified_opportunities.add(sig.opportunity_key)
                 if analysis_observer is not None:
-                    analysis = director.evaluate(
-                        defn, snap, mtf, sig, external.fundamentals, external.currency_strength_diff,
-                        gold, blackout, now, external.macro_observations,
-                        cohorts=director.quantitative.edge.cohorts(quantitative_rows, now, "BACKTEST"),
-                        enabled_strategies=enabled_strategies,
-                        analysis_mode="BACKTEST",
-                    )
+                    analysis = analyze_entry()
                     analysis_observer(analysis)
 
-            if pos is not None:
+            if pos is not None and not cfg.static_brackets:
                 history = histories.get("M5")
                 key, evidence, contiguous = "", None, True
                 current_m5 = None
@@ -650,12 +696,56 @@ class BacktestEngine:
                                     {"weights": decision.evidence.weights, "confidence": decision.evidence.confidence,
                                      "achieved_r": decision.current_r, "confirmations": decision.confirmations, "bar": key})
 
+            candidate = sig and sig.decision in (SignalDecision.BUY, SignalDecision.SELL)
+            if not isolated_fill and not had_position and candidate and pending is None:
+                if sig.opportunity_key not in filled_opportunities and (cfg.latency_seconds or cfg.selection == "operational"):
+                    analysis = analysis or analyze_entry()
+                    if cfg.selection == "operational":
+                        lessons = learn_setups(quantitative_rows, now, "BACKTEST")
+                        learning = entry_experience(
+                            lessons.get((sig.strategy_name, defn.canonical, analysis.regime.primary)),
+                            settings.trading_mode.value, settings.signals.demo_experience_filter, sig.score,
+                            sig.evidence.get("approval_threshold", settings.signals.min_signal_score),
+                        )
+                        analysis = replace(analysis, experience=learning)
+                        candidate = not learning["defer"]
+                    if candidate and cfg.latency_seconds:
+                        pending = (now, sig, analysis)
+                        candidate = False
+            # A pending market request can first execute at an observed open after its delay.
+            # Keep the signal and analysis from dispatch. Only quotes/blackouts advance.
+            minute_index = None
+            bar_end = now + pd.Timedelta(minutes=5)
+            if "M1" in times and (pending or (isolated_fill and i == start)):
+                due = (pending[0] + pd.Timedelta(seconds=cfg.latency_seconds)
+                       if pending else isolated_fill[1].opened)
+                if now < due < bar_end:
+                    idx = int(times["M1"].searchsorted(due))
+                    if idx < len(times["M1"]) and times["M1"][idx] < bar_end:
+                        minute_index = idx
+                        now = times["M1"][idx].to_pydatetime()
+                        minute = frames["M1"].iloc[idx]
+                        points = frames["M1"].iloc[idx - 1].get("spread", spec.spread) if idx else spec.spread
+                        spread = modeled_spread(points)
+                        bid, ask = float(minute.open), float(minute.open) + spread
+                        metric = spread if defn.is_metal else spread / (0.01 if spec.digits in (2, 3) else 0.0001)
+                        update = context_at(now) if context_at else unavailable
+                        if update.available_at is not None and update.available_at > now:
+                            update = unavailable
+                        blackout = update.blackout
+                        if any(a <= now <= b for a, b in news_blackout_windows or ()):
+                            blackout = (True, "Historical calendar blackout")
+            if pending and now > pending[0]:
+                sent, sig, analysis = pending
+                pending = None
+                elapsed = (now - sent).total_seconds()
+                candidate = cfg.latency_seconds <= elapsed <= 300 and mtf is not None
             if isolated_fill and i == start:
                 pos = deepcopy(isolated_fill[1])
                 if pos.opened != now:
                     raise ValueError("Isolated fill does not match historical open")
             elif (
-                not isolated_fill and not had_position and sig and sig.decision in (SignalDecision.BUY, SignalDecision.SELL)
+                not isolated_fill and not had_position and candidate
                 and sig.opportunity_key not in filled_opportunities
             ):
                 buy = sig.direction == "BUY"
@@ -663,7 +753,14 @@ class BacktestEngine:
                 stop, target = sig.sl_price or 0.0, sig.tp1_price or 0.0
                 minimum = max(settings.risk.min_risk_reward, gold.min_rr_required if gold else 0.0)
                 ratio = entry_reward_to_risk(1 if buy else -1, entry, bid if buy else ask, stop, target, spec)
-                if ratio + 1e-6 >= minimum and balance > 0:
+                reclaim = sig.evidence.get("m5_pullback_reclaim_level")
+                confirmed = reclaim is None or (
+                    now < pd.Timestamp(sig.evidence["m5_pullback_confirmation_bar"]) + pd.Timedelta(minutes=10)
+                    and pullback_still_confirmed(sig.direction, bid, reclaim)
+                )
+                if (ratio + 1e-6 >= minimum and balance > 0 and confirmed and not blackout[0]
+                        and snap.market_open and 0 < metric <= defn.max_spread_pips_or_points
+                        and not excessive_drift(sig, ask if buy else bid, spec.point, 20)):
                     filled_signal = replace(sig, entry_price=entry, tp1_price=target,
                                             risk_reward=ratio)
                     account = AccountInfoData(
@@ -678,13 +775,7 @@ class BacktestEngine:
                     projected_equity = balance - entry_cost
                     if (approved.approved and filled_signal.risk_reward + 1e-9 >= minimum and margin < projected_equity
                             and projected_equity * 100 >= margin * settings.risk.min_margin_level_pct):
-                        analysis = analysis or director.evaluate(
-                            defn, snap, mtf, sig, external.fundamentals, external.currency_strength_diff,
-                            gold, blackout, now, external.macro_observations,
-                            cohorts=director.quantitative.edge.cohorts(quantitative_rows, now, "BACKTEST"),
-                            enabled_strategies=enabled_strategies,
-                            analysis_mode="BACKTEST",
-                        )
+                        analysis = analysis or analyze_entry()
                         filled_opportunities.add(sig.opportunity_key)
                         pos = SimulatedPosition(
                             sig.direction, sig.strategy_name, tuple(sig.agreeing_strategies), now, entry,
@@ -699,14 +790,34 @@ class BacktestEngine:
                         if capture_fills is not None:
                             capture_fills.append((len(equity), deepcopy(pos)))
 
-            broker_exit(now, bid, float(bar.high), float(bar.low), spread, now + pd.Timedelta(minutes=5))
+            if minute_index is None:
+                broker_exit(now, bid, float(bar.high), float(bar.low), spread, bar_end)
+            elif pos is not None:
+                # Only the portion of the M5 candle after this fill belongs to the trade.
+                minute_times = times["M1"]
+                expected = pd.Timestamp(now)
+                for j in range(minute_index, minute_times.searchsorted(bar_end)):
+                    if minute_times[j] != expected:
+                        raise ValueError("Missing M1 exposure history after delayed fill")
+                    minute = frames["M1"].iloc[j]
+                    if j > minute_index:
+                        spread = modeled_spread(frames["M1"].iloc[j-1].get("spread", spec.spread))
+                    expected += pd.Timedelta(minutes=1)
+                    broker_exit(minute.timestamp, minute.open, minute.open, minute.open, spread)
+                    broker_exit(minute.timestamp, minute.open, minute.high, minute.low, spread, expected)
+                    if pos is None:
+                        break
+                if pos and expected != bar_end:
+                    raise ValueError("Incomplete M1 exposure history after delayed fill")
             if pos and i == len(work) - 1:
                 quote = float(bar.close) - slip if pos.direction == "BUY" else float(bar.close) + spread + slip
-                realize(spec.normalize_price(quote), pos.volume, now + pd.Timedelta(minutes=5), "END_OF_DATA")
+                realize(spec.normalize_price(quote), pos.volume, bar_end, "END_OF_DATA")
             floating = 0.0
             if pos:
                 diff = float(bar.close) - pos.entry if pos.direction == "BUY" else pos.entry - (float(bar.close) + spread)
-                floating = diff / spec.trade_tick_size * spec.trade_tick_value * pos.volume
+                accrued_days = (bar_end - pos.opened).total_seconds() / 86400
+                floating = pos.volume * (diff / spec.trade_tick_size * spec.trade_tick_value
+                                         + cfg.swap_per_lot_per_day * accrued_days - cfg.commission_per_lot)
             equity.append(round(balance + floating, 2))
             if isolated_fill and pos is None:
                 break
@@ -759,8 +870,10 @@ class BacktestEngine:
         engine = BacktestEngine(strategies=self._strategies, settings=self._settings_snapshot(), load_saved_settings=False)
         args = (df, defn, spec, config, news_blackout_windows, context_at)
         train = engine.run(*args, trade_until=train_end)
-        validation = engine.run(*args, trade_from=train_end, trade_until=validation_end)
-        test = engine.run(*args, trade_from=validation_end)
+        prior = tuple(train.quantitative_observations())
+        validation = engine.run(*args, trade_from=train_end, trade_until=validation_end, prior_observations=prior)
+        test = engine.run(*args, trade_from=validation_end,
+                          prior_observations=prior + tuple(validation.quantitative_observations()))
         daily = {}
         for name, result in (("train", train), ("validation", validation), ("test", test)):
             amounts = daily[name] = {}

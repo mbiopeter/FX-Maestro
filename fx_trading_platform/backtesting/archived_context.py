@@ -1,6 +1,8 @@
 """Adapt recorded decision-time observations to causal replay context."""
 
 from bisect import bisect_right
+from hashlib import sha256
+import json
 from datetime import datetime, timedelta
 
 from fx_trading_platform.backtesting.backtest_engine import HistoricalContext
@@ -37,4 +39,9 @@ def archived_context_provider(symbol: str, records: list[tuple[datetime, dict]],
                                  blackout=(bool(macro["blackout"]), macro["blackout"]),
                                  macro_observations=observations, available_at=available)
 
+    digest = sha256(str(max_age.total_seconds()).encode())
+    for available, report in records:
+        digest.update(json.dumps([available.isoformat(), report["as_of"], report["macro"]],
+                                 sort_keys=True, separators=(",", ":")).encode())
+    at_time.archive_digest = digest.hexdigest()
     return at_time

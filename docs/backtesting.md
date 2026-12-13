@@ -2,7 +2,7 @@
 
 ## Single-instrument replay
 
-Use the dashboard Performance runner or `python -m fx_trading_platform.main --backtest XAUUSD --mode DEMO` in the [configured environment](getting-started.md). The CLI initializes broker services. For offline development use [BacktestEngine](../fx_trading_platform/backtesting/backtest_engine.py) with local frames and the [test fixtures](testing.md).
+Use the dashboard Performance runner or `python -m fx_trading_platform.main --backtest XAUUSD --mode DEMO` in the [configured environment](getting-started.md). The CLI connects to MT5 for symbol specifications and market history. It reads archived configuration, calendar and macro observations through a read-only SQLite connection. Replay owns its account, positions, risk locks and learned outcomes in memory. For offline development use [BacktestEngine](../fx_trading_platform/backtesting/backtest_engine.py) with local frames and the [test fixtures](testing.md).
 
 Supply chronological UTC OHLC bars for D1, H4, H1, M30, M15 and M5. Provide at least 25 rows per required frame and enough M5 history beyond the 120-bar warm-up. M1 is optional. Record the symbol specification, spread series, date range, settings and selected strategies with every run. Sparse higher frames can leave decisions unavailable.
 
@@ -15,6 +15,42 @@ Intrabar stop and target outcomes become available for replay research at the ba
 ### When both exits are possible
 
 The single-instrument engine checks SL first if one candle crosses both SL and TP. A stop gap uses the worse of the stop and opening executable quote, then applies adverse slippage. A target hit fills at the target. For example, a BUY with SL 99 and TP 102 on a bid candle opening at 98, with high 103 and low 97, exits at 98 less slippage. The true intrabar sequence cannot be reconstructed from OHLC alone.
+
+## Multi-year validation
+
+Run the dated command on an MT5 installation with the requested broker history available. Dates are UTC and the end is exclusive. The command fetches additional indicator warmup before the first decision date.
+
+```sh
+python -m fx_trading_platform.main --backtest EURUSD --mode DEMO \
+  --history-start 2021-01-01 --history-end 2025-01-01 \
+  --history-cache ./research-cache > eurusd-validation.json
+```
+
+The loader requests native broker timeframes in chunks of at most one calendar month. Compressed archives use the server, broker symbol, timeframe and exact chunk bounds as their key. Writes are atomic. Reads verify ZIP integrity and check candle order, duplicates, finite prices, OHLC bounds and nonnegative spread and volume. Week-long missing edges on long requests fail ingestion. The report records gaps and coverage for each timeframe, including market closures. Check those dates against the instrument's trading calendar. Broker history limits and missing macro archives constrain the usable period.
+
+For a disconnected run, use the same chunk bounds and source identifier with `load_mt5_history(..., reader=None)`, then call `validate_history` with the saved contract, settings, archived context provider and blackout windows. The CLI uses the specification available at download time. Supply a period-appropriate specification for research involving contract or tick-value changes. Retain the source archive, project revision and dependency versions alongside the JSON report. The report includes frame hashes, an archived macro digest, calendar windows, replay assumptions and fold boundaries.
+
+```python
+from dataclasses import replace
+from fx_trading_platform.backtesting import BacktestConfig
+from fx_trading_platform.backtesting.validation import validate_history
+
+base = BacktestConfig.operational(settings)
+stress = replace(base, spread_multiplier=1.75, commission_per_lot=9,
+                 slippage_points=4, latency_seconds=2)
+report = validate_history(frames, definition, spec, settings, config=base,
+                          stress_config=stress, context_at=archived_context,
+                          windows=blackouts, seed=17, forward_folds=4)
+print(report["phases"]["holdout"]["adaptive"])
+```
+
+The first 60% of eligible M5 decision bars establishes each policy's own experience. Forward folds partition the next 20%. The final 20% is a reserved holdout. Each fold starts flat at the configured capital and carries earlier closed BACKTEST observations for the same arm. Open trades close at the last executable close in a fold. These forced exits count in P&L and stay outside learning. Production setup experience can defer an operational entry using the saved experience filter and score threshold. Indicator history remains available before each boundary.
+
+All three arms use the production signal and risk components. The static arm holds the original bracket. The adaptive arm enables production dynamic management, including partial exits, adjusted stops and targets, momentum and thesis assessment. Each arm replays its own subsequent entries. By default the execution stress arm doubles spread and slippage, charges 1.5 times commission, and delays requests by five minutes. Operational sizing reserves commission and adverse stop slippage using the frozen risk settings.
+
+A delayed order keeps its original signal, stop, target and decision analysis. Execution uses the first available M1 or M5 open at or after the delay and expires after five minutes. Repricing checks adverse drift, M5 reclaim expiry, spread, blackout, bracket distances, reward-to-risk, risk budget and margin. A fill inside an M5 bar uses only the remaining M1 candles for protective exits. Sub-minute delays therefore share the same observed minute open. Broker queue position, partial entry fills, live service health and tick-by-tick execution remain outside this OHLC model.
+
+Each phase reports net P&L, win rate, expectancy, profit factor, maximum marked drawdown, trade-return Sharpe, individual R-multiples, and mean realized R divided by positive maximum favorable excursion. Strategy, instrument, entry session and entry regime breakdowns include counts, P&L, expectancy, win rate, profit factor, total R and capture. Undefined profit factors and capture ratios are null. The Monte Carlo report resamples contiguous five-day blocks of observed daily equity changes at fixed cash exposure. It reports net P&L percentiles and the 95th percentile daily-close drawdown. Fewer than ten observed days or a flat path yields insufficient evidence.
 
 ## Paired experiments
 
