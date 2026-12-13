@@ -669,15 +669,6 @@ def _page_news_fundamental(st: Any, orch: TradingOrchestrator) -> None:
             else:
                 st.toast("Refresh completed with limited news or calendar coverage.", icon=":material/warning:")
 
-    with st.expander("Currency Strength Breakdown"):
-        _render_strength(st, orch)
-        for row in orch.repository.get_latest_currency_strength():
-            _compact_row(
-                st, str(row["currency"]),
-                f'Technical {row["technical_score"]:+.2f} | Fundamental {row["fundamental_score"]:+.2f}',
-                f'Momentum {row["momentum_delta"]:+.2f}',
-            )
-
     rows = orch.repository.get_economic_events(limit=30)
     news = orch.repository.get_recent_news(limit=30)
     _render_intelligence_calendar(st, rows, news)
@@ -741,10 +732,9 @@ def _calendar_table(days: list, items: list[dict]) -> str:
 
 
 def _render_intelligence_calendar(st: Any, events: list[dict], news: list[dict]) -> None:
-    st.markdown("#### Economic Calendar & Financial News")
     today = datetime.now(NAIROBI).date()
     st.session_state.setdefault("intelligence_calendar_date", today)
-    controls = st.columns([8, 2], gap="small", vertical_alignment="bottom")
+    controls = st.columns([8, 2.6], gap="small", vertical_alignment="bottom")
     with controls[0]:
         with st.container(horizontal=True, gap="small", vertical_alignment="bottom"):
             if st.button("‹", key="calendar_previous", help="Previous week"):
@@ -753,7 +743,10 @@ def _render_intelligence_calendar(st: Any, events: list[dict], news: list[dict])
                 st.session_state.intelligence_calendar_date = today
             if st.button("›", key="calendar_next", help="Next week"):
                 st.session_state.intelligence_calendar_date += timedelta(days=7)
-    selected = controls[1].date_input("Calendar date (EAT)", key="intelligence_calendar_date")
+    with controls[1]:
+        with st.container(horizontal=True, gap="xsmall", vertical_alignment="bottom"):
+            st.markdown("Calendar date (EAT)")
+            selected = st.date_input("Calendar date (EAT)", key="intelligence_calendar_date", label_visibility="collapsed")
     items = _calendar_items(events, news)
     st.caption("📊 Economic event  ·  📰 Financial news  ·  🟥 High  ·  🟨 Medium  ·  🟩 Low")
     if not items:
