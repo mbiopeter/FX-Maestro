@@ -31,7 +31,18 @@ def show_service_notifications(orch: TradingOrchestrator) -> None:
 
 
 def main() -> None:
-    orch = terminal.active_orchestrator or get_orchestrator()
+    from fx_trading_platform.dashboard.skeletons import loading_skeleton
+    from fx_trading_platform.dashboard.theme import SHELL_CSS, TERMINAL_CSS, brand_path
+
+    st.set_page_config(page_title="FX-Maestro", page_icon=str(brand_path), layout="wide")
+    st.markdown(SHELL_CSS, unsafe_allow_html=True)
+    st.markdown(TERMINAL_CSS, unsafe_allow_html=True)
+    if terminal.active_orchestrator or st.session_state.get("_terminal_initialized"):
+        orch = terminal.active_orchestrator or get_orchestrator()
+    else:
+        with loading_skeleton(st, "Overview"):
+            orch = get_orchestrator()
+        st.session_state["_terminal_initialized"] = True
     if orch.notifier.desktop_toasts_in_dashboard and orch.notifier.settings.desktop_enabled:
         show_service_notifications(orch)
     render_dashboard(orch)

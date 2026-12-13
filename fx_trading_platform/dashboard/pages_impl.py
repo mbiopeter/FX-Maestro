@@ -23,6 +23,7 @@ from fx_trading_platform.strategies.additional import CandleStrategy
 from fx_trading_platform.dashboard.charts import (
     BUY, PRICE_HISTORY, SELL, chart_panel, historical_candles, live_candles, render_price_chart,
 )
+from fx_trading_platform.dashboard.skeletons import loading_skeleton
 from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
 from fx_trading_platform.reporting import PerformanceAnalytics
 
@@ -210,16 +211,18 @@ def render_dashboard(orch: TradingOrchestrator) -> None:
     if page in (None, "Overview", "Markets", "Positions"):
         @st.fragment(run_every=refresh_seconds)
         def live_page() -> None:
-            if render is _page_overview:
-                render(st, orch, build_overview_metrics(orch))
-            else:
-                render(st, orch)
-                render_financial_section(st, orch, page)
+            with loading_skeleton(st, page or "Overview"):
+                if render is _page_overview:
+                    render(st, orch, build_overview_metrics(orch))
+                else:
+                    render(st, orch)
+                    render_financial_section(st, orch, page)
 
         live_page()
     else:
-        render(st, orch)
-        render_financial_section(st, orch, page)
+        with loading_skeleton(st, page):
+            render(st, orch)
+            render_financial_section(st, orch, page)
 
     @st.fragment(run_every=1)
     def status_bar() -> None:
@@ -869,7 +872,7 @@ def _page_performance(st: Any, orch: TradingOrchestrator) -> None:
         compare_entries = action.button("Compare Entry Policies", width="stretch")
     if compare_entries and orch.symbol_mapper.get(bt_sym):
         st.session_state.pop("entry_policy_comparison", None)
-        with st.spinner("Replaying entry policies on the same history"):
+        with loading_skeleton(st, "comparison"):
             try:
                 st.session_state["entry_policy_comparison"] = (bt_sym, orch.compare_entry_policies(bt_sym))
             except ValueError as exc:
@@ -908,7 +911,7 @@ def _page_performance(st: Any, orch: TradingOrchestrator) -> None:
                            "Intervals require 30 active dates. These comparisons cannot approve a change.")
     if run_backtest:
         if orch.symbol_mapper.get(bt_sym):
-            with st.container(key="backtest_spinner"), st.spinner("Replaying closed historical candles"):
+            with loading_skeleton(st, "backtest"):
                 st.session_state["backtest_result"] = (bt_sym, orch.backtest(bt_sym))
         else:
             st.toast("Backtest instrument unavailable from MT5.", icon=":material/warning:")

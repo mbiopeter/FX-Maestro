@@ -63,15 +63,23 @@ SHELL_CSS = """
         max-height: var(--expanded-chart-height);
         object-fit: contain;
     }
-    .st-key-backtest_spinner [data-testid="stSpinner"] {
-        width: fit-content;
-        padding: .2rem .65rem;
-        border-radius: 999px !important;
-        background: var(--raise, var(--st-secondary-background-color, Canvas));
-    }
-    .st-key-backtest_spinner [data-testid="stSpinnerIcon"] {
-        border-radius: 50% !important;
-    }
+    .terminal-skeleton { display: grid; gap: .55rem; }
+    .skeleton-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .skeleton-line { display: block; max-width: 100%; background: var(--line, #a9a2b7); opacity: .5; }
+    .skeleton-panel { min-width: 0; display: grid; align-content: start; gap: .55rem; padding: .65rem;
+        border: 1px solid var(--line, #a9a2b7); background: var(--panel, Canvas); }
+    .skeleton-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); gap: .28rem; }
+    .skeleton-workspace { display: grid; grid-template-columns: 1.15fr 2.4fr 1fr; gap: .4rem; }
+    .skeleton-split { display: grid; grid-template-columns: 1fr 1fr; gap: .4rem; }
+    .skeleton-table-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: .5rem;
+        padding: .4rem 0; border-bottom: 1px solid var(--line, #a9a2b7); }
+    .skeleton-chart { background: repeating-linear-gradient(to bottom, transparent 0, transparent 24%,
+        var(--line, #a9a2b7) 25%), repeating-linear-gradient(to right, transparent 0, transparent 19%,
+        var(--line, #a9a2b7) 20%); opacity: .3; }
+    .terminal-skeleton .skeleton-line { animation: skeleton-pulse 1.4s ease-in-out infinite; }
+    @keyframes skeleton-pulse { 50% { opacity: .2; } }
+    @media (prefers-reduced-motion: reduce) { .terminal-skeleton .skeleton-line { animation: none; } }
+    @media (max-width: 640px) { .skeleton-workspace, .skeleton-split { grid-template-columns: 1fr; } }
     [data-testid="stToastContainer"] {
         position: fixed !important;
         top: auto !important;
