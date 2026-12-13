@@ -63,7 +63,8 @@ function createState(node, tv, key, fallbackDark) {
             timeFormatter: (time) => crosshairTime.format(new Date(time * 1000)) + " EAT",
         },
         timeScale: {
-            timeVisible: true, secondsVisible: false, rightOffset: 8,
+            // Start at the newest candle. Let the plot width determine how many bars fit.
+            timeVisible: true, secondsVisible: false, barSpacing: 10, rightOffset: 5,
             tickMarkFormatter: (time, type) => timeLabel[type]?.format(new Date(time * 1000)) ?? null,
         },
     });
@@ -100,13 +101,6 @@ function syncCandles(state, bars) {
         for (const bar of bars.slice(previous.length - 1)) state.candles.update(bar);
     }
     state.bars = bars;
-    if (!previous.length && bars.length) state.chart.timeScale().setVisibleLogicalRange({ from: 0, to: bars.length + 8 });
-}
-
-function showRecent(state) {
-    if (!state.bars.length) return;
-    const end = state.bars.length - 1;
-    state.chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, end - 104), to: end + 9 });
 }
 
 function positionPrimitive(chart, candles, position) {
@@ -254,7 +248,7 @@ function setupLegend(legend, state, data, tv) {
         syncLayers(state, state.data, tv);
     });
     button("Fit history", () => state.chart.timeScale().fitContent());
-    button("Recent", () => showRecent(state));
+    button("Recent", () => state.chart.timeScale().resetTimeScale());
 }
 
 export default function render({ parentElement, data, key }) {

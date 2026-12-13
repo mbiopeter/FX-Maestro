@@ -405,6 +405,10 @@ def _render_gold(st: Any, orch: TradingOrchestrator, metals: pd.DataFrame) -> No
     st.caption(f'{quote["Quote"]} | {session.replace("_", " ").title()} | {quote["Latest Signal"]}')
     bars, _ = live_candles(orch, orch.symbol_mapper.get("XAUUSD"), "H1")
     if not bars.empty:
+        recent = bars.tail(72)
+        low, high = recent["close"].min(), recent["close"].max()
+        padding = max((high - low) * .1, .01)
+        window = [recent["timestamp"].iloc[0], recent["timestamp"].iloc[-1]] if len(recent) > 1 else None
         fig = go.Figure(go.Scatter(
             x=bars["timestamp"], y=bars["close"], mode="lines",
             line={"color": "#ff2e93", "width": 2}, fill="tozeroy",
@@ -413,8 +417,9 @@ def _render_gold(st: Any, orch: TradingOrchestrator, metals: pd.DataFrame) -> No
         fig.update_layout(
             height=110, margin=dict(l=0, r=0, t=6, b=20),
             paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-            xaxis={"showgrid": False, "nticks": 4},
-            yaxis={"range": [bars["close"].min() * .999, bars["close"].max() * 1.001], "side": "right", "nticks": 4},
+            uirevision="gold-overview",
+            xaxis={"range": window, "showgrid": False, "nticks": 4},
+            yaxis={"range": [low - padding, high + padding], "side": "right", "nticks": 4},
         )
         with chart_panel(st, "gold_overview") as expanded:
             st.plotly_chart(fig, width="stretch", height="stretch" if expanded else "content",
