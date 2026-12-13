@@ -19,7 +19,7 @@ from fx_trading_platform.trade_monitoring.intelligence import (
 )
 from fx_trading_platform.trade_monitoring.management import reversal_evidence
 from fx_trading_platform.trade_monitoring.management_execution import ManagementExecutor
-from fx_trading_platform.mt5.client import MT5Client
+from fx_trading_platform.mt5.client import MT5Client, TIMEFRAME_SECONDS
 from fx_trading_platform.mt5.models import PositionInfoData
 from fx_trading_platform.mt5.symbol_mapper import SymbolMapper
 
@@ -61,6 +61,8 @@ class PositionMonitor:
         self._market_data = market_data or MarketDataService(mt5_client, repository)
         self._analyzer = MultiTimeframeAnalyzer()
         self._intelligence = TradeManagementIntelligenceEngine()
+        self._contexts = {}
+        self._previous_m5 = {}
         self._clock = clock
         self._can_manage = can_manage or (lambda: True)
         self._executor = ManagementExecutor(mt5_client, repository, self._can_manage, lambda: TradingMode(self.mode))
@@ -77,6 +79,7 @@ class PositionMonitor:
         self, now_utc: datetime | None = None, *, manage: bool = True,
         context: dict[str, tuple[str | None, str | None]] | None = None,
         intelligence_context: dict[str, PositionContext] | None = None,
+        poll_blackout: Callable | None = None,
     ) -> ReconciliationSummary:
         """Synchronize SQLite open trades with live MT5 positions & deal history."""
         if not self._mt5.ensure_connected():
@@ -124,9 +127,21 @@ class PositionMonitor:
                     continue
                 directional_context = (context or {}).get(trade["symbol"], (None, None))
                 try:
+                    identity = (account.login, account.server, pos.symbol)
+                    market = (intelligence_context or {}).get(trade["symbol"])
+                    if poll_blackout:
+                        mapped = self._mapper.get(pos.symbol)
+                        if not mapped:
+                            continue
+                        market = self._poll_context(identity, mapped, ref_now, poll_blackout)
+                        if market is None:
+                            continue
+                        directional_context = market.approved_direction, market.fundamental_outlook
+                    elif market and market.mtf:
+                        self._contexts[identity] = (ref_now, market)
                     did_be, did_ptp = self._manage_open_position(
                         trade, pos, ref_now, *directional_context,
-                        intelligence_context=(intelligence_context or {}).get(trade["symbol"]),
+                        intelligence_context=market,
                     )
                 except Exception:
                     logger.exception("Position intelligence failed for ticket %s", ticket)
@@ -169,6 +184,30 @@ class PositionMonitor:
             partial_tp_closed=partial_done,
         )
 
+    def _poll_context(self, identity, mapped, now, blackout):
+        """Refresh only closed frames for held symbols. Never reuse expired signal votes."""
+        cached_at, cached = self._contexts.get(identity, (None, PositionContext()))
+        frames = dict(cached.mtf.closed_candles) if cached.mtf else {}
+        changed = False
+        for tf in ("M5", "M15", "M30", "H1", "H4", "D1"):
+            duration = pd.Timedelta(seconds=TIMEFRAME_SECONDS[tf])
+            frame = frames.get(tf)
+            if frame is not None and len(frame) >= 21 and duration <= now - frame.timestamp.iloc[-1] < 2 * duration:
+                continue
+            frame = self._market_data.sync_ohlcv(mapped, tf, bars=180 if tf.startswith("M") else 260,
+                                                 closed_only=True, now_utc=now)
+            if frame is None or len(frame) < 21 or not duration <= now - frame.timestamp.iloc[-1] < 2 * duration:
+                return None
+            frames[tf] = frame
+            changed = True
+        if changed:
+            frames.pop("M1", None)
+            cached = PositionContext(self._analyzer.analyze_all(mapped.definition.canonical, frames))
+            self._contexts[identity] = (now, cached)
+        elif cached_at and (now - cached_at).total_seconds() >= 300:
+            cached = PositionContext(cached.mtf)
+        return replace(cached, blackout=blackout(mapped.definition))
+
     def _manage_open_position(
         self, trade: dict, pos: PositionInfoData, now: datetime,
         approved_direction: str | None, fundamental_outlook: str | None,
@@ -186,7 +225,6 @@ class PositionMonitor:
             return False, False
         quote = snap.tick.bid if pos.direction == "BUY" else snap.tick.ask
         metadata = json.loads(trade.get("metadata_json") or "{}")
-        initial_sl = float(metadata.get("initial_sl", trade["sl_price"]))
         context = replace(intelligence_context or PositionContext(), approved_direction=approved_direction,
                           fundamental_outlook=fundamental_outlook)
         stored = self._repo.get_position_intelligence(trade["trade_id"])
@@ -202,6 +240,7 @@ class PositionMonitor:
             account = self._mt5.get_account_info()
             if not account or [account.login, account.server] != entry["account_binding"]:
                 return False, False
+        initial_sl = float(entry.get("initial_sl") or 0)
         state = IntelligenceState(**stored["state"])
         state.target_adjustments = stored["target_adjustments"]
         state.target_extensions = stored["target_extensions"]
@@ -222,17 +261,23 @@ class PositionMonitor:
                     current = (context.mtf.timeframes.get("M5") if context.mtf else None)
                     if current is None:
                         current = self._analyzer.analyze_timeframe("M5", bars)
-                    previous = self._analyzer.analyze_timeframe("M5", bars.iloc[:-1])
+                    prior = self._previous_m5.get(pos.symbol)
+                    if prior is None or prior[0] is not bars:
+                        prior = (bars, self._analyzer.analyze_timeframe("M5", bars.iloc[:-1]))
+                        self._previous_m5[pos.symbol] = prior
+                    previous = prior[1]
                     evidence = reversal_evidence(
                         pos.direction, current, previous,
                         approved_direction in ("BUY", "SELL") and approved_direction != pos.direction,
                         fundamental_outlook == ("BEARISH" if pos.direction == "BUY" else "BULLISH"),
                     )
+        cost = (max(0., -pos.swap) * snap.spec.trade_tick_size / (pos.volume * snap.spec.trade_tick_value)
+                if pos.volume > 0 and snap.spec.trade_tick_value > 0 else 0.)
         report = self._intelligence.compare(
             self.management, self._risk, state,
             ManagedTrade(pos.direction, pos.price_open, initial_sl, pos.sl, pos.tp, quote, pos.volume, pos.time,
                          bool(metadata.get("partial_taken")), entry.get("thesis_level"),
-                         entry.get("signal_evidence", {}).get("position_thesis")),
+                         entry.get("signal_evidence", {}).get("position_thesis"), cost),
             context, snap.spec, now,
             spread_ok=0 < snap.spread_pips_or_points <= mapped.definition.max_spread_pips_or_points,
             bar=current if isinstance(current, TimeframeAnalysis) else None, bar_key=key, evidence=evidence,

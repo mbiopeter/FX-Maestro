@@ -423,7 +423,7 @@ class OrderExecutor:
                 "strategy_name": signal.strategy_name,
                 "metadata": {
                     "score": signal.score, "structural_target_basis": signal.evidence.get("structural_target_basis"),
-                    "initial_sl": risk_stop, "initial_volume": actual_volume, "initial_risk": actual_risk,
+                    "initial_sl": risk_stop, "initial_tp": tp_price, "initial_volume": actual_volume, "initial_risk": actual_risk,
                     "management_policy": (
                         "legacy" if not self.settings.trade_management.adaptive_management_enabled else
                         "dynamic" if self.settings.trade_management.dynamic_management_enabled else "adaptive"

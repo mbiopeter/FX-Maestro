@@ -260,13 +260,11 @@ class TradingOrchestrator:
                             boundary += timedelta(minutes=(-boundary.minute) % 5)
                     else:
                         boundary = now + timedelta(seconds=self.scan_interval_seconds)
-                    if self.scan_interval_seconds >= 30:
-                        scheduler.add_job(
-                            self._scheduled_reconciliation, "interval", seconds=15,
-                            next_run_time=now.replace(second=9, microsecond=0) + timedelta(
-                                seconds=15 * ((now.second - 9)//15 + 1)
-                            ), id="position_reconciliation", max_instances=1, coalesce=True, misfire_grace_time=5,
-                        )
+                    scheduler.add_job(
+                        self._scheduled_reconciliation, "interval",
+                        seconds=self.settings.trade_management.position_poll_seconds,
+                        id="position_reconciliation", max_instances=1, coalesce=True, misfire_grace_time=3,
+                    )
                     scheduler.add_job(
                         self._scheduled_cycle, "interval", seconds=self.scan_interval_seconds,
                         next_run_time=boundary, id="trading_cycle", max_instances=1, coalesce=True, misfire_grace_time=None,
@@ -288,7 +286,7 @@ class TradingOrchestrator:
             return True
 
     def _scheduled_reconciliation(self):
-        """Observe equity, fills and closures between candle scans without submitting orders."""
+        """Poll managed tickets under the same mutation lease as the market scan."""
         if self.status == BotStatus.STOPPED or not self._cycle_lock.acquire(blocking=False):
             return
         try:
@@ -303,7 +301,13 @@ class TradingOrchestrator:
                 now = datetime.now(timezone.utc)
                 self.risk_manager.update_equity_baselines(account, now)
                 self.executor.reconcile_entry(account)
-                self.position_monitor.reconcile(now_utc=now, manage=False)
+                self.position_monitor.reconcile(
+                    now_utc=now, manage=self.status == BotStatus.RUNNING,
+                    poll_blackout=lambda instrument: self.calendar_service.health(now) != "AVAILABLE"
+                    or self.calendar_service.is_in_blackout(
+                        [instrument.base_currency, instrument.quote_currency], now_utc=now,
+                    )[0],
+                )
         finally:
             self._cycle_lock.release()
 

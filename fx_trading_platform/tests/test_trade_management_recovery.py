@@ -170,3 +170,28 @@ def test_between_scan_reconciliation_observes_closure_without_resending(broker_t
     orch._scheduled_reconciliation()
     assert not orch.repository.get_open_trades("DEMO")
     assert len(backend.sent_requests) == count
+
+
+def test_poll_reuses_closed_frames_and_rechecks_calendar(broker_trade, monkeypatch):
+    import pandas as pd
+    from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
+    orch, backend, mapped = broker_trade
+    monitor = orch.position_monitor
+    now = backend._now
+    reads = []
+
+    def history(mapped, tf, **kwargs):
+        reads.append(tf)
+        duration = timedelta(seconds=TIMEFRAME_SECONDS[tf])
+        times = pd.date_range(end=now - duration, freq=duration, periods=40)
+        return pd.DataFrame(dict(timestamp=times, open=1.1, close=1.1, high=1.101, low=1.099))
+
+    monkeypatch.setattr(monitor._market_data, "sync_ohlcv", history)
+    initial = monitor._poll_context((1, "a", "EURUSD"), mapped, now, lambda _: False)
+    repeated = monitor._poll_context((1, "a", "EURUSD"), mapped, now + timedelta(seconds=10), lambda _: True)
+    assert repeated.mtf is initial.mtf and repeated.blackout and not initial.blackout
+    assert len(reads) == 6
+    assert monitor._poll_context((1, "a", "EURUSD"), mapped, now + timedelta(minutes=5), lambda _: False) is None
+    assert reads[-1] == "M5"
+    monitor._poll_context((2, "b", "EURUSD"), mapped, now, lambda _: False)
+    assert len(reads) == 13

@@ -601,7 +601,8 @@ class TradingRepository:
             original = dict(trade)
             metadata = json.loads(original.pop("metadata_json") or "{}")
             original["initial_sl"] = metadata.get("initial_sl", original.pop("sl_price"))
-            original["recorded_tp"] = original.pop("tp_price")
+            original["recorded_tp"] = metadata.get("initial_tp", original.pop("tp_price"))
+            original["open_risk_amount"] = metadata.get("initial_risk", original["open_risk_amount"])
             original["recorded_volume"] = original.pop("volume")
             prior = conn.execute(
                 "SELECT state FROM financial_thesis_events WHERE trade_id=? ORDER BY id DESC LIMIT 1", (trade_id,),
