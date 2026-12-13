@@ -124,7 +124,8 @@ class OrderExecutor:
                 entry_price=pos.price_open, sl_price=pos.sl, tp_price=pos.tp, tp2_price=signal["tp2_price"],
                 open_risk_amount=risk, open_risk_pct=100*risk/account.equity, mode=mode,
                 opened_at=pos.time.strftime("%Y-%m-%dT%H:%M:%SZ"), strategy_name=signal["strategy_name"],
-                metadata={"initial_sl": pos.sl, "opportunity_key": intent["opportunity"], "recovered": True},
+                metadata={"initial_sl": pos.sl, "initial_tp": pos.tp, "initial_risk": risk,
+                          "opportunity_key": intent["opportunity"], "recovered": True},
             ))
         with self._repo.connection() as conn:
             conn.execute("UPDATE entry_intents SET state=? WHERE trade_id=?",

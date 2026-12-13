@@ -27,7 +27,7 @@ from fx_trading_platform.database import TradingRepository
 from fx_trading_platform.economic_calendar import EconomicCalendarService
 from fx_trading_platform.execution import OrderExecutor
 from fx_trading_platform.financial_engineering.director import FinancialAnalysis, FinancialEngineerIntelligenceDirector
-from fx_trading_platform.financial_engineering.experience import EXECUTION_MODES, entry_experience, learn_setups
+from fx_trading_platform.financial_engineering.experience import decision_context, entry_experience, learn_setups, policy_version
 from fx_trading_platform.financial_engineering.optimization import (
     ConfigurationProposal, StrategyPeriodChange, assess_proposal, configuration_baseline,
 )
@@ -734,16 +734,13 @@ class TradingOrchestrator:
             macro_observations = ()
         financial_analyses: dict[str, FinancialAnalysis] = {}
         mode = self.settings.trading_mode.value
-        experiences = {}
+        version = policy_version(self.settings)
         mode_lessons = {}
         calibration = None
         try:
             quantitative_rows = self.repository.get_quantitative_observations(mode, ref_now)
             cohorts = self.financial_director.quantitative.edge.cohorts(quantitative_rows, ref_now, mode)
             mode_lessons = learn_setups(quantitative_rows, ref_now, (mode,))
-            other_mode = next(candidate for candidate in EXECUTION_MODES if candidate != mode)
-            other_rows = self.repository.get_quantitative_observations(other_mode, ref_now)
-            experiences = learn_setups([*quantitative_rows, *other_rows], ref_now, EXECUTION_MODES)
         except Exception:
             logger.exception("Could not load advisory quantitative history")
             cohorts = {}
@@ -821,6 +818,10 @@ class TradingOrchestrator:
                 )
             except Exception:
                 logger.exception("Advisory financial analysis failed for %s", sym)
+            if sig.direction in ("BUY", "SELL"):
+                sig = replace(sig, evidence={**sig.evidence, "decision_context": decision_context(
+                    sig, mtf, version, acct, portfolio, ref_now)})
+                self._latest_signals[sym] = sig
             analysis_for_position = financial_analyses.get(sym)
             learning = matched = None
             if analysis_for_position is not None:
@@ -828,8 +829,8 @@ class TradingOrchestrator:
                     observation.title for observation in analysis_for_position.macro.observations
                 ))
                 if sig.decision in (SignalDecision.BUY, SignalDecision.SELL):
-                    lesson = experiences.get((sig.strategy_name, sym, analysis_for_position.regime.primary))
-                    matched = mode_lessons.get((sig.strategy_name, sym, analysis_for_position.regime.primary))
+                    lesson = mode_lessons.get((sig.strategy_name, sym, analysis_for_position.regime.primary))
+                    matched = lesson
                     threshold = sig.evidence.get("approval_threshold", self.settings.signals.min_signal_score)
                     learning = entry_experience(lesson, mode, self.settings.signals.demo_experience_filter,
                                                 sig.score, threshold)
@@ -961,7 +962,7 @@ class TradingOrchestrator:
             self.repository.insert_financial_analyses(list(financial_analyses.values()))
         except Exception:
             logger.exception("Could not persist advisory financial analysis")
-        self._review_closed_trades(ref_now)
+        self._submit_report(self._review_closed_trades, ref_now, mode)
 
         summary = CycleSummary(
             timestamp=ref_now.strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -990,15 +991,18 @@ class TradingOrchestrator:
             return stored
         return None
 
-    def _review_closed_trades(self, as_of: datetime) -> None:
-        mode = self.settings.trading_mode.value
+    def _review_closed_trades(self, as_of: datetime, mode=None) -> None:
+        mode = mode or self.settings.trading_mode.value
         try:
             trades = self.repository.get_unreviewed_trades(mode, as_of)
             for trade in trades:
                 try:
-                    executions = self.repository.get_trade_executions(mode, trade_id=trade["trade_id"])
+                    executions = self.repository.get_trade_executions(mode, limit=-1, trade_id=trade["trade_id"])
+                    snapshot = self.repository.get_position_intelligence(trade["trade_id"])
+                    events, _ = self.repository.get_position_management_history(trade["trade_id"], limit=-1)
+                    events = [e for e in events if datetime.fromisoformat(e["observed_at"]) <= datetime.fromisoformat(trade["closed_at"])]
                     review = review_trade(trade, json.loads(trade["entry_analysis_json"] or "{}"),
-                                          executions, trade["thesis_state"])
+                                          executions, trade["thesis_state"], snapshot=snapshot, events=events)
                     self.repository.insert_trade_review(review)
                 except Exception:
                     logger.exception("Could not review trade %s", trade["trade_id"])

@@ -649,9 +649,14 @@ class TradingRepository:
                 return
             previous_shadow = previous.get("references", {}).get("setup_thesis_shadow") or {}
             current_shadow = assessment.get("references", {}).get("setup_thesis_shadow") or {}
-            if (previous.get("bar"), previous.get("thesis"), previous.get("management", {}).get("action"),
+            def runner_vote(row):
+                runner = row.get("references", {}).get("runner_shadow", {})
+                decision = runner.get("proposal", {})
+                return runner.get("active"), runner.get("condition"), decision.get("action"), decision.get("target")
+
+            if (runner_vote(previous), previous.get("bar"), previous.get("thesis"), previous.get("management", {}).get("action"),
                 previous_shadow.get("closed_bar"), previous_shadow.get("candidate", {}).get("action")) != (
-                assessment["bar"], thesis, decision, current_shadow.get("closed_bar"),
+                runner_vote(assessment), assessment["bar"], thesis, decision, current_shadow.get("closed_bar"),
                 current_shadow.get("candidate", {}).get("action"),
             ):
                 conn.execute(
@@ -968,14 +973,16 @@ class TradingRepository:
     def get_unreviewed_trades(self, mode: str, as_of: datetime, limit: int = 50) -> list[dict[str, Any]]:
         with self.connection() as conn:
             rows = conn.execute(
-                """SELECT t.*, a.document_json AS entry_analysis_json, h.state AS thesis_state
-                   FROM trades t LEFT JOIN financial_analysis_snapshots a ON a.signal_id = t.signal_id
+                """SELECT t.*, s.evidence_json AS signal_json, a.document_json AS entry_analysis_json, h.state AS thesis_state
+                   FROM trades t LEFT JOIN signals s ON s.signal_id=t.signal_id AND s.mode=t.mode
+                   LEFT JOIN financial_analysis_snapshots a ON a.signal_id = t.signal_id AND a.mode=t.mode
                    LEFT JOIN financial_thesis_events h ON h.id = (
                        SELECT max(e.id) FROM financial_thesis_events e WHERE e.trade_id = t.trade_id
                        AND julianday(e.observed_at) <= julianday(t.closed_at)
                    ) WHERE t.mode = ? AND t.status = 'CLOSED' AND julianday(t.closed_at) <= julianday(?)
-                   AND NOT EXISTS (SELECT 1 FROM financial_trade_reviews r WHERE r.trade_id = t.trade_id)
-                   ORDER BY t.closed_at DESC LIMIT ?""", (mode, as_of.isoformat(), limit),
+                   AND NOT EXISTS (SELECT 1 FROM financial_trade_reviews r WHERE r.trade_id = t.trade_id
+                                   AND json_type(r.review_json,'$.experience')='object')
+                   ORDER BY t.closed_at LIMIT ?""", (mode, as_of.isoformat(), limit),
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -985,6 +992,14 @@ class TradingRepository:
                 """INSERT OR IGNORE INTO financial_trade_reviews (trade_id, mode, closed_at, review_json)
                    VALUES (?, ?, ?, ?)""", (review.trade_id, review.mode, review.closed_at, _to_json(asdict(review))),
             )
+            if not inserted.rowcount and review.experience:
+                # Backfill only the missing extension. Preserve the original review and outcome availability.
+                conn.execute(
+                    """UPDATE financial_trade_reviews SET review_json=json_set(review_json,
+                       '$.experience',json(?),'$.enriched_at',?) WHERE trade_id=? AND mode=?
+                       AND json_extract(review_json,'$.experience') IS NULL""",
+                    (_to_json(review.experience), datetime.now(timezone.utc).isoformat(), review.trade_id, review.mode),
+                )
             if inserted.rowcount == 1:
                 conn.execute(
                     "INSERT INTO financial_outcome_availability (trade_id, available_at) VALUES (?, ?)",
