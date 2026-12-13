@@ -708,7 +708,8 @@ def _calendar_table(days: list, items: list[dict]) -> str:
         .scroll { height: 590px; overflow: auto; border: 1px solid var(--line); }
         table { border-collapse: collapse; table-layout: fixed; width: 100%; min-width: 850px; font-size: .8rem; }
         th, td { border: 1px solid var(--line); padding: .25rem; text-align: left; vertical-align: top; }
-        th:first-child { width: 5%; } thead th { position: sticky; top: 0; background: var(--bg); z-index: 1; }
+        th:first-child { width: 5%; } thead th { position: sticky; top: 0; background: var(--bg); z-index: 1;
+            box-shadow: inset 0 -1px 0 var(--line); }
         tbody tr { height: 2.7rem; } tbody th { font-weight: normal; white-space: nowrap; }
         .event { display: block; width: 100%; text-align: left; margin: 0 0 .2rem; padding: .25rem;
             background: var(--button); color: var(--text); border: 1px solid var(--line);
