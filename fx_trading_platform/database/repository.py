@@ -444,6 +444,7 @@ class TradingRepository:
         r_multiple: float | None,
         close_reason: str,
         closed_at: str | None = None,
+        *, broker_deals: list[dict] | None = None,
     ) -> bool:
         with self.connection() as conn:
             result = conn.execute(
@@ -457,7 +458,9 @@ class TradingRepository:
                     swap = ?,
                     r_multiple = ?,
                     close_reason = ?,
-                    closed_at = ?
+                    closed_at = ?,
+                    metadata_json = CASE WHEN ? IS NULL THEN metadata_json
+                        ELSE json_set(coalesce(metadata_json,'{}'),'$.broker_deals',json(?)) END
                 WHERE trade_id = ? AND status = 'OPEN'
                 """,
                 (
@@ -469,6 +472,7 @@ class TradingRepository:
                     r_multiple,
                     close_reason,
                     closed_at or _utc_now_iso(),
+                    int(bool(broker_deals)) if broker_deals else None, _to_json(broker_deals),
                     trade_id,
                 ),
             )
@@ -865,10 +869,10 @@ class TradingRepository:
                 continue
             if account and context.get("account") != list(account):
                 continue
-            if row["enriched"] and datetime.fromisoformat(row["enriched"]) >= as_of:
-                continue
             decision_at = datetime.fromisoformat(row["decision_at"])
             outcome_at = max(datetime.fromisoformat(row["outcome_at"]), datetime.fromisoformat(row["available_at"]))
+            if row["enriched"]:
+                outcome_at = max(outcome_at, datetime.fromisoformat(row["enriched"]))
             if outcome_at < decision_at or outcome_at >= as_of:
                 continue
             observations.append(QuantitativeObservation(
@@ -927,6 +931,7 @@ class TradingRepository:
             "start": start.isoformat(), "end": end.isoformat(), "settings": settings,
             "metrics": asdict(result.metrics), "observations": [asdict(row) for row in result.quantitative_observations()],
             "thesis_comparisons": result.thesis_comparisons,
+            "trades": [asdict(trade) for trade in result.trades],
         }
         report = _to_json(document)
         run_id = hashlib.sha256(report.encode("utf-8")).hexdigest()

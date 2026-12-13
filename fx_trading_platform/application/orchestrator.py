@@ -303,7 +303,9 @@ class TradingOrchestrator:
                 now = datetime.now(timezone.utc)
                 self.risk_manager.update_equity_baselines(account, now)
                 self.executor.reconcile_entry(account)
-                self._poll_positions(now)
+                poll = self._poll_positions(now)
+                if poll.closed_detected:
+                    self._submit_report(self._review_closed_trades, now, self.settings.trading_mode.value)
         finally:
             self._cycle_lock.release()
 
@@ -636,7 +638,8 @@ class TradingOrchestrator:
             return summary
 
         acct = self.mt5_client.get_account_info()
-        if acct is None or TradingMode.for_account(acct.is_real) != self.settings.trading_mode:
+        if (acct is None or TradingMode.for_account(acct.is_real) != self.settings.trading_mode
+                or not self.repository.bind_ledger(self.settings.trading_mode.value, acct)):
             summary = CycleSummary(ref_now.strftime("%Y-%m-%dT%H:%M:%SZ"), True, 0, 0, 0, 0, 0,
                                    [f"MT5 account unavailable or does not match {self.settings.trading_mode.value} mode."])
             self._last_cycle = summary

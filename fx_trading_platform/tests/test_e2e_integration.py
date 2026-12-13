@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -208,6 +208,18 @@ def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path, monkeyp
     assert len(reviews) == 1
     assert reviews[0]["trade_id"] == gold_trade["trade_id"]
     assert reviews[0]["entry_thesis"] and reviews[0]["execution_quality"]["fill_verified"]
+
+    memory = reviews[0]["experience"]
+    assert len([d for d in memory["broker_deals"] if d["entry"] == 1]) == 2
+    assert memory["initial_tp"] == gold_trade["tp_price"] and memory["policy"] == policy_version(orch.settings)
+    read = orch_restarted.repository.get_quantitative_observations
+    later = max(now, datetime.now(timezone.utc)) + timedelta(days=1)
+    scope = dict(policy=memory["policy"], account=memory["decision"]["account"])
+    observation, = read(mode.value, later, **scope)
+    assert observation.trade_id == gold_trade["trade_id"] and observation.policy_version == scope["policy"]
+    assert not read(mode.value, observation.outcome_at, **scope)
+    assert not read(mode.value, later, policy="different")
+    assert not read(mode.value, later, account=(17, "other"))
 
     perf = PerformanceAnalytics(orch_restarted.repository).compute(mode=mode.value)
     assert perf.total_trades == 1

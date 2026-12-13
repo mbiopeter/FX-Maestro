@@ -345,6 +345,8 @@ class PositionMonitor:
             r_multiple=r_mult,
             close_reason=close_reason,
             closed_at=closed_at,
+            broker_deals=[{**asdict(deal), "time": deal.time.isoformat()}
+                          for deal in sorted(deals, key=lambda d: (d.time, d.ticket))],
         )
         if not recorded:
             return False

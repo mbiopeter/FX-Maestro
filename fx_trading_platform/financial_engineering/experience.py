@@ -209,3 +209,37 @@ def management_lessons(results):
                                 "Dates": paired["days"], "Mean daily ΔR": paired["mean_delta"],
                                 "95% block interval": paired["interval"], "Status": "Exploratory"})
     return {"pairs": pairs, "groups": comparisons}
+
+
+def compare_account_evidence(source, target, *, mode, policy, strategy, symbol, regime, cutoff, as_of):
+    """Offline replication report. Each input is (repository, (login, server)). No pooling or writes."""
+    from fx_trading_platform.financial_engineering.quantitative import paired_daily_interval
+
+    if (mode not in EXECUTION_MODES or not policy or not all((strategy, symbol, regime))
+            or cutoff.utcoffset() is None or as_of.utcoffset() is None or cutoff >= as_of):
+        raise ValueError("Specify an execution ledger, policy, setup and ordered UTC-aware windows")
+    if tuple(source[1]) == tuple(target[1]):
+        raise ValueError("Independent accounts required")
+
+    def summarize(item, end, start=None):
+        repo, account = item
+        if len(account) != 2 or not all(account):
+            raise ValueError("Expected an explicit broker login and server")
+        days = defaultdict(list)
+        for row in repo.get_quantitative_observations(mode, end, account=account, policy=policy):
+            if ((row.strategy, row.symbol, row.regime) != (strategy, symbol, regime)
+                    or row.realized_r is None or row.outcome_at >= end or (start and row.decision_at < start)):
+                continue
+            days[row.decision_at.astimezone(timezone.utc).date()].append(row.realized_r)
+        daily = {day: mean(values) for day, values in days.items()}
+        stats = paired_daily_interval({}, daily)
+        return {"trades": sum(map(len, days.values())), "days": stats["days"],
+                "mean_daily_r": stats["mean_delta"], "interval": stats["interval"]}
+
+    before = summarize(source, cutoff)
+    after = summarize(target, as_of, cutoff)
+    intervals = [before["interval"], after["interval"]]
+    replicated = all(intervals) and (all(i[0] > .1 for i in intervals) or all(i[1] < -.1 for i in intervals))
+    return dict(mode=mode, policy=policy, strategy=strategy, symbol=symbol, regime=regime,
+                cutoff=cutoff.isoformat(), as_of=as_of.isoformat(), source=before, holdout=after,
+                replicated=replicated, research_only=True)

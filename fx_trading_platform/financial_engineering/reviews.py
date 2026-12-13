@@ -159,7 +159,8 @@ def experience_record(trade, analysis, snapshot, events, quality, actions, reali
             f["category"] in ("Potential mistake", "Execution problem") for f in findings):
         note("Outcome", "Market uncertainty", "Verified loss without observed process error")
     return dict(
-        decision=decision, thesis=setup, entry_price=price, initial_sl=initial_sl, initial_tp=initial_tp,
+        decision=decision, thesis=setup, broker_deals=metadata.get("broker_deals"),
+        entry_price=price, initial_sl=initial_sl, initial_tp=initial_tp,
         risk_amount=metadata.get("initial_risk", trade.get("open_risk_amount")), close_price=trade.get("close_price"),
         policy=decision.get("policy"), management_policy=metadata.get("management_policy"),
         supporting=analysis.get("supporting", decision.get("supporting")),

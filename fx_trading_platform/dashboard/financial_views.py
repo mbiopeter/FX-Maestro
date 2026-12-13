@@ -453,6 +453,10 @@ def render_post_trade_reviews(st: Any, orch: TradingOrchestrator) -> None:
         if memory:
             st.caption(f'Policy {memory.get("policy") or "unversioned"} · {memory.get("event_count", 0)} management events')
             st.dataframe(memory["findings"], hide_index=True, width="stretch")
+            if memory.get("broker_deals"):
+                st.caption("Reconciled broker fills, including partial exits")
+                st.dataframe(memory["broker_deals"], hide_index=True, width="stretch",
+                             column_order=["time", "ticket", "entry", "volume", "price", "profit", "commission", "swap"])
             earlier = memory.get("earlier_exit_quote_delta_r")
             if earlier is not None:
                 st.caption(f'First proposed exit quote minus final fill in trade direction · {earlier:+.2f}R before costs')

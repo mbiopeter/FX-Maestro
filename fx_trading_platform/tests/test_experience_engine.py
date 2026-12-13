@@ -127,3 +127,25 @@ def test_action_attribution_counts_trades_once_and_keeps_unresolved():
     assert len(extremes) == 2 and extremes[0]["Realized band"] is None
     assert len(actions) == 2
     assert all(a["Trades"] == 2 and a["Resolved holds"] == 1 and a["Better sampled hold"] == 1 for a in actions)
+
+
+def test_cross_account_report_requires_explicit_distinct_accounts_and_future_replication():
+    from types import SimpleNamespace
+    from fx_trading_platform.financial_engineering.experience import compare_account_evidence
+    from fx_trading_platform.financial_engineering.quantitative import QuantitativeObservation
+    cutoff = NOW - timedelta(days=40)
+    def observations(mode, end, *, account, policy):
+        assert mode == "DEMO" and policy == "v1"
+        for i in range(80):
+            at = NOW - timedelta(days=i + 1)
+            r = .4 if account[0] == 1 or at >= cutoff else -1.
+            yield QuantitativeObservation("EURUSD", "smc", "NY", "TREND", "BULLISH", at,
+                                          at + timedelta(hours=1), 80, r*10, r, mode, policy_version=policy)
+    repo = SimpleNamespace(get_quantitative_observations=observations)
+    sample = (repo, (1, "demo"))
+    config = dict(mode="DEMO", policy="v1", strategy="smc", symbol="EURUSD", regime="TREND", cutoff=cutoff, as_of=NOW)
+    with pytest.raises(ValueError, match="Independent"):
+        compare_account_evidence(sample, sample, **config)
+    report = compare_account_evidence(sample, (repo, (2, "demo")), **config)
+    assert report["research_only"] and report["replicated"]
+    assert report["source"]["days"] == report["holdout"]["days"] == 40
