@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+import calendar
 from html import escape
 from itertools import zip_longest
 from math import ceil
@@ -659,42 +660,101 @@ def _page_news_fundamental(st: Any, orch: TradingOrchestrator) -> None:
                 f'Momentum {row["momentum_delta"]:+.2f}',
             )
 
-    events, headlines = st.columns(2, gap="small", border=True)
-    with events:
-        st.markdown("#### Economic Calendar")
-        with st.container(key="calendar_scroll", height=430, border=False, gap="xsmall"):
-            rows = orch.repository.get_economic_events(limit=30)
-            for event in rows:
-                values = " | ".join(
-                    f"{label} {event[key]}" for label, key in
-                    (("Actual", "actual"), ("Forecast", "forecast"), ("Previous", "previous"))
-                    if event[key] is not None
-                )
-                _compact_row(
-                    st, f'{event["currency"]} | {event["title"]}',
-                    " | ".join(part for part in (event["importance"], values, event["impact_direction"]) if part),
-                    _nairobi_time(event["scheduled_at"]),
-                    tone="high-impact" if event["importance"] == "HIGH" else "flat",
-                )
-            if not rows:
-                st.caption("No economic events available.")
-    with headlines:
-        st.markdown("#### Financial News")
-        with st.container(key="news_scroll", height=430, border=False, gap="xsmall"):
-            news = orch.repository.get_recent_news(limit=30)
-            for item in news:
-                currencies = ", ".join(json.loads(item["currencies_json"] or "[]"))
-                detail = " | ".join(filter(None, (
-                    item["source"], item["importance"], item["sentiment"], item["expected_impact"], currencies,
-                )))
-                _compact_row(
-                    st, str(item["title"]), detail, _nairobi_time(item["published_at"]),
-                    tone="high-impact" if item["importance"] == "HIGH" else "flat",
-                )
-            if not news:
-                st.caption("No headlines available.")
+    rows = orch.repository.get_economic_events(limit=30)
+    news = orch.repository.get_recent_news(limit=30)
+    _render_intelligence_calendar(st, rows, news)
 
     _render_high_impact_cards(st, rows, news)
+
+
+
+def _calendar_items(events: list[dict], news: list[dict]) -> list[dict]:
+    """Normalize the existing feeds for display in the terminal's timezone."""
+    items = []
+    for kind, records, time_key in (("Economic", events, "scheduled_at"), ("News", news, "published_at")):
+        for index, record in enumerate(records):
+            timestamp = pd.to_datetime(record.get(time_key), utc=True, errors="coerce")
+            if not pd.isna(timestamp):
+                items.append({"kind": kind, "time": timestamp.tz_convert(NAIROBI), "record": record, "key": f"calendar_{kind}_{index}"})
+    return sorted(items, key=lambda item: item["time"])
+
+
+def _calendar_event(st: Any, item: dict) -> None:
+    record, kind, time = item["record"], item["kind"], item["time"]
+    impact = str(record.get("importance") or "").upper()
+    icon = {"HIGH": "🔴", "MEDIUM": "🟠", "LOW": "🟢"}.get(impact, "⚪")
+    symbol = "📊" if kind == "Economic" else "📰"
+    with st.popover(f'{symbol} {time:%H:%M} {icon} {record.get("title", "Untitled")}', use_container_width=True, key=item["key"]):
+        st.markdown(f'**{escape(str(record.get("title") or "Untitled"))}**')
+        st.caption(f'{kind} · {time:%d %b %Y, %H:%M} EAT · {impact or "Unspecified impact"}')
+        if kind == "Economic":
+            details = {"Currency": record.get("currency"), "Impact": record.get("importance"),
+                       "Forecast": record.get("forecast"), "Previous": record.get("previous"),
+                       "Actual": record.get("actual"), "Direction": record.get("impact_direction")}
+        else:
+            try:
+                currencies = ", ".join(json.loads(record.get("currencies_json") or "[]"))
+            except (TypeError, ValueError):
+                currencies = ""
+            details = {"Currency": currencies, "Impact": record.get("importance"),
+                       "Source": record.get("source"), "Sentiment": record.get("sentiment"),
+                       "Expected impact": record.get("expected_impact")}
+        st.markdown(_detail_fields({key: value for key, value in details.items() if value is not None and value != ""}), unsafe_allow_html=True)
+
+
+def _shift_calendar_date(day: date, view: str, direction: int) -> date:
+    if view == "Month":
+        month = day.month - 1 + direction
+        year = day.year + month // 12
+        month = month % 12 + 1
+        return date(year, month, min(day.day, calendar.monthrange(year, month)[1]))
+    return day + timedelta(days=direction * (7 if view == "Week" else 1))
+
+
+def _render_intelligence_calendar(st: Any, events: list[dict], news: list[dict]) -> None:
+    st.markdown("#### Economic Calendar & Financial News")
+    today = datetime.now(NAIROBI).date()
+    st.session_state.setdefault("intelligence_calendar_date", today)
+    controls = st.columns([1, 1, 1, 3])
+    view = controls[3].segmented_control("Calendar view", ["Day", "Week", "Month"], default="Week", key="intelligence_calendar_view") or "Week"
+    if controls[0].button("‹", key="calendar_previous", help="Previous period"):
+        st.session_state.intelligence_calendar_date = _shift_calendar_date(st.session_state.intelligence_calendar_date, view, -1)
+    if controls[1].button("Today", key="calendar_today"):
+        st.session_state.intelligence_calendar_date = today
+    if controls[2].button("›", key="calendar_next", help="Next period"):
+        st.session_state.intelligence_calendar_date = _shift_calendar_date(st.session_state.intelligence_calendar_date, view, 1)
+    selected = st.date_input("Calendar date (EAT)", key="intelligence_calendar_date")
+    items = _calendar_items(events, news)
+    st.caption("📊 Economic event  ·  📰 Financial news  ·  🔴 High  ·  🟠 Medium  ·  🟢 Low  ·  Times in EAT")
+    if not items:
+        st.caption("No economic events or headlines available.")
+    if view == "Month":
+        st.markdown(f"**{selected:%B %Y}**")
+        for week in calendar.Calendar(firstweekday=0).monthdatescalendar(selected.year, selected.month):
+            cols = st.columns(7, gap="small")
+            for col, day in zip(cols, week):
+                with col:
+                    st.caption(f'{day:%a %d}' + (" ·" if day.month != selected.month else ""))
+                    for item in items:
+                        if item["time"].date() == day:
+                            _calendar_event(st, item)
+    else:
+        start = selected if view == "Day" else selected - timedelta(days=selected.weekday())
+        days = [start + timedelta(days=i) for i in range(1 if view == "Day" else 7)]
+        st.markdown(f"**{start:%d %b %Y}" + (f" – {days[-1]:%d %b %Y}" if len(days) > 1 else "") + "**")
+        with st.container(height=600, border=True):
+            header = st.columns([1] + [3] * len(days), gap="small")
+            header[0].caption("EAT")
+            for col, day in zip(header[1:], days):
+                col.markdown(f"**{day:%a %d %b}**")
+            for hour in range(24):
+                cols = st.columns([1] + [3] * len(days), gap="small")
+                cols[0].caption(f"{hour:02d}:00")
+                for col, day in zip(cols[1:], days):
+                    with col:
+                        for item in items:
+                            if item["time"].date() == day and item["time"].hour == hour:
+                                _calendar_event(st, item)
 
 
 def _render_high_impact_cards(st: Any, events: list[dict], news: list[dict]) -> None:
