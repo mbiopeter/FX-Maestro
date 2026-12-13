@@ -228,9 +228,9 @@ class RSI2(CandleStrategy):
         losses = (-delta.clip(upper=0)).ewm(alpha=1/self.period, adjust=False).mean()
         prev, last = (100 * gains / (gains + losses)).iloc[-2:]
         high, low = bounds(df.iloc[-2:])
-        if mtf.htf_bias == "BULLISH" and prev <= 10 < last:
+        if (mtf.intraday_selection or mtf.htf_bias == "BULLISH") and prev <= 10 < last:
             return Setup(1, low, {"rsi": float(last), "previous_rsi": float(prev)})
-        if mtf.htf_bias == "BEARISH" and prev >= 90 > last:
+        if (mtf.intraday_selection or mtf.htf_bias == "BEARISH") and prev >= 90 > last:
             return Setup(-1, high, {"rsi": float(last), "previous_rsi": float(prev)})
         return None
 

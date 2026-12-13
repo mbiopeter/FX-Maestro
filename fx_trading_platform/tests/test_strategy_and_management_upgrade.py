@@ -12,7 +12,7 @@ import pytest
 from fx_trading_platform.application.orchestrator import TradingOrchestrator
 from fx_trading_platform.backtesting import BacktestConfig, BacktestEngine
 from fx_trading_platform.config.instruments import get_instrument_definition
-from fx_trading_platform.config.settings import AppSettings, RiskSettings, SignalSettings, TradeManagementSettings
+from fx_trading_platform.config.settings import AppSettings, RiskSettings, SignalSettings, TradeManagementSettings, TradingMode
 from fx_trading_platform.fundamental_analysis import InstrumentFundamentalContext
 from fx_trading_platform.market_data.data_service import MarketSnapshot
 from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
@@ -91,6 +91,8 @@ def spec():
 def test_range_strategy_reaches_entry_gate_with_neutral_higher_timeframes(spec):
     frame = setup_bars("bbrevert")
     h1 = MultiTimeframeAnalyzer().analyze_timeframe("H1", frame)
+    h1 = replace(h1, indicators=replace(h1.indicators, adx_14=18, macd_hist=.1),
+                 structure=replace(h1.structure, trend="BULLISH", bos_bearish=False, choch_bearish=False))
     sideway_m15 = replace(h1, timeframe="M15", condition=MarketCondition.SIDEWAYS)
     daily = replace(h1, timeframe="D1", structure=replace(h1.structure, trend="BULLISH"))
     mtf = MTFAnalysisResult("EURUSD", {"D1": daily, "H1": h1, "M15": sideway_m15}, "NEUTRAL", "NEUTRAL",
@@ -147,7 +149,7 @@ def test_legacy_direction_and_shared_m5_entry_gate(strategy_class, side, spec):
                               nearest_supply=None if buy else zone, in_demand_zone=buy, in_supply_zone=not buy),
     )
     daily = replace(h1, timeframe="D1")
-    mtf = MTFAnalysisResult("EURUSD", {"D1": daily, "H1": h1}, bias, bias, bias, 1.0, MarketCondition(bias), False)
+    mtf = MTFAnalysisResult("EURUSD", {"D1": daily, "H1": h1, "M15": replace(h1, timeframe="M15")}, bias, bias, bias, 1.0, MarketCondition(bias), False)
     strategy = strategy_class()
     setup = strategy.evaluate(mtf, 100)
     assert setup.direction == direction
@@ -163,7 +165,7 @@ def test_legacy_direction_and_shared_m5_entry_gate(strategy_class, side, spec):
         "close": [100 - side, 100 + side],
     })
     engine = SignalEngine(
-        SignalSettings(min_signal_score=0), strategies=[strategy],
+        SignalSettings(min_signal_score=0, countertrend_min_score=65), strategies=[strategy],
         entry_confirmer=SimpleNamespace(confirm=lambda *_: EntryConfirmationResult(True, 1, "MARKET", 100, True)),
         sl_tp_calculator=SimpleNamespace(calculate=lambda **_: SLTPPlan(True, 100 - side, 100 + 2 * side, None, 1, 2, 2)),
     )
@@ -171,9 +173,9 @@ def test_legacy_direction_and_shared_m5_entry_gate(strategy_class, side, spec):
                               TickData(spec.broker_symbol, 100, 100, 100, now), 0, 0, False, True, 0)
     fund = InstrumentFundamentalContext("EURUSD", bias, 0.5, True, "", 1)
 
-    def evaluate(frame, at=now, analysis=mtf):
+    def evaluate(frame, at=now, analysis=mtf, mode=TradingMode.DEMO):
         return engine.evaluate(get_instrument_definition("EURUSD"), snapshot,
-                               replace(analysis, closed_candles={"M5": frame}), fund, 0, now_utc=at)
+                               replace(analysis, closed_candles={"M5": frame}), fund, 0, now_utc=at, mode=mode)
 
     signal = evaluate(m5)
     assert signal.decision == SignalDecision(direction)
@@ -187,7 +189,29 @@ def test_legacy_direction_and_shared_m5_entry_gate(strategy_class, side, spec):
         blocked = evaluate(m5, analysis=replace(mtf, timeframes=frames))
         assert blocked.decision == SignalDecision.WAIT
         assert blocked.evidence["daily_bias"] == (blocked_daily or "NEUTRAL")
-        assert "D1 bias" in blocked.reason
+        assert "intraday" in blocked.reason
+        frames["M15"] = replace(h1, timeframe="M15")
+        supported = replace(mtf, timeframes=frames, htf_bias=opposite, primary_bias=opposite)
+        candidate = evaluate(m5, analysis=supported)
+        assert candidate.decision == SignalDecision(direction), candidate.reason
+        assert candidate.evidence["approval_threshold"] == (65 if blocked_daily == opposite else 0)
+        assert evaluate(m5, analysis=supported, mode=TradingMode.LIVE).decision == SignalDecision.WAIT
+        if blocked_daily == opposite:
+            full = replace(supported, timeframes={
+                **frames, "M30": replace(h1, timeframe="M30"), "H4": replace(h1, timeframe="H4"),
+            })
+            engine.settings.countertrend_min_score = 85
+            assert evaluate(m5, analysis=full).decision == SignalDecision(direction)
+            assert evaluate(m5.iloc[:0], analysis=full).decision == SignalDecision.WAIT
+            engine.settings.allow_countertrend = False
+            assert evaluate(m5, analysis=full).decision == SignalDecision.REJECT
+            engine.settings.allow_countertrend = True
+            engine.settings.countertrend_min_score = 65
+        weak = replace(h1, timeframe="M15", indicators=replace(h1.indicators, adx_14=18))
+        frames["M15"] = weak
+        assert evaluate(m5, analysis=supported).decision == (
+            SignalDecision.WAIT if blocked_daily == opposite else SignalDecision(direction)
+        )
     assert signal.evidence["m5_pullback_confirmation_bar"] == m5.timestamp.iloc[-1].isoformat()
     assert signal.evidence["m5_pullback_reclaim_level"] == m5.open.iloc[0]
     assert evaluate(m5.assign(close=[100 - side, m5.open.iloc[0]])).decision == SignalDecision.WAIT

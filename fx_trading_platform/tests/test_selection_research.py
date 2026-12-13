@@ -162,6 +162,7 @@ def test_fold_integration_and_default_baseline():
     assert len(report) == 4 and "eff40" not in report["holdout"]
     for fold in report.values():
         assert all(r["decisions"] == r["bars"] and r["trades"] == 0 for r in fold.values())
+        assert fold["operational"]["paired_daily_r"]["interval"] is None
         assert fold["aligned"]["paired_daily_r"]["interval"] is None
 
 

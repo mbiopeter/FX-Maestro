@@ -56,6 +56,8 @@ class MTFAnalysisResult:
     countertrend_warning: bool
     closed_candles: dict[str, pd.DataFrame] = field(default_factory=dict, repr=False, compare=False)
 
+    intraday_selection: bool = False
+
     @property
     def daily_bias(self) -> str:
         """Derive directional bias from the closed D1 analysis alone."""

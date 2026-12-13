@@ -8,12 +8,12 @@ The scanner asks for 260 D1, H4 and H1 bars and 180 bars on other configured fra
 
 | View | Inputs and weights | Use |
 |---|---|---|
-| Daily | D1 alone | Hard strategy direction filter |
+| Daily | D1 alone | DEMO countertrend context and LIVE baseline filter |
 | Higher | D1 0.55, H4 0.45 | Broader trend and countertrend context |
 | Primary | H1 0.45, M30 0.30, M15 0.25 | Intraday structure and agreement |
 | Entry | M5 0.60, M1 0.40 | Timing context, distinct from the entry score |
 
-For each available frame combine 0.65 times signed indicator trend strength with 0.35 times structural direction (+1, 0, −1). Divide the weighted sum by available weights. At +0.18 or above bias is bullish, at −0.18 or below bearish, otherwise neutral. Alignment separately measures trend agreement across D1 through M15. A qualifying intraday conflict cannot bypass D1.
+For each available frame combine 0.65 times signed indicator trend strength with 0.35 times structural direction (+1, 0, −1). Divide the weighted sum by available weights. At +0.18 or above bias is bullish, at −0.18 or below bearish, otherwise neutral. Alignment separately measures trend agreement across D1 through M15. See [direction selection](signal-engine.md) for how DEMO evaluates intraday conflicts.
 
 ## What each feature contributes
 

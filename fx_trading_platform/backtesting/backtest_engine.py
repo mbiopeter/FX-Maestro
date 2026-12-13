@@ -383,10 +383,13 @@ class BacktestEngine:
         if dynamic_policy is not None:
             settings.trade_management.adaptive_management_enabled = True
             settings.trade_management.dynamic_management_enabled = dynamic_policy
-        signal_engine = SignalEngine(settings.signals, self._strategies, replay_entry_policy=cfg.entry_policy)
-        if cfg.selection not in ("baseline", "aligned", "intraday") or not 0 < cfg.min_efficiency <= 1:
+        signal_engine = SignalEngine(
+            settings.signals, self._strategies, replay_entry_policy=cfg.entry_policy,
+            replay_operational=cfg.selection == "operational",
+        )
+        if cfg.selection not in ("baseline", "aligned", "intraday", "operational") or not 0 < cfg.min_efficiency <= 1:
             raise ValueError("Invalid replay selection or candle efficiency")
-        if cfg.selection != "baseline":
+        if cfg.selection in ("aligned", "intraday"):
             weights = {}
             if training is not None:
                 scope, records = training
@@ -548,7 +551,7 @@ class BacktestEngine:
                     defn, snap, mtf, external.fundamentals, external.currency_strength_diff, gold, blackout,
                     min_risk_reward=settings.risk.min_risk_reward,
                     now_utc=now,
-                    **({"mode": ReplayMode.BACKTEST} if cfg.selection != "baseline" else {}),
+                    mode=ReplayMode.BACKTEST,
                 )
                 if signal_observer is not None:
                     signal_observer(now, sig)

@@ -78,6 +78,7 @@ def compare(frames, definition, spec, settings, config=BacktestConfig(), context
     bars = bars.iloc[config.warmup_bars:]
     variants = {
         "baseline": replace(config, selection="baseline", entry_policy="current"),
+        "operational": replace(config, selection="operational", entry_policy="current"),
         "aligned": replace(config, selection="aligned", entry_policy="current"),
         "intraday": replace(config, selection="intraday", entry_policy="current"),
         "retest": replace(config, selection="aligned", entry_policy="m5_retest"),
@@ -101,7 +102,7 @@ def compare(frames, definition, spec, settings, config=BacktestConfig(), context
             engine = BacktestEngine(settings=settings, load_saved_settings=False)
             result = engine.run(
                 frames, definition, spec, cfg, windows, context_at, trade_from=begin, trade_until=end,
-                signal_observer=signals.__setitem__, training=(scope, records) if name != "baseline" else None,
+                signal_observer=signals.__setitem__, training=(scope, records) if name not in ("baseline", "operational") else None,
             )
             if result.missing_timeframes:
                 raise ValueError(f"Insufficient history: {result.missing_timeframes}")
@@ -111,6 +112,8 @@ def compare(frames, definition, spec, settings, config=BacktestConfig(), context
                 benchmark = daily
                 continue
             report["paired_daily_r"] = paired_daily_interval(benchmark, daily)
+            if name == "operational":
+                continue
             report["weighted_cohorts"] = len(adjustments(records, scope, begin))
             for row in result.quantitative_observations():
                 signal = signals[row.decision_at]

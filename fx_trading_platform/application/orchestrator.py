@@ -467,7 +467,7 @@ class TradingOrchestrator:
             rows = [{"Policy": name, **management_metrics(result)} for name, result in results.items()]
             candles = frames["M5"]
             self.repository.save_policy_comparison(symbol, {
-                "mode": "BACKTEST", "symbol": symbol, "policy": policy_version(frozen),
+                "mode": "BACKTEST", "symbol": symbol, "policy": policy_version(frozen, baseline=True),
                 "settings": configuration_baseline(frozen), "costs": asdict(cfg), "spec": asdict(mapped.spec),
                 "start": str(candles.timestamp.min()), "end": str(candles.timestamp.max()),
                 "metrics": rows, **management_lessons(results),

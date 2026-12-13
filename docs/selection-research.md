@@ -2,7 +2,7 @@
 
 ## Decision and scope
 
-**Insufficient evidence for promotion.** DEMO and LIVE retain the baseline scoring, D1 direction, enabled strategies, thresholds, entry requirements, risk controls, management and order path. The only execution-path simplification removes dead vote arithmetic. D1 filtering already made opposing votes and the BUY tie-break unreachable. A neutral D1 still yields WAIT. There is no new execution switch, database migration, broker write, model dependency or automatic promotion.
+**Insufficient evidence for promotion.** This report covers the historical aligned and intraday experiments. LIVE keeps the baseline. DEMO uses the separate [operational direction policy](signal-engine.md).
 
 [Replay selection](../fx_trading_platform/backtesting/selection.py) is installed only for explicit historical simulations. The signal engine rejects that selector in either execution mode. The historical runner keeps the original safety, structural bracket, minimum R:R, Gold restrictions, spread, blackout, sizing and fill checks. No strategy, instrument period, UTC trading window or indicator was added or retuned.
 
@@ -10,7 +10,7 @@
 
 - The [19 strategies](trading-strategies.md#replay-families) include several ways to describe the same event. A Donchian break, session break and NR7 release can all describe one candle. Support/resistance, SMC, reversal and zone reactions can share a level. Confidence formulas already include some higher-frame alignment, momentum or structural evidence.
 - The baseline adds agreement, structure, momentum and higher-frame points independently. Currency strength blends pair trend, RSI and fundamental bias. News quality and fundamental outlook share inputs. Missing fundamentals still earn 5.5 baseline points across two components. These features are useful context but their scores cannot be interpreted as independent probabilities.
-- D1 controls eligibility even when the blended D1/H4 bias differs. H1/M30/M15 primary bias and M5/M1 entry bias answer different questions. H1 change of character requires the pre-break trend to be opposite or ranging. Requiring the H1 swing label to have already changed would prevent that signal.
+- In the baseline, D1 controls eligibility even when the blended D1/H4 bias differs. H1/M30/M15 primary bias and M5/M1 entry bias answer different questions. H1 change of character requires the pre-break trend to be opposite or ranging. Requiring the H1 swing label to have already changed would prevent that signal.
 - The regime engine can fall back to ranging when directional evidence is weak. Some strategies already have regime gates and the Director has family advice. Neither removes correlated confirmations from the baseline signal score.
 - Existing quantitative observations, calibration, experience filters and shadow tables have distinct purposes. Reusing a broker win rate, a simulated outcome or a score calibration across these boundaries could contaminate decisions.
 

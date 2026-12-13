@@ -5,7 +5,7 @@
 ```mermaid
 flowchart TD
     A[Closed frames and live quote] --> B[Run enabled strategies]
-    B --> C{Valid setup agrees with D1?}
+    B --> C{Eligible setup with clear direction?}
     C -->|No| W[WAIT]
     C -->|Yes| V[Select highest-confidence lead]
     V --> P[Score context and build structural plan]
@@ -20,11 +20,15 @@ flowchart TD
 
 ## How a candidate becomes a signal
 
-1. **Choose a direction.** Invalidated setups are discarded. The D1 gate admits only one side, so there is no two-sided vote or BUY tie-break. The highest-confidence remaining setup supplies the plan. No eligible setup means `WAIT`. See the [replay-only comparison](selection-research.md) for family-based ranking and intraday research.
-2. **Check safety and build the trade plan.** The engine checks market data freshness, market hours, spread, volatility, and the stop-loss and take-profit plan. A high-impact event for a relevant currency triggers a blackout by default from 30 minutes before to 15 minutes after the scheduled release. Gold also has session, spread, and ATR spike checks. A technical countertrend setup requires countertrend trading to be enabled and a directional CHoCH or liquidity sweep.
-3. **Confirm the entry.** A bullish closed D1 bias allows buys only, and a bearish closed D1 bias allows sells only. Neutral or missing D1 analysis blocks entries. The daily filter applies before lead selection, including when countertrend trading is enabled for the blended higher-timeframe bias. Every strategy also requires a closed five-minute candle against the trade direction, immediately followed by a closed five-minute candle that closes beyond the pullback candle's open in the trade direction. The confirmation is usable during the next five-minute candle, while the bid holds beyond the reclaimed level. The order executor checks the level again against its fresh quote. The shared M5/M1 score and Gold's price-action confirmation also apply.
+1. **Choose a direction.** DEMO discards invalidated setups and compares both directions on closed H4, H1, M30 and M15. Each frame contributes two points for directional structure, two for matching MACD histogram sign with ADX ≥16, one for a confirmed BOS or CHoCH and one for a matching liquidity sweep. A break supersedes the old swing trend. Conflicting breaks give neither side structure. Require both structure and momentum across at least two frames in total and a lead of at least two points. No particular frame is mandatory. Only setups on the winning side can contribute agreement or supply the highest-confidence lead. Otherwise wait.
+2. **Check safety and build the trade plan.** The engine checks market data freshness, market hours, spread, volatility, and the stop-loss and take-profit plan. A high-impact event for a relevant currency triggers a blackout by default from 30 minutes before to 15 minutes after the scheduled release. Gold also has session, spread, and ATR spike checks. Against directional D1, DEMO also requires countertrend permission, matching structure on two or more frames including a BOS or CHoCH, and directional momentum with ADX ≥22 on two or more frames. Neutral or unavailable D1 adds no direction restriction. Data availability and bracket requirements still apply.
+3. **Confirm the entry.** Every strategy requires a closed five-minute candle against the trade direction, immediately followed by a closed five-minute candle that closes beyond the pullback candle's open in the trade direction. The confirmation is usable during the next five-minute candle, while the bid holds beyond the reclaimed level. The order executor checks the level again against its fresh quote. The shared M5/M1 score and Gold's price-action confirmation also apply.
 4. **Score and classify.** The default threshold is 75. A technical countertrend setup or an opposing fundamental outlook raises it to 85. A safety failure yields `REJECT`. Pending confirmation or a score below the applicable threshold yields `WAIT`. A candidate that passes yields `BUY` or `SELL`.
 5. **Check order eligibility.** An approved signal can proceed to execution when the bot's state permits it. The executor still applies portfolio risk, position sizing, duplicate checks, and account-mode safeguards before sending an order to MT5.
+
+LIVE retains the original D1-aligned baseline pending comparative validation. It requires directional D1 and applies its existing H1 reversal check for blended countertrend setups. [Replay comparison](backtesting.md#strategy-selection-comparison) includes DEMO as `operational`.
+
+In DEMO the alignment weight uses 0.5 plus the directional lead divided by 24, capped at 1. Structure uses 0.35 plus 0.10 per supporting frame and 0.25 for a confirmed break. Full momentum credit requires two supporting frames. The volatility component is unchanged.
 
 ### Default score weights
 
@@ -49,7 +53,7 @@ flowchart TD
 
 The score is the sum of rounded components capped at 100. Confidence on the signal is score divided by 100. Changing weights does not automatically normalize them. The strategy factor is bounded to [0,1] after taking 0.75 times leader confidence, adding 0.12 per extra agreement up to two. Correlated triggers can still inflate this baseline bonus. The replay selector replaces that component and the other score weights together.
 
-M5 and M1 earn up to five lower-timeframe points each for direction, candle action, structure, momentum and sweeps. Divide their weighted sum by the available maximum, using weights 1 and 0.8. Confirmation requires at least 0.45 and acceptable spread. M1 alone cannot supply the distinct M5 reclaim. For countertrend confirmation the engine looks at H1 when available. A safety rejection takes precedence over waiting.
+M5 and M1 earn up to five lower-timeframe points each for direction, candle action, structure, momentum and sweeps. Divide their weighted sum by the available maximum, using weights 1 and 0.8. Confirmation requires at least 0.45 and acceptable spread. M1 alone cannot supply the distinct M5 reclaim. A safety rejection takes precedence over waiting.
 
 See the [signal engine](../fx_trading_platform/signals/signal_engine.py), [entry confirmer](../fx_trading_platform/signals/entry_confirmation.py), and [order executor](../fx_trading_platform/execution/order_executor.py).
 
@@ -71,7 +75,7 @@ Hypothetical prices and scores illustrate branches only. Assume a 1.5R minimum, 
 
 - **BUY.** Closed D1 supports EURUSD upside. An M5 down candle opens at 1.1000 and the next candle closes above 1.1000. Bid still holds the level. Ask 1.1002, SL 1.0982 and TP 1.1042 give 2R. Lower-frame confirmation 0.70 and score 79 clear the normal floor. Portfolio checks still apply.
 - **SELL.** D1 is bearish. A bullish pullback is followed by a bearish close below its open. Bid 1.2600, SL 1.2620 and TP 1.2560 give 2R. With opposing fundamentals the score must reach 85. A score of 87 can proceed if all other gates pass.
-- **WAIT.** The first candidate scores 79 but the bid has fallen back below the reclaim. Wait for another valid confirmation. A missing directional daily bias can produce WAIT without any directional record.
+- **WAIT.** The first candidate scores 79 but the bid has fallen back below the reclaim. Wait for another valid confirmation. Conflicting intraday evidence can also produce WAIT before lead selection.
 - **REJECT.** The same BUY with TP at 1.1022 has only 1R. The structural check fails even at score 95. A relevant calendar blackout also rejects a candidate.
 
 A directional signal can be stored without a trade. A later calendar-health deferral or broker refusal is an execution outcome, separate from the signal's original decision. Inspect [allocation](financial-engineering.md) and [order execution](order-execution.md).

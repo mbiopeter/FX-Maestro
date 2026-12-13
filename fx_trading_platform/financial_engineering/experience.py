@@ -89,13 +89,15 @@ def summarize_exit_lessons(rows: Iterable[dict]) -> list[dict]:
     return summaries
 
 
-def policy_version(settings):
+def policy_version(settings, *, baseline=False):
     """Fingerprint the actual decision settings, excluding observation-only controls."""
     import hashlib
     import json
     from fx_trading_platform.financial_engineering.optimization import configuration_baseline
 
     document = configuration_baseline(settings)
+    if not baseline and settings.trading_mode.value == "DEMO":
+        document["direction_policy"] = "intraday-v1"
     document["trade_management"] = {k: v for k, v in document["trade_management"].items()
                                     if not k.startswith("runner_") and k != "review_horizon_hours"}
     return "entry-v1/" + hashlib.sha256(json.dumps(document, sort_keys=True).encode()).hexdigest()[:16]

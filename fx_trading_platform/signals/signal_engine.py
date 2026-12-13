@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Literal
@@ -17,6 +17,7 @@ from fx_trading_platform.financial_engineering.setup_thesis import entry_thesis
 from fx_trading_platform.fundamental_analysis.fundamental_engine import InstrumentFundamentalContext
 from fx_trading_platform.gold_analysis.gold_engine import GoldIntelligenceReport
 from fx_trading_platform.market_data.data_service import MarketSnapshot
+from fx_trading_platform.signals.intraday import choose_direction
 from fx_trading_platform.signals.entry_confirmation import (
     EntryConfirmationResult, EntryConfirmer, PullbackConfirmation, confirmed_m5_pullback,
     confirmed_m5_retest, fresh_m5_sequence, pullback_still_confirmed,
@@ -109,11 +110,13 @@ class SignalEngine:
         sl_tp_calculator: SLTPCalculator | None = None,
         *,
         replay_entry_policy: ReplayEntryPolicy = "current",
+        replay_operational: bool = False,
     ) -> None:
         self.settings = settings
         self._overrides = strategies
         self.entry_confirmer = entry_confirmer or EntryConfirmer()
         self.replay_entry_policy = replay_entry_policy
+        self.replay_operational = replay_operational
         self._reclaim_bracket: ReclaimBracket | None = None
         self._clearance_history: deque[tuple[str, datetime, MTFAnalysisResult]] = deque(maxlen=2)
         self.sl_tp_calculator = sl_tp_calculator or SLTPCalculator(setup_stop=replay_entry_policy == "setup_stop")
@@ -155,19 +158,22 @@ class SignalEngine:
         daily_bias = mtf.daily_bias
         daily_direction = {"BULLISH": "BUY", "BEARISH": "SELL"}.get(daily_bias)
 
-        # Keep only daily-aligned setups before resolving strategy consensus.
+        # Keep LIVE on the original policy pending validation.
+        intraday = mode == TradingMode.DEMO or (mode.value == "BACKTEST" and self.replay_operational)
+        context = {"daily_bias": daily_bias, "htf_bias": mtf.htf_bias, "primary_bias": mtf.primary_bias}
         active_results: list[StrategyResult] = []
         daily_blocked = False
         active_engines = self.strategies
         new_engine_names = {strat.name for strat in active_engines if isinstance(strat, CandleStrategy)}
+        strategy_view = replace(mtf, intraday_selection=intraday)
         for strat in active_engines:
-            res = strat.evaluate(mtf, snapshot.tick.mid)
+            res = strat.evaluate(strategy_view, snapshot.tick.mid)
             if res.direction not in ("BUY", "SELL"):
                 continue
             side = 1 if res.direction == "BUY" else -1
             if res.invalidation_price is not None and side * (snapshot.tick.mid - res.invalidation_price) <= 0:
                 continue
-            if not research and res.direction != daily_direction:
+            if not intraday and not research and res.direction != daily_direction:
                 daily_blocked = True
                 continue
             active_results.append(res)
@@ -176,10 +182,16 @@ class SignalEngine:
             quality, active_results = research.choose(
                 active_results, mtf, daily_direction, snapshot, fundamental_ctx, now
             )
+        elif intraday and active_results:
+            active_results, evidence, margin = choose_direction(active_results, mtf, daily_direction)
+            context["intraday"] = evidence
+            context["direction_margin"] = margin
         if not active_results:
             reason = "No strategy produced an active directional setup."
             if research:
                 reason = "WAIT: No unambiguous eligible research setup."
+            if "intraday" in context:
+                reason = "WAIT: Insufficient or conflicting intraday evidence for available setups."
             if daily_blocked:
                 reason = (
                     f"WAIT: Closed D1 bias permits {daily_direction} setups only."
@@ -201,13 +213,12 @@ class SignalEngine:
                 risk_reward=None,
                 timeframe="H1",
                 score_breakdown={},
-                evidence={"daily_bias": daily_bias, "htf_bias": mtf.htf_bias, "primary_bias": mtf.primary_bias},
+                evidence=context,
                 reason=reason,
                 mode=mode.value,
                 created_at=now_iso,
             )
 
-        # D1 already restricts baseline setups to a single side.
         chosen_group = active_results
         lead = chosen_group[0] if research else max(chosen_group, key=lambda r: r.confidence)
         direction = lead.direction
@@ -286,21 +297,21 @@ class SignalEngine:
             )
             confirmation_pending = "WAIT: Closed M5 clearance and hold of the prior objective pending."
 
-        # Countertrend enforcement: requires reversal confirmation & higher score threshold
-        is_countertrend = (
-            (direction == "BUY" and mtf.htf_bias == "BEARISH")
-            or (direction == "SELL" and mtf.htf_bias == "BULLISH")
-            or (candle_setup_agrees and mtf.primary_bias == (
-                "BEARISH" if direction == "BUY" else "BULLISH"
-            ))
-        )
-        if research and direction != daily_direction:
-            is_countertrend = True
+        if intraday:
+            support = evidence[direction]
+            is_countertrend = support["counter"]
+        else:
+            opposite = "BEARISH" if direction == "BUY" else "BULLISH"
+            is_countertrend = (
+                mtf.htf_bias == opposite
+                or (candle_setup_agrees and mtf.primary_bias == opposite)
+                or (research is not None and direction != daily_direction)
+            )
         if is_countertrend and not self.settings.allow_countertrend:
-            safety_failures.append(f"Countertrend {direction} blocked against HTF {mtf.htf_bias}")
+            safety_failures.append(f"Countertrend {direction} disabled by settings")
 
         h1 = mtf.timeframes.get("H1") or next(iter(mtf.timeframes.values()))
-        if is_countertrend:
+        if is_countertrend and not intraday:
             has_rev_confirm = (
                 (direction == "BUY" and (h1.structure.choch_bullish or (h1.liquidity.recent_sweep and h1.liquidity.recent_sweep.direction == "BULLISH_SWEEP")))
                 or (direction == "SELL" and (h1.structure.choch_bearish or (h1.liquidity.recent_sweep and h1.liquidity.recent_sweep.direction == "BEARISH_SWEEP")))
@@ -314,7 +325,9 @@ class SignalEngine:
 
         # --- Explainable 100-Point Scoring ---
         # 1. Higher-timeframe alignment (15)
-        if not is_countertrend and mtf.htf_bias == expected_fund:
+        if intraday:
+            s_htf = w.higher_timeframe_alignment * min(1., .5 + margin / 24)
+        elif not is_countertrend and mtf.htf_bias == expected_fund:
             s_htf = w.higher_timeframe_alignment * (0.6 + 0.4 * mtf.htf_alignment_score)
         elif mtf.htf_bias == "NEUTRAL":
             s_htf = w.higher_timeframe_alignment * 0.55
@@ -322,11 +335,14 @@ class SignalEngine:
             s_htf = w.higher_timeframe_alignment * 0.15
 
         # 2. Market structure (15)
-        struct_pts = 0.35
-        if (direction == "BUY" and h1.structure.trend == "BULLISH") or (direction == "SELL" and h1.structure.trend == "BEARISH"):
-            struct_pts += 0.40
-        if (direction == "BUY" and (h1.structure.bos_bullish or h1.structure.choch_bullish)) or (direction == "SELL" and (h1.structure.bos_bearish or h1.structure.choch_bearish)):
-            struct_pts += 0.25
+        if intraday:
+            struct_pts = .35 + .1 * len(support["structure"]) + .25 * bool(support["shifts"])
+        else:
+            struct_pts = 0.35
+            if (direction == "BUY" and h1.structure.trend == "BULLISH") or (direction == "SELL" and h1.structure.trend == "BEARISH"):
+                struct_pts += 0.40
+            if (direction == "BUY" and (h1.structure.bos_bullish or h1.structure.choch_bullish)) or (direction == "SELL" and (h1.structure.bos_bearish or h1.structure.choch_bearish)):
+                struct_pts += 0.25
         s_struct = w.market_structure * min(1.0, struct_pts)
 
         # 3. Strategy confirmation (15) - capped diminishing bonus so multiple strategies don't double-count excessively
@@ -337,9 +353,12 @@ class SignalEngine:
         s_entry = w.entry_confirmation * entry_conf.score_ratio
 
         # 5. Momentum and volatility (10)
-        mom_ok = (direction == "BUY" and h1.indicators.macd_hist > 0 and h1.indicators.adx_14 >= 16) or (
-            direction == "SELL" and h1.indicators.macd_hist < 0 and h1.indicators.adx_14 >= 16
-        )
+        if intraday:
+            mom_ok = len(support["momentum"]) >= 2
+        else:
+            mom_ok = (direction == "BUY" and h1.indicators.macd_hist > 0 and h1.indicators.adx_14 >= 16) or (
+                direction == "SELL" and h1.indicators.macd_hist < 0 and h1.indicators.adx_14 >= 16
+            )
         vol_ok = 0.6 <= h1.indicators.atr_ratio <= 2.0
         s_mom = w.momentum_volatility * ((0.6 if mom_ok else 0.2) + (0.4 if vol_ok else 0.1))
 
@@ -434,9 +453,7 @@ class SignalEngine:
             "position_thesis": entry_thesis(lead, mtf),
             "approval_threshold": threshold,
             "candidate_evidence": {r.strategy_name: r.evidence for r in chosen_group},
-            "daily_bias": daily_bias,
-            "htf_bias": mtf.htf_bias,
-            "primary_bias": mtf.primary_bias,
+            **context,
             "entry_bias": mtf.entry_bias,
             "market_condition": mtf.overall_condition.value,
             "fundamental_summary": fundamental_ctx.summary,

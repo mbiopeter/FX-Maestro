@@ -7,9 +7,9 @@ A strategy describes a setup at the current quote midpoint. It returns a [Strate
 ## Common interpretation
 
 - ATR is average true range on the reference frame unless otherwise specified. R in this catalog is the strategy's working risk distance. The final executable bracket establishes a different, immutable entry risk.
-- Every row requires the directional closed D1 filter, M5 pullback and reclaim, lower-frame confirmation, safety checks and score threshold. BUY enters at ask, SELL at bid. A BUY stop belongs below price and a SELL stop above. Midpoint through the proposed invalidation discards the setup before voting.
-- The most confident eligible D1-aligned setup leads. Additional confirming votes earn a capped bonus. Similar triggers may still be correlated. See [risk checks](risk-management.md) and [management after entry](position-management.md).
-- The strength and limitation columns describe design tradeoffs. No strategy in this catalog has established out-of-sample profitability.
+- Every row requires [directional evidence](signal-engine.md), M5 pullback and reclaim, lower-frame confirmation, safety checks and score threshold. BUY enters at ask, SELL at bid. A BUY stop belongs below price and a SELL stop above. Midpoint through the proposed invalidation discards the setup before voting.
+- The most confident eligible setup on the selected side leads. Additional confirming votes earn a capped bonus. Similar triggers may still be correlated. See [risk checks](risk-management.md) and [management after entry](position-management.md).
+- The higher-bias prerequisites for trend following and RSI2 apply to the baseline. DEMO uses the shared intraday confirmation for both. The strength and limitation columns describe design tradeoffs. No strategy in this catalog has established out-of-sample profitability.
 
 ## Core strategies
 

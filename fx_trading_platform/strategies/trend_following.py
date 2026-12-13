@@ -25,7 +25,7 @@ class TrendFollowingStrategy(BaseStrategy):
         # Bullish trend continuation: aligned EMA stack, ADX >= 18, pullback near EMA20/50 or positive momentum
         if (
             ind.trend_direction == "BULLISH"
-            and htf_bull
+            and (mtf.intraday_selection or htf_bull)
             and ind.adx_14 >= 16.0
             and 40.0 <= ind.rsi_14 <= 72.0
             and abs(current_price - ind.ema_20) <= atr * 2.2
@@ -58,7 +58,7 @@ class TrendFollowingStrategy(BaseStrategy):
 
         if (
             ind.trend_direction == "BEARISH"
-            and htf_bear
+            and (mtf.intraday_selection or htf_bear)
             and ind.adx_14 >= 16.0
             and 28.0 <= ind.rsi_14 <= 60.0
             and abs(current_price - ind.ema_20) <= atr * 2.2
