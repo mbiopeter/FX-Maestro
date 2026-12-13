@@ -12,6 +12,8 @@ See [settings.py](../fx_trading_platform/config/settings.py), [the shipped examp
 4. On initialization and scan reload, SQLite `signal_settings` and `trade_management` replace the corresponding models. Saved `risk_settings` merge over the current risk configuration. These settings are shared by modes in that database. The dashboard saves model values, so a later environment edit may appear ineffective. Boot stop-file launches restore saved PAUSED or EMERGENCY_STOPPED controls.
 5. Restart for file, process, path, session, feed, notification or connection changes. Saved dashboard analysis and risk changes can apply on subsequent cycles. Do not switch database, account or magic while managing trades.
 
+The optional [market stream settings](market-stream.md) control the loopback listener, dashboard port, timeout, position check rate and polling fallback.
+
 ### Example for an isolated DEMO checkout
 
 ```dotenv

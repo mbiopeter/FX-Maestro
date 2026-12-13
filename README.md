@@ -10,6 +10,8 @@ FX-Maestro is a Python workstation for analyzing foreign exchange and Gold, mana
 
 [Documentation](docs/README.md) · [Install](docs/getting-started.md) · [Dashboard](docs/dashboard.md) · [Research](docs/backtesting.md) · [Contribute](docs/development.md)
 
+[Hybrid MT5 streaming](docs/market-stream.md) covers the optional EA, WebSocket updates, service startup, polling fallback and benchmark.
+
 ## How a decision becomes a trade
 
 1. The orchestrator collects quotes, completed candles, currency strength and economic context. [Six default and thirteen optional strategies](docs/trading-strategies.md) evaluate setups.

@@ -10,6 +10,12 @@ FX-Maestro is a Python application with a broker adapter, an orchestrator, a Str
 flowchart LR
   CLI[CLI and service launchers] --> O[TradingOrchestrator]
   UI[Streamlit controls] --> O
+  T --> EA[Read-only EA]
+  EA --> TCP[Async loopback receiver]
+  TCP --> BUS[Priority event bus]
+  BUS --> O
+  TCP --> WS[WebSocket status]
+  WS --> UI
   O --> M[MT5 client and symbol mapper]
   M <--> T[MetaTrader terminal]
   M --> C[Closed candles and quotes]
@@ -54,9 +60,9 @@ flowchart LR
 
 ## Concurrency
 
-APScheduler interval jobs coalesce missed runs and permit one instance per job. The shared terminal uses 240 seconds. Explicit 60- or 300-second cycles start two seconds past the next corresponding minute boundary. A failed scheduled connection or busy scan can trigger one retry 15 seconds later if it precedes the next regular scan.
+With [streaming](market-stream.md), closed M5 boundaries drive analysis and broker events wake reconciliation. APScheduler interval jobs coalesce missed runs and permit one instance per job. The shared terminal uses 240 seconds for polling fallback. Explicit 60- or 300-second cycles start two seconds past the next corresponding minute boundary. A failed scheduled connection or busy scan can trigger one retry 15 seconds later if it precedes the next regular scan.
 
-With intervals of at least 30 seconds, a separate 15-second job checks equity, entries and closures without routine management orders. It skips a busy cycle. The full scan still performs economic refresh, analytical work and context-dependent management. A long scan can delay these operations.
+A separate job checks equity, pending entries and positions every ten seconds by default. It skips a busy cycle. A long scan services due position checks and urgent stream work between instruments. Both paths use the existing [position management](position-management.md) controls.
 
 The [lease helper](../fx_trading_platform/application/lease.py) coordinates database-adjacent terminal, engine and cycle locks. A nonblocking process lock prevents overlapping manual and scheduled cycles. Broker sends use a process-wide reentrant lock. External terminals and manual trades can still change the account between checks. Scheduled chart rendering and INFO delivery share one worker with 48 slots. Saturation skips reports. Critical delivery can run synchronously. Repository access uses an RLock and short-lived SQLite connections.
 

@@ -13,6 +13,7 @@ from typing import Any
 
 import pandas as pd
 from apscheduler.schedulers.background import BackgroundScheduler
+from fx_trading_platform.application.events import MarketStream
 from fx_trading_platform.application.lease import try_lease
 
 from fx_trading_platform.charting import ChartScreenshotGenerator
@@ -159,6 +160,7 @@ class TradingOrchestrator:
 
         self.status: BotStatus = BotStatus.STOPPED
         self._scheduler: BackgroundScheduler | None = None
+        self.stream: MarketStream | None = None
         self._scheduler_lease = None
         self._scheduler_lock = Lock()
         self._cycle_lock = Lock()
@@ -268,7 +270,7 @@ class TradingOrchestrator:
                         id="position_reconciliation", max_instances=1, coalesce=True, misfire_grace_time=3,
                     )
                     scheduler.add_job(
-                        self._scheduled_cycle, "interval", seconds=self.scan_interval_seconds,
+                        self._fallback_cycle, "interval", seconds=self.scan_interval_seconds,
                         next_run_time=boundary, id="trading_cycle", max_instances=1, coalesce=True, misfire_grace_time=None,
                     )
                     self.status = restored_status
@@ -277,6 +279,13 @@ class TradingOrchestrator:
                     scheduler.start()
                     self._scheduler = scheduler
                     self._scheduler_lease = lease
+                    if self.settings.stream_token:
+                        self.stream = MarketStream(
+                            self.settings, account,
+                            (m.broker_symbol for m in self.symbol_mapper.mapped_symbols.values()),
+                            self._scheduled_reconciliation, self._stream_cycle,
+                        )
+                        self.stream.start()
                 finally:
                     if self._scheduler_lease is None:
                         lease.close()
@@ -287,27 +296,53 @@ class TradingOrchestrator:
             )
             return True
 
+    def _fallback_cycle(self):
+        stream = self.stream
+        if stream is None or (not stream.healthy and self.settings.stream_fallback):
+            self._scheduled_cycle()
+
+    def _stream_cycle(self):
+        if self.status == BotStatus.STOPPED:
+            return True
+        summary = self.run_cycle(scheduled=True)
+        return summary.errors not in (["MT5 unavailable"], ["A scan is already in progress."])
+
     def _scheduled_reconciliation(self):
         """Poll managed tickets under the same mutation lease as the market scan."""
-        if self.status == BotStatus.STOPPED or not self._cycle_lock.acquire(blocking=False):
+        if self.status == BotStatus.STOPPED:
             return
+        if not self._cycle_lock.acquire(blocking=False):
+            return False
         try:
             path = self.repository.db_path
             lease = try_lease(path.with_suffix(path.suffix + ".cycle.lock"))
             if lease is None:
-                return
+                return False
             with lease:
-                account = self.mt5_client.get_account_info()
-                if not account or TradingMode.for_account(account.is_real) != self.settings.trading_mode:
-                    return
-                now = datetime.now(timezone.utc)
-                self.risk_manager.update_equity_baselines(account, now)
-                self.executor.reconcile_entry(account)
-                poll = self._poll_positions(now)
-                if poll.closed_detected:
-                    self._submit_report(self._review_closed_trades, now, self.settings.trading_mode.value)
+                self._reconcile_broker(datetime.now(timezone.utc))
         finally:
             self._cycle_lock.release()
+
+    def _reconcile_broker(self, now):
+        """Called under the cycle lease, including between symbols of a long scan."""
+        if self.stream and not self.mt5_client.ensure_connected():
+            return 0
+        account = self.mt5_client.get_account_info()
+        if not account or TradingMode.for_account(account.is_real) != self.settings.trading_mode:
+            return 0
+        self.risk_manager.update_equity_baselines(account, now)
+        self.executor.reconcile_entry(account)
+        poll = self._poll_positions(now)
+        stream = self.stream
+        if stream and poll.open_bot_positions is not None:
+            stream.positions = poll.open_bot_positions
+            stream.held = frozenset(
+                row["broker_symbol"] for row in self.repository.get_open_trades(mode=self.settings.trading_mode.value)
+                if row["magic_number"] == self.settings.mt5.magic_number
+            )
+        if poll.closed_detected:
+            self._submit_report(self._review_closed_trades, now, self.settings.trading_mode.value)
+        return poll.closed_detected
 
     def _poll_positions(self, now):
         """Caller owns both the in-process lock and cross-process cycle lease."""
@@ -320,6 +355,8 @@ class TradingOrchestrator:
         )
 
     def _scheduled_cycle(self, retry: bool = False) -> None:
+        if retry and self.stream and self.stream.healthy:
+            return
         if self.status == BotStatus.STOPPED:
             return
         summary = self.run_cycle(scheduled=True)
@@ -358,6 +395,9 @@ class TradingOrchestrator:
             if not preserve_controls or self.status not in (BotStatus.PAUSED, BotStatus.EMERGENCY_STOPPED):
                 self.status = BotStatus.STOPPED
             if self._scheduler is not None:
+                if self.stream:
+                    self.stream.stop()
+                    self.stream = None
                 self._scheduler.shutdown(wait=wait)
                 self._scheduler = None
                 self.notifier.dispatch = None
@@ -700,7 +740,13 @@ class TradingOrchestrator:
 
         def service_positions():
             nonlocal next_poll, polled_closures
-            if scheduled and bot_pos and self.status == BotStatus.RUNNING:
+            stream = self.stream
+            if scheduled and stream and stream.urgent.is_set():
+                stream.urgent.clear()
+                at = datetime.now(timezone.utc)
+                next_poll = at + poll_interval
+                polled_closures += self._reconcile_broker(at)
+            elif scheduled and bot_pos and self.status == BotStatus.RUNNING:
                 at = datetime.now(timezone.utc)
                 if at >= next_poll:
                     next_poll = at + poll_interval
@@ -1136,6 +1182,11 @@ class TradingOrchestrator:
         scheduler = self._scheduler
         if scheduler is None or not scheduler.running:
             return None
+        stream = self.stream
+        if stream and stream.healthy:
+            return datetime.fromtimestamp((stream.last_bar + 1) * 300 + 2, timezone.utc) if stream.last_bar >= 0 else None
+        if stream and not self.settings.stream_fallback:
+            return None
         return min(
             (job.next_run_time for job in scheduler.get_jobs()
              if job.id in ("trading_cycle", "trading_retry") and job.next_run_time is not None),
@@ -1162,6 +1213,7 @@ class TradingOrchestrator:
             "calendar_ok": self.calendar_service.health(datetime.now(timezone.utc)) == "AVAILABLE",
             "calendar_health": self.calendar_service.health(datetime.now(timezone.utc)),
             "db_ok": db_health["ok"],
+            "market_stream": self.stream.snapshot() if self.stream else None,
             "scheduler_running": bool(self._scheduler and self._scheduler.running),
             "scan_interval_seconds": self.scan_interval_seconds,
             "last_cycle": self._last_cycle.__dict__ if self._last_cycle else None,

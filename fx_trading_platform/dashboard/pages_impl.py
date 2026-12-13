@@ -145,6 +145,7 @@ def render_dashboard(orch: TradingOrchestrator) -> None:
     import streamlit as st
 
     from fx_trading_platform.dashboard.financial_views import render_financial_section
+    from fx_trading_platform.dashboard.stream import render_stream
     from fx_trading_platform.dashboard.theme import SHELL_CSS, TERMINAL_CSS, brand_markup, brand_path
 
     st.set_page_config(page_title="FX-Maestro", page_icon=str(brand_path), layout="wide")
@@ -202,6 +203,7 @@ def render_dashboard(orch: TradingOrchestrator) -> None:
                                 on_click=select_mobile_page, args=(destination,),
                             )
         ticker()
+    render_stream(st, orch.stream)
     render = pages[page or "Overview"]
 
     if page in (None, "Overview", "Markets", "Positions"):

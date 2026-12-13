@@ -2,6 +2,8 @@
 
 Complete the [interactive DEMO check](getting-started.md) first. Read [account isolation and authorization](security.md). Never run overlapping launchers against a shared database.
 
+See [market stream startup](market-stream.md#service-startup) for EA profile setup, Windows and Linux services and the macOS/Wine LaunchAgent.
+
 ## Automatic startup on Ubuntu
 
 Run setup from the repository root as the same Linux user who installed MT5. Keep the checkout and Wine prefix on filesystems available at boot. The installer derives the service user from the account invoking `sudo`, and systemd supplies that user's home directory. The unit waits for `network-online.target` and uses a private Xvfb display, so it can run before login on a machine without a desktop session.
@@ -19,7 +21,7 @@ sudo sh service.sh logs -n 100 --no-pager
 
 The health check reports the signed-in account mode, dependencies and database health without scheduling a scan or sending an order. Sign in to the account you want in MT5 and save the sign-in in this Wine prefix. Automatic account selection uses the saved MT5 account. Explicit `--mode DEMO` and `--mode LIVE` still check the requested account mode.
 
-Close the interactive FX-Maestro and desktop MT5 before starting the service. The service scans every four minutes using the existing risk checks, locks, and position reconciliation. It selects the account at startup and logs whether it is in DEMO or LIVE mode. LIVE mutations require separate process authorization. To change accounts stop the engine, select a separate database and repeat the DEMO checks. Stop the service before running `sh run.sh` interactively in the same prefix.
+Close the interactive FX-Maestro and desktop MT5 before starting the service. In polling mode the service scans every four minutes using the existing risk checks, locks, and position reconciliation. It selects the account at startup and logs whether it is in DEMO or LIVE mode. LIVE mutations require separate process authorization. To change accounts stop the engine, select a separate database and repeat the DEMO checks. Stop the service before running `sh run.sh` interactively in the same prefix.
 
 | Action | Command |
 | --- | --- |

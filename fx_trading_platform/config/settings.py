@@ -192,6 +192,12 @@ class AppSettings(BaseSettings):
 
     trading_mode: TradingMode = TradingMode.DEMO
     enable_exotic_pairs: bool = False
+    stream_token: SecretStr | None = None  # Empty selects polling only.
+    stream_port: int = Field(default=18754, ge=1024, le=65535)
+    stream_dashboard_port: int = Field(default=18755, ge=1024, le=65535)
+    stream_timeout_seconds: int = Field(default=12, ge=5, le=120)
+    stream_fallback: bool = True
+    stream_management_ms: int = Field(default=500, ge=200, le=10000)
 
     base_dir: Path = Field(default_factory=lambda: Path(__file__).resolve().parent.parent)
     database_path: Path = Field(default=Path("data/trading_platform.db"))
@@ -208,6 +214,16 @@ class AppSettings(BaseSettings):
     news: NewsSettings = Field(default_factory=NewsSettings)
     notifications: NotificationSettings = Field(default_factory=NotificationSettings)
     dashboard: DashboardSettings = Field(default_factory=DashboardSettings)
+
+    @field_validator("stream_token")
+    @classmethod
+    def validate_stream_token(cls, value):
+        if not value:
+            return None
+        import re
+        if not re.fullmatch(r"[A-Za-z0-9_-]{24,128}", value.get_secret_value()):
+            raise ValueError("Use a 24–128 character URL-safe stream token")
+        return value
 
     def resolve_path(self, path: Path) -> Path:
         """Resolve relative paths against the platform root directory."""
