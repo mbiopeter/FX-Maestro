@@ -157,6 +157,7 @@ class TradeManagementIntelligenceEngine:
         distance = side * (position.entry - position.initial_sl)
         current_r = side * (position.quote - position.entry) / distance if distance > 0 else 0.0
         hold = ManagementDecision("HOLD", current_r, evidence, 0, reason="Maintain existing broker protection")
+        state.runner_active = False
         if emergency or distance <= 0 or position.initial_sl <= 0 or position.current_sl <= 0:
             reason = "Emergency control owns the position" if emergency else "Original or current protective stop unavailable"
             return IntelligenceDecision(None, replace(hold, reason=reason), bar_key, False, {})
@@ -165,7 +166,10 @@ class TradeManagementIntelligenceEngine:
         state.lowest_r = min(state.lowest_r, current_r)
         dynamic = settings.adaptive_management_enabled and settings.dynamic_management_enabled
 
-        policy = settings.model_dump_json(exclude={"setup_thesis_shadow_enabled"})
+        policy = settings.model_dump_json(exclude={
+            "setup_thesis_shadow_enabled", "position_poll_seconds", "runner_latency_seconds",
+            "runner_room_atr", "runner_start_r", "runner_giveback",
+        })
         policy_key = policy
         if state.policy_key and state.policy_key != policy_key:
             state.runner_bars = 0
@@ -297,7 +301,10 @@ class TradeManagementIntelligenceEngine:
             opposing, bar_key, new_bar, spread_ok, stagnating, dynamic, continuation,
             atr, buffer, structural_stop, swings[-1].price if swings else None, levels,
         )
-        if dynamic:
+        if not dynamic and bar and bar_key:
+            # Attribute pullback stops under the older policy without changing its votes.
+            directional, continuation, _ = _directional_evidence(settings, bar, previous_bar, side, {})
+        if dynamic or directional:
             proposal, runner = assess_runner(
                 settings, state, position, context, spec, action, side=side, healthy=healthy,
                 eligible=bool(spread_ok and bar_key and bar and bar.indicators.atr_ratio > 0
@@ -306,6 +313,7 @@ class TradeManagementIntelligenceEngine:
                 continuation=continuation, atr=atr, structural_stop=structural_stop,
                 levels=levels, buffer=buffer, retention=runner_research or "adaptive",
             )
+        if dynamic:
             references["runner_shadow"] = {**runner, "proposal": asdict(proposal)}
             if runner_research:
                 action = proposal
@@ -484,7 +492,7 @@ def _directional_evidence(settings, bar, previous, side, opposing):
             "momentum": momentum, "ha_body_atr": ha_body_atr,
             "ha_extension_wick_atr": ha_extension_wick_atr, "ha_retracement_wick_atr": ha_retracement_wick_atr,
             "m5_move_atr": change / atr, "directional_macd_change": hist_change, "directional_rsi_change": rsi_change,
-            "adx": ind.adx_14, "directional_di": di}, continuation, meaningful
+            "atr_ratio": ind.atr_ratio, "adx": ind.adx_14, "directional_di": di}, continuation, meaningful
 
 
 def _after_open(value: str, opened_at: datetime) -> bool:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from typing import Any, Callable
@@ -201,7 +202,20 @@ def management_metrics(result: BacktestResult) -> dict:
     capture = [row.r_multiple / row.highest_r for row in wins if row.highest_r > 0]
     resolved = [row for row in result.early_exit_outcomes if row["hold_minus_exit"] is not None]
     premature = sum(row["hold_minus_exit"] > 0 for row in resolved)
+    expansions = [(row, event) for row in trades for event in row.management_history
+                  if event.get("status") == "SIMULATED" and event["decision"]["action"] == "EXPAND_TARGET"]
+    successes = sum((row.exit_price - event["target_before"]) * (1 if row.direction == "BUY" else -1) > 0
+                    for row, event in expansions)
+    pullbacks = sum(row.exit_reason == "SL" and bool(row.management_history)
+                    and row.management_history[-1].get("condition") == "Healthy pullback" for row in trades)
     return {
+        "Net expectancy (account currency)": result.metrics.expectancy if trades else None,
+        "Mean giveback (R)": round(sum(max(0, t.highest_r - t.r_multiple) for t in trades if t.highest_r > 0)
+                                   / sum(t.highest_r > 0 for t in trades), 3) if any(t.highest_r > 0 for t in trades) else None,
+        "Healthy pullback stops": pullbacks,
+        "Extensions": len(expansions), "Final fills beyond prior TP": successes,
+        "Extension success (%)": round(100 * successes / len(expansions), 2) if expansions else None,
+        "Winners ≥5R (total R)": round(sum(row.r_multiple for row in wins if row.r_multiple >= 5), 2),
         "Trades": len(trades), "Total realised R": round(sum(row.r_multiple for row in trades), 2),
         "Average realised R": result.metrics.avg_r_multiple,
         "Average winner (R)": round(sum(row.r_multiple for row in wins) / len(wins), 3) if wins else None,
@@ -303,6 +317,34 @@ class BacktestEngine:
         engine = SignalEngine(self._settings_snapshot().signals, self._strategies)
         return [(strategy.name, getattr(strategy, "period", None)) for strategy in engine.strategies]
 
+    def compare_management(self, frames, defn, spec, config=None, windows=None, context_at=None):
+        """Replay isolated copies of each dynamic fill, even when longer holds overlap."""
+        cfg = config or BacktestConfig()
+        fills = []
+        args = (frames, defn, spec, cfg, windows, context_at)
+        current = self.run(*args, dynamic_policy=True, capture_fills=fills)
+        if current.missing_timeframes:
+            raise ValueError("Missing closed history for " + ", ".join(current.missing_timeframes))
+        results = {"Dynamic": current}
+        for label, dynamic, retention in (("Existing adaptive", False, None),
+                                          ("Runner · adaptive", True, "adaptive"),
+                                          ("Runner · ATR", True, "atr")):
+            trades, early = [], []
+            changes = np.zeros(len(current.equity_curve))
+            for offset, fill in fills:
+                result = self.run(*args, dynamic_policy=dynamic, runner_research=retention,
+                                  isolated_fill=(offset, fill))
+                trade, = result.trades
+                trades.append(trade)
+                early.extend(result.early_exit_outcomes)
+                # Align each isolated mark to its original bar, carrying realized P/L forward.
+                delta = np.diff(result.equity_curve)
+                changes[offset:offset + len(delta)] += delta
+            equity = (cfg.initial_balance + np.cumsum(changes)).tolist()
+            metrics = self._compute_metrics(defn.canonical, trades, equity, cfg.initial_balance)
+            results[label] = BacktestResult(metrics, trades, equity, early_exit_outcomes=early)
+        return results
+
     def run(
         self,
         df: pd.DataFrame | dict[str, pd.DataFrame],
@@ -316,8 +358,13 @@ class BacktestEngine:
         trade_until: datetime | None = None,
         analysis_observer: Callable[[FinancialAnalysis], None] | None = None,
         dynamic_policy: bool | None = None,
+        runner_research: str | None = None,
+        capture_fills: list | None = None,
+        isolated_fill: tuple[int, SimulatedPosition] | None = None,
     ) -> BacktestResult:
         cfg = config or BacktestConfig()
+        if runner_research not in (None, "adaptive", "atr"):
+            raise ValueError("Unknown runner retention method")
         if min(cfg.warmup_bars, cfg.initial_balance, cfg.leverage) <= 0 or min(
             cfg.slippage_points, cfg.commission_per_lot
         ) < 0:
@@ -389,7 +436,8 @@ class BacktestEngine:
             balance += gross + commission + swap
             pos.volume = round(pos.volume - volume, 8)
             if pos.volume == 0:
-                pos.management_history.append({"at": at.isoformat(), "position_volume": volume})
+                pos.management_history.append({"at": at.isoformat(), "position_volume": volume,
+                                               "condition": pos.management.momentum_condition})
                 net = pos.gross + pos.commission + pos.swap
                 trades.append(BacktestTrade(
                     defn.canonical, pos.strategy, pos.direction, pos.opened.isoformat(), at.isoformat(),
@@ -425,7 +473,8 @@ class BacktestEngine:
                 mark_excursion(high)
                 mark_excursion(low)
 
-        for i in range(cfg.warmup_bars, len(work)):
+        start = cfg.warmup_bars + (isolated_fill[0] - 1 if isolated_fill else 0)
+        for i in range(start, len(work)):
             bar = work.iloc[i]
             now = bar.timestamp.to_pydatetime()
             if trade_from is not None and now < trade_from:
@@ -523,12 +572,15 @@ class BacktestEngine:
                     row.title for row in external.macro_observations if row.available_at <= now
                 ))
                 spread_ok = 0 < metric <= defn.max_spread_pips_or_points
+                elapsed = (now - pos.opened).total_seconds() / 86400
+                fees = cfg.commission_per_lot + max(0., -cfg.swap_per_lot_per_day * elapsed)
+                cost_distance = slip + fees * spec.trade_tick_size / spec.trade_tick_value
                 report = intelligence.compare(
                     settings.trade_management, settings.risk, pos.management,
                     ManagedTrade(pos.direction, pos.entry, pos.initial_sl, pos.stop, pos.target, quote, pos.volume,
-                                 pos.opened, pos.partial_taken, level, pos.setup_thesis),
+                                 pos.opened, pos.partial_taken, level, pos.setup_thesis, cost_distance),
                     context, spec, now, spread_ok=spread_ok, bar=current_m5[1] if current_m5 else None,
-                    bar_key=key, evidence=evidence, contiguous=contiguous, shadow=True,
+                    bar_key=key, evidence=evidence, contiguous=contiguous, shadow=True, runner_research=runner_research,
                     previous_bar=previous_m5_cache[1] if key and previous_m5_cache else None,
                 )
                 comparison = report.references.get("setup_thesis_shadow")
@@ -572,8 +624,12 @@ class BacktestEngine:
                                     {"weights": decision.evidence.weights, "confidence": decision.evidence.confidence,
                                      "achieved_r": decision.current_r, "confirmations": decision.confirmations, "bar": key})
 
-            if (
-                not had_position and sig and sig.decision in (SignalDecision.BUY, SignalDecision.SELL)
+            if isolated_fill and i == start:
+                pos = deepcopy(isolated_fill[1])
+                if pos.opened != now:
+                    raise ValueError("Isolated fill does not match historical open")
+            elif (
+                not isolated_fill and not had_position and sig and sig.decision in (SignalDecision.BUY, SignalDecision.SELL)
                 and sig.opportunity_key not in filled_opportunities
             ):
                 buy = sig.direction == "BUY"
@@ -614,6 +670,9 @@ class BacktestEngine:
                                 "setup_thesis": sig.evidence.get("position_thesis")}],
                         )
 
+                        if capture_fills is not None:
+                            capture_fills.append((len(equity), deepcopy(pos)))
+
             broker_exit(now, bid, float(bar.high), float(bar.low), spread, now + pd.Timedelta(minutes=5))
             if pos and i == len(work) - 1:
                 quote = float(bar.close) - slip if pos.direction == "BUY" else float(bar.close) + spread + slip
@@ -623,6 +682,8 @@ class BacktestEngine:
                 diff = float(bar.close) - pos.entry if pos.direction == "BUY" else pos.entry - (float(bar.close) + spread)
                 floating = diff / spec.trade_tick_size * spec.trade_tick_value * pos.volume
             equity.append(round(balance + floating, 2))
+            if isolated_fill and pos is None:
+                break
             risk.update_equity_baselines(AccountInfoData(
                 0, "BACKTEST", "USD", balance, equity[-1], 0.0, equity[-1], 0.0, floating, cfg.leverage, 0, True
             ), now)

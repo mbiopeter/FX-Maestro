@@ -47,7 +47,9 @@ def assess_runner(settings, state, position, context, spec, baseline, *, side, h
     state.runner_active = active
     state.momentum_condition = condition
     velocity = max(0., move) * atr / 300
-    strength = sum(continuation.values())
+    quality = (efficiency + min(1., directional.get("adx", 0) / 40)
+               + min(1., max(0., move)) + float(momentum == "Accelerating")) / 4
+    strength = round(sum(continuation.values()) * (.6 + .4 * quality), 1)
     approach = max(minimum + spec.trade_tick_size, atr * (settings.expansion_approach_atr + strength / 200)
                    + velocity * (settings.runner_latency_seconds + settings.position_poll_seconds))
     protected = (side * (position.current_sl - position.entry) - position.cost_distance) / risk
@@ -96,7 +98,8 @@ def assess_runner(settings, state, position, context, spec, baseline, *, side, h
                 break
         else:
             impulse = min(2 * atr, sum(state.impulses))
-            projection = max(step, atr + impulse * strength / 200)
+            expansion = min(1.25, max(1., directional["atr_ratio"]))
+            projection = max(step, atr * expansion + impulse * strength / 200)
             target = round_behind_level(position.target + side * projection, side, spec)
             refs.update(objective_type="Projected", projection=target)
         if target > 0 and side * (target - position.target) >= step - 1e-10:

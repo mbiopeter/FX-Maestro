@@ -232,6 +232,14 @@ def test_replay_applies_management_only_after_closed_evidence(monkeypatch, dynam
         assert baseline_trade.entry_time == trade.entry_time and baseline_trade.entry_price == trade.entry_price
         assert baseline_trade.exit_reason == "TP" and baseline_trade.exit_price == 1.10237
         assert baseline_trade.r_multiple < trade.r_multiple
+        policies = backtest.compare_management(frames, definition, SPEC, config)
+        assert len(policies) == 4
+        for result in policies.values():
+            matched, = result.trades
+            assert (matched.entry_time, matched.entry_price, matched.sl_price, matched.volume) == (
+                trade.entry_time, trade.entry_price, trade.sl_price, trade.volume)
+            assert result.equity_curve[-1] == pytest.approx(config.initial_balance + matched.net_profit, abs=.01)
+        assert management_metrics(policies["Dynamic"])["Final fills beyond prior TP"] == 1
         return
     trail, = [event for event in trade.management_history if event.get("decision", {}).get("action") == "TRAIL_STOP"]
     assert pd.Timestamp(trail["at"]) == OPENED + timedelta(minutes=5)
@@ -449,3 +457,36 @@ def test_runner_price_discovery_and_monotone_retention(inputs, side):
                          previous_bar=previous, minute=260, runner_research="adaptive")
         assert not check.references["runner_shadow"]["active"]
         assert check.management.action not in {"EXPAND_TARGET", "REVERSAL"}
+
+
+@pytest.mark.parametrize("side", (1, -1))
+def test_gold_runner_respects_spread_costs_and_protection(inputs, side):
+    _, context, frame = inputs
+    spec = SymbolSpec("XAUUSD", "XAUUSD", 2, .01, .01, 1, 100, .01, 100, .01, 10, 20, 4)
+    bias = "BULLISH" if side > 0 else "BEARISH"
+    context = replace(context, mtf=replace(context.mtf, htf_bias=bias, primary_bias=bias,
+                                          entry_bias=bias, timeframes={}))
+    entry = 2500.
+    quote = entry + side * 90
+    position = ManagedTrade("BUY" if side > 0 else "SELL", entry, entry - side * 10, entry + side * 60,
+                            quote + side * 2, quote, .1, OPENED, cost_distance=.25)
+    ha = (quote - side, max(quote, quote - side), min(quote, quote - side), quote)
+    bar = replace(frame, ha_candles=(ha, ha), structure=replace(frame.structure, trend=bias),
+                  indicators=replace(frame.indicators, close=quote, atr_ratio=1.2, atr_14=2, macd_hist=side,
+                                     adx_14=35, plus_di_14=20 + side * 10, minus_di_14=20 - side * 10))
+    previous = replace(bar, indicators=replace(bar.indicators, close=quote - side * 2))
+    state = IntelligenceState()
+    def assess(minute, spread_ok, trade=position):
+        now = OPENED + timedelta(minutes=minute)
+        return TradeManagementIntelligenceEngine().evaluate(
+            TradeManagementSettings(), RISK, state, trade, context, spec, now,
+            spread_ok=spread_ok, bar=bar, previous_bar=previous, runner_research="adaptive",
+            bar_key=(now - timedelta(minutes=5)).isoformat())
+    assess(10, True)
+    assert assess(15, False).management.action == "HOLD"
+    report = assess(15, True)
+    assert report.management.action == "EXPAND_TARGET"
+    assert report.references["runner_shadow"]["protected_r"] == pytest.approx(5.975)
+    assert 7.9 < side * (report.management.stop - entry) / 10 < 8
+    assert assess(15, True, replace(position, target=quote + side * .05)).management.action == "HOLD"
+    assert assess(15, True, replace(position, quote=position.current_sl)).management.action == "HOLD"

@@ -438,14 +438,8 @@ class TradingOrchestrator:
         self.reload_analysis_settings()
         frames, mapped, windows, context_at = self._replay_inputs(symbol)
         engine = BacktestEngine(settings=self.settings.model_copy(deep=True), load_saved_settings=False)
-        comparison = []
-        for policy, dynamic in (("Existing adaptive", False), ("Dynamic", True)):
-            result = engine.run(frames, mapped.definition, mapped.spec, BacktestConfig(), windows, context_at,
-                                dynamic_policy=dynamic)
-            if result.missing_timeframes:
-                raise ValueError("Missing closed history for " + ", ".join(result.missing_timeframes))
-            comparison.append({"Policy": policy, **management_metrics(result)})
-        return comparison
+        results = engine.compare_management(frames, mapped.definition, mapped.spec, BacktestConfig(), windows, context_at)
+        return [{"Policy": policy, **management_metrics(result)} for policy, result in results.items()]
 
     def compare_entry_policies(self, symbol: str) -> list[dict]:
         self.reload_analysis_settings()
