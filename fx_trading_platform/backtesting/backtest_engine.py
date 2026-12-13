@@ -11,6 +11,8 @@ from typing import Any, Callable
 import numpy as np
 import pandas as pd
 
+from fx_trading_platform.backtesting.selection import ReplayMode, Selection
+from fx_trading_platform.financial_engineering.setup_history import Scope, adjustments
 from fx_trading_platform.config.instruments import InstrumentDefinition
 from fx_trading_platform.config.settings import AppSettings, apply_analysis_configuration, load_settings
 from fx_trading_platform.database.repository import TradingRepository
@@ -44,6 +46,8 @@ class BacktestConfig:
     leverage: int = 100
     entry_policy: ReplayEntryPolicy = "current"
     reserve_exit_costs: bool = False
+    selection: str = "baseline"
+    min_efficiency: float = .50
 
 
 @dataclass(frozen=True)
@@ -358,6 +362,8 @@ class BacktestEngine:
         *,
         trade_from: datetime | None = None,
         trade_until: datetime | None = None,
+        signal_observer: Callable | None = None,
+        training: tuple[Scope, tuple] | None = None,
         analysis_observer: Callable[[FinancialAnalysis], None] | None = None,
         dynamic_policy: bool | None = None,
         runner_research: str | None = None,
@@ -378,6 +384,16 @@ class BacktestEngine:
             settings.trade_management.adaptive_management_enabled = True
             settings.trade_management.dynamic_management_enabled = dynamic_policy
         signal_engine = SignalEngine(settings.signals, self._strategies, replay_entry_policy=cfg.entry_policy)
+        if cfg.selection not in ("baseline", "aligned", "intraday") or not 0 < cfg.min_efficiency <= 1:
+            raise ValueError("Invalid replay selection or candle efficiency")
+        if cfg.selection != "baseline":
+            weights = {}
+            if training is not None:
+                scope, records = training
+                if scope.mode != "BACKTEST" or scope.policy != cfg.selection or trade_from is None:
+                    raise ValueError("Require same-policy BACKTEST history and chronological start")
+                weights = adjustments(records, scope, trade_from)
+            signal_engine._selection = Selection(cfg.selection, cfg.min_efficiency, weights)
         director = FinancialEngineerIntelligenceDirector()
         intelligence = TradeManagementIntelligenceEngine()
         enabled_strategies = tuple(strategy.name for strategy in signal_engine.strategies)
@@ -532,7 +548,10 @@ class BacktestEngine:
                     defn, snap, mtf, external.fundamentals, external.currency_strength_diff, gold, blackout,
                     min_risk_reward=settings.risk.min_risk_reward,
                     now_utc=now,
+                    **({"mode": ReplayMode.BACKTEST} if cfg.selection != "baseline" else {}),
                 )
+                if signal_observer is not None:
+                    signal_observer(now, sig)
                 if sig.decision in (SignalDecision.BUY, SignalDecision.SELL):
                     qualified_opportunities.add(sig.opportunity_key)
                 if analysis_observer is not None:

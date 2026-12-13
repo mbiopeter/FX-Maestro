@@ -99,6 +99,8 @@ class UnifiedSignal:
 class SignalEngine:
     """Scores enabled strategy candidates with shared market context."""
 
+    _selection = None  # Installed only by historical simulation.
+
     def __init__(
         self,
         settings: SignalSettings,
@@ -133,6 +135,9 @@ class SignalEngine:
         mode: TradingMode = TradingMode.DEMO,
         now_utc: datetime | None = None,
     ) -> UnifiedSignal:
+        research = self._selection
+        if research and mode.value != "BACKTEST":
+            raise ValueError("Experimental selection is replay-only")
         now = now_utc or datetime.now(timezone.utc)
         now_iso = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         sig_id = f"sig-{defn.canonical}-{uuid.uuid4().hex[:10]}"
@@ -162,13 +167,19 @@ class SignalEngine:
             side = 1 if res.direction == "BUY" else -1
             if res.invalidation_price is not None and side * (snapshot.tick.mid - res.invalidation_price) <= 0:
                 continue
-            if res.direction != daily_direction:
+            if not research and res.direction != daily_direction:
                 daily_blocked = True
                 continue
             active_results.append(res)
 
+        if research:
+            quality, active_results = research.choose(
+                active_results, mtf, daily_direction, snapshot, fundamental_ctx, now
+            )
         if not active_results:
             reason = "No strategy produced an active directional setup."
+            if research:
+                reason = "WAIT: No unambiguous eligible research setup."
             if daily_blocked:
                 reason = (
                     f"WAIT: Closed D1 bias permits {daily_direction} setups only."
@@ -196,18 +207,10 @@ class SignalEngine:
                 created_at=now_iso,
             )
 
-        # Resolve directional consensus (avoid double-counting correlated indicators)
-        buy_strats = [r for r in active_results if r.direction == "BUY"]
-        sell_strats = [r for r in active_results if r.direction == "SELL"]
-        chosen_group = buy_strats if len(buy_strats) >= len(sell_strats) else sell_strats
-        if len(buy_strats) == len(sell_strats) and buy_strats and sell_strats:
-            buy_max = max(r.confidence for r in buy_strats)
-            sell_max = max(r.confidence for r in sell_strats)
-            chosen_group = buy_strats if buy_max >= sell_max else sell_strats
-
-        lead = max(chosen_group, key=lambda r: r.confidence)
+        # D1 already restricts baseline setups to a single side.
+        chosen_group = active_results
+        lead = chosen_group[0] if research else max(chosen_group, key=lambda r: r.confidence)
         direction = lead.direction
-        opposing_group = sell_strats if direction == "BUY" else buy_strats
         agreeing_names = [r.strategy_name for r in chosen_group]
 
         # Mandatory safety checks before/alongside scoring
@@ -291,6 +294,8 @@ class SignalEngine:
                 "BEARISH" if direction == "BUY" else "BULLISH"
             ))
         )
+        if research and direction != daily_direction:
+            is_countertrend = True
         if is_countertrend and not self.settings.allow_countertrend:
             safety_failures.append(f"Countertrend {direction} blocked against HTF {mtf.htf_bias}")
 
@@ -325,7 +330,7 @@ class SignalEngine:
         s_struct = w.market_structure * min(1.0, struct_pts)
 
         # 3. Strategy confirmation (15) - capped diminishing bonus so multiple strategies don't double-count excessively
-        strat_factor = min(1.0, lead.confidence * 0.75 + min(2, len(chosen_group) - 1) * 0.12 - len(opposing_group) * 0.10)
+        strat_factor = min(1.0, lead.confidence * 0.75 + min(2, len(chosen_group) - 1) * 0.12)
         s_strat = w.strategy_confirmation * max(0.0, strat_factor)
 
         # 4. Entry confirmation (15)
@@ -382,6 +387,8 @@ class SignalEngine:
             "currency_strength": round(s_cs, 2),
             "risk_reward_quality": round(s_rr, 2),
         }
+        if research:
+            breakdown = research.score(quality, entry_conf.score_ratio, rr_factor, fundamental_ctx, direction)
         total_score = round(min(100.0, sum(breakdown.values())), 2)
         threshold = self.settings.countertrend_min_score if (is_countertrend or fund_conflicts) else self.settings.min_signal_score
         if not sl_tp.valid:
@@ -403,6 +410,11 @@ class SignalEngine:
         elif defn.is_gold and gold_report is not None and not gold_report.price_action_confirmed:
             decision = SignalDecision.WAIT
             reason = "WAIT: Gold price-action confirmation pending."
+        elif research and not research.entry_features(
+            mtf, snapshot, direction, pullback.level, sl_tp.sl_price, research.efficiency
+        ):
+            decision = SignalDecision.WAIT
+            reason = "WAIT: Research entry quality insufficient."
         elif total_score < threshold:
             decision = SignalDecision.WAIT
             reason = f"WAIT: Score {total_score:.1f}/100 below threshold {threshold:.1f} ({'countertrend/fundamental-conflict' if (is_countertrend or fund_conflicts) else 'standard'})."
@@ -415,7 +427,7 @@ class SignalEngine:
 
         evidence = {
             "agreeing_strategies": agreeing_names,
-            "opposing_strategies": [r.strategy_name for r in opposing_group],
+            "opposing_strategies": [],
             "lead_evidence": lead.evidence,
             "original_entry_zone": lead.entry_zone,
             "entry_atr": mtf.timeframes["M5"].indicators.atr_14 if "M5" in mtf.timeframes else None,
@@ -441,6 +453,8 @@ class SignalEngine:
             "minimum_target_rr": instrument_floor,
         }
 
+        if research and decision in (SignalDecision.BUY, SignalDecision.SELL):
+            evidence["research_cohort"] = research.key(lead, mtf, snapshot, fundamental_ctx, now)
         return UnifiedSignal(
             signal_id=sig_id,
             canonical_symbol=defn.canonical,
