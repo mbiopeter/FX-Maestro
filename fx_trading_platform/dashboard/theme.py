@@ -74,6 +74,8 @@ SHELL_CSS = """
     .skeleton-line { display: block; max-width: 100%; background: var(--line, #a9a2b7); opacity: .5; }
     .skeleton-panel { min-width: 0; display: grid; align-content: start; gap: .55rem; padding: .65rem;
         border: 1px solid var(--line, #a9a2b7); background: var(--panel, Canvas); }
+    .skeleton-collapsed { display: flex; align-items: center; justify-content: space-between; min-height: 2.75rem; }
+    .skeleton-collapsed > span:last-child { color: var(--muted, CanvasText); font-size: 1.2rem; line-height: 1; }
     .skeleton-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); gap: .28rem; }
     .skeleton-workspace { display: grid; grid-template-columns: 1.15fr 2.4fr 1fr; gap: .4rem; }
     .skeleton-split { display: grid; grid-template-columns: 1fr 1fr; gap: .4rem; }

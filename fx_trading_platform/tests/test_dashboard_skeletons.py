@@ -10,7 +10,14 @@ from fx_trading_platform.dashboard.skeletons import loading_page, loading_skelet
 def test_skeletons_have_accessible_status_and_layout(page):
     markup = skeleton_markup(page)
     assert f'aria-label="Loading {page}"' in markup
-    assert 'class="skeleton-panel"' in markup
+    assert 'class="skeleton-panel' in markup
+
+
+@pytest.mark.parametrize("page", [
+    "Signals", "Intelligence", "Positions", "Performance", "Journal", "Settings", "Controls", "backtest", "comparison",
+])
+def test_expandable_sections_use_collapsed_placeholders(page):
+    assert 'class="skeleton-panel skeleton-collapsed"' in skeleton_markup(page)
 
 
 def test_skeleton_clears_when_work_fails():
