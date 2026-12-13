@@ -195,3 +195,12 @@ def test_poll_reuses_closed_frames_and_rechecks_calendar(broker_trade, monkeypat
     assert reads[-1] == "M5"
     monitor._poll_context((2, "b", "EURUSD"), mapped, now, lambda _: False)
     assert len(reads) == 13
+
+
+def test_poll_disconnected_does_not_infer_close_or_submit(broker_trade, monkeypatch):
+    orch, backend, _ = broker_trade
+    count = len(backend.sent_requests)
+    monkeypatch.setattr(orch.mt5_client, "ensure_connected", lambda: False)
+    result = orch.position_monitor.reconcile(now_utc=backend._now, poll_blackout=lambda _: False)
+    assert result.open_bot_positions is None and not result.closed_detected
+    assert len(backend.sent_requests) == count and orch.repository.get_open_trades("DEMO")

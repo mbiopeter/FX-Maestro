@@ -301,15 +301,19 @@ class TradingOrchestrator:
                 now = datetime.now(timezone.utc)
                 self.risk_manager.update_equity_baselines(account, now)
                 self.executor.reconcile_entry(account)
-                self.position_monitor.reconcile(
-                    now_utc=now, manage=self.status == BotStatus.RUNNING,
-                    poll_blackout=lambda instrument: self.calendar_service.health(now) != "AVAILABLE"
-                    or self.calendar_service.is_in_blackout(
-                        [instrument.base_currency, instrument.quote_currency], now_utc=now,
-                    )[0],
-                )
+                self._poll_positions(now)
         finally:
             self._cycle_lock.release()
+
+    def _poll_positions(self, now):
+        """Caller owns both the in-process lock and cross-process cycle lease."""
+        return self.position_monitor.reconcile(
+            now_utc=now, manage=self.status == BotStatus.RUNNING,
+            poll_blackout=lambda instrument: self.calendar_service.health(now) != "AVAILABLE"
+            or self.calendar_service.is_in_blackout(
+                [instrument.base_currency, instrument.quote_currency], now_utc=now,
+            )[0],
+        )
 
     def _scheduled_cycle(self, retry: bool = False) -> None:
         if self.status == BotStatus.STOPPED:
@@ -647,10 +651,24 @@ class TradingOrchestrator:
                 }
             )
 
+        # A long scan owns the mutation lease. Service due polls between symbols.
+        poll_interval = timedelta(seconds=self.settings.trade_management.position_poll_seconds)
+        next_poll = ref_now + poll_interval
+        polled_closures = 0
+
+        def service_positions():
+            nonlocal next_poll, polled_closures
+            if scheduled and bot_pos and self.status == BotStatus.RUNNING:
+                at = datetime.now(timezone.utc)
+                if at >= next_poll:
+                    next_poll = at + poll_interval
+                    polled_closures += self._poll_positions(at).closed_detected
+
         # Sync market data & MTF analysis across mapped instruments
         mapped_items = self.symbol_mapper.mapped_symbols
         target_symbols = instruments_limit or list(mapped_items.keys())
         for sym in target_symbols:
+            service_positions()
             mapped = mapped_items.get(sym)
             if mapped is None:
                 continue
@@ -743,6 +761,7 @@ class TradingOrchestrator:
         executed = 0
 
         for sym in target_symbols:
+            service_positions()
             mapped = mapped_items.get(sym)
             snap = self._latest_snapshots.get(sym)
             mtf = self._latest_mtf.get(sym)
@@ -869,10 +888,14 @@ class TradingOrchestrator:
                 actionable += 1
                 candidates.append((priority(sig, snap, matched, portfolio), sym, sig, mapped))
 
-        managed = self.position_monitor.reconcile(
-            now_utc=ref_now, manage=self.status != BotStatus.EMERGENCY_STOPPED, context=management_context,
-            intelligence_context=position_context,
-        )
+        management_time = datetime.now(timezone.utc) if scheduled else ref_now
+        if scheduled and int(management_time.timestamp()) // 300 != int(ref_now.timestamp()) // 300:
+            managed = self._poll_positions(management_time)
+        else:
+            managed = self.position_monitor.reconcile(
+                now_utc=management_time, manage=self.status != BotStatus.EMERGENCY_STOPPED, context=management_context,
+                intelligence_context=position_context,
+            )
 
         holdings = [(self.symbol_mapper.to_canonical(p.symbol), p.direction) for p in portfolio]
         correlations = aligned_correlations(
@@ -947,7 +970,7 @@ class TradingOrchestrator:
             signals_generated=signals_gen,
             actionable_signals=actionable,
             trades_executed=executed,
-            closed_trades_detected=rec.closed_detected + managed.closed_detected,
+            closed_trades_detected=rec.closed_detected + managed.closed_detected + polled_closures,
             errors=errors,
         )
         self._last_cycle = summary

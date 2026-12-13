@@ -221,6 +221,7 @@ def test_real_mt5_terminal_readonly_integration(tmp_path: Path):
     Non-destructive integration test against the locally running MT5 terminal if connected.
     Strictly read-only: verifies discovery, market data, MTF + Gold analysis, and REAL-account safety block.
     """
+    pytest.importorskip("MetaTrader5", reason="Optional terminal binding unavailable")
     settings = AppSettings(base_dir=tmp_path, trading_mode=TradingMode.DEMO)
     orch = TradingOrchestrator(
         settings=settings,

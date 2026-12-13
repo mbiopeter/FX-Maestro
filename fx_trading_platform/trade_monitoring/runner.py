@@ -43,7 +43,9 @@ def assess_runner(settings, state, position, context, spec, baseline, *, side, h
         condition = "Weakening"
     ready = (eligible and atr > 0 and r > 0 and clearance > minimum and position.target > 0
              and remaining > minimum and not context.blackout)
-    active = bool(ready and strong and state.runner_bars >= settings.confirmation_bars)
+    # An adverse quote shock suspends expansion without voting for a candle reversal.
+    retracement = side * (directional.get("closed_price", position.quote) - position.quote)
+    active = bool(ready and strong and retracement <= atr and state.runner_bars >= settings.confirmation_bars)
     state.runner_active = active
     state.momentum_condition = condition
     velocity = max(0., move) * atr / 300
@@ -63,6 +65,8 @@ def assess_runner(settings, state, position, context, spec, baseline, *, side, h
                               reason=f"{condition} momentum. Maintain protection pending stronger evidence")
     fallback = hold if baseline.action in {"EXPAND_TARGET", "HOLD"} else baseline
     if not ready:
+        if baseline.action == "HOLD":
+            return baseline, refs
         return fallback, refs
 
     stop = None

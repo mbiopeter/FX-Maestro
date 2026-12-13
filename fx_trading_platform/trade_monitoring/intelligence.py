@@ -305,9 +305,11 @@ class TradeManagementIntelligenceEngine:
             # Attribute pullback stops under the older policy without changing its votes.
             directional, continuation, _ = _directional_evidence(settings, bar, previous_bar, side, {})
         if dynamic or directional:
+            age = now - datetime.fromisoformat(bar_key) if bar_key else None
+            fresh = age is not None and timedelta(minutes=5) <= age < timedelta(minutes=10)
             proposal, runner = assess_runner(
                 settings, state, position, context, spec, action, side=side, healthy=healthy,
-                eligible=bool(spread_ok and bar_key and bar and bar.indicators.atr_ratio > 0
+                eligible=bool(dynamic and fresh and spread_ok and bar and bar.indicators.atr_ratio > 0
                               and bar.indicators.atr_ratio <= 2 and not invalidated),
                 new_bar=new_bar, consecutive=consecutive, bar_key=bar_key, directional=directional,
                 continuation=continuation, atr=atr, structural_stop=structural_stop,
@@ -492,7 +494,7 @@ def _directional_evidence(settings, bar, previous, side, opposing):
             "momentum": momentum, "ha_body_atr": ha_body_atr,
             "ha_extension_wick_atr": ha_extension_wick_atr, "ha_retracement_wick_atr": ha_retracement_wick_atr,
             "m5_move_atr": change / atr, "directional_macd_change": hist_change, "directional_rsi_change": rsi_change,
-            "atr_ratio": ind.atr_ratio, "adx": ind.adx_14, "directional_di": di}, continuation, meaningful
+            "closed_price": ind.close, "atr_ratio": ind.atr_ratio, "adx": ind.adx_14, "directional_di": di}, continuation, meaningful
 
 
 def _after_open(value: str, opened_at: datetime) -> bool:
