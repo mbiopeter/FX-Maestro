@@ -68,8 +68,20 @@ SHELL_CSS = """
     .st-key-terminal_page_frame:has(.st-key-terminal_page_loading .terminal-skeleton)
     .st-key-terminal_page_content {
         position: absolute; top: 0; left: 0; width: 100%;
-        visibility: hidden; pointer-events: none;
+        pointer-events: none;
     }
+    .st-key-terminal_page_frame:has(.st-key-terminal_page_loading .terminal-skeleton)
+    .st-key-terminal_page_content,
+    .st-key-terminal_page_frame:has(.st-key-terminal_page_loading .terminal-skeleton)
+    .st-key-terminal_page_content *,
+    .st-key-terminal_page_frame:has(.terminal-skeleton[data-skeleton-kind="comparison"])
+    .st-key-entry_comparison_result,
+    .st-key-terminal_page_frame:has(.terminal-skeleton[data-skeleton-kind="comparison"])
+    .st-key-entry_comparison_result *,
+    .st-key-terminal_page_frame:has(.terminal-skeleton[data-skeleton-kind="backtest"])
+    .st-key-backtest_result,
+    .st-key-terminal_page_frame:has(.terminal-skeleton[data-skeleton-kind="backtest"])
+    .st-key-backtest_result * { visibility: hidden !important; }
     .skeleton-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     .skeleton-line { display: block; max-width: 100%; background: var(--line, #a9a2b7); opacity: .5; }
     .skeleton-panel { min-width: 0; display: grid; align-content: start; gap: .55rem; padding: .65rem;

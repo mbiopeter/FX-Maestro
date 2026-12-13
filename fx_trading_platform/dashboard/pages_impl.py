@@ -887,13 +887,14 @@ def _page_performance(st: Any, orch: TradingOrchestrator) -> None:
                 st.session_state["entry_policy_comparison"] = (bt_sym, orch.compare_entry_policies(bt_sym))
             except ValueError as exc:
                 st.warning(str(exc))
-    entries = st.session_state.get("entry_policy_comparison")
-    if entries and entries[0] == bt_sym:
-        with st.expander("Entry policy comparison", expanded=True):
-            st.caption("All variants use the same history, costs and minimum R:R. "
-                       "Opportunities are grouped by symbol and UTC hour. "
-                       "A missed fill is an hour filled by the current policy and skipped by the variant.")
-            st.dataframe(entries[1], hide_index=True, width="stretch")
+    with st.container(key="entry_comparison_result"):
+        entries = st.session_state.get("entry_policy_comparison")
+        if entries and entries[0] == bt_sym:
+            with st.expander("Entry policy comparison", expanded=True):
+                st.caption("All variants use the same history, costs and minimum R:R. "
+                           "Opportunities are grouped by symbol and UTC hour. "
+                           "A missed fill is an hour filled by the current policy and skipped by the variant.")
+                st.dataframe(entries[1], hide_index=True, width="stretch")
     if compare_management and orch.symbol_mapper.get(bt_sym):
         try:
             orch.compare_position_management(bt_sym, background=True)
@@ -925,33 +926,34 @@ def _page_performance(st: Any, orch: TradingOrchestrator) -> None:
                 st.session_state["backtest_result"] = (bt_sym, orch.backtest(bt_sym))
         else:
             st.toast("Backtest instrument unavailable from MT5.", icon=":material/warning:")
-    saved = st.session_state.get("backtest_result")
-    if saved and saved[0] == bt_sym:
-        res = saved[1]
-        with st.container(border=True, gap="xsmall"):
-            st.subheader("Backtest Results")
-            if res.missing_timeframes:
-                st.warning("Missing closed history for " + ", ".join(res.missing_timeframes))
-                return
-            st.caption("MT5 bid-bar replay with modeled costs. Where sufficient archived coverage exists, replay uses macro context and calendar observations available at each decision.")
-            metrics_data = vars(res.metrics).copy()
-            breakdown = metrics_data.pop("by_strategy")
-            st.markdown(_detail_fields(metrics_data), unsafe_allow_html=True)
-            if breakdown:
-                with st.expander("Backtest Strategy Breakdown"):
-                    st.markdown(_detail_fields(breakdown), unsafe_allow_html=True)
-            if res.trades:
-                with st.expander("Position management at exit"):
-                    st.dataframe([_management_outcome(t) for t in res.trades], hide_index=True, width="stretch")
-            if res.thesis_comparisons:
-                with st.expander("Setup thesis exit comparison"):
-                    st.caption("Same historical entries. Each row compares the first exit disagreement or a tightened stop "
-                               "with the original stop and target over the next 24 hours.")
-                    st.dataframe(res.thesis_comparisons, hide_index=True)
-        fig = go.Figure(go.Scatter(y=res.equity_curve, mode="lines", name="Backtest Equity"))
-        fig.update_layout(height=280, margin=dict(l=20, r=20, t=30, b=20))
-        with chart_panel(st, f"backtest_equity_{bt_sym}") as expanded:
-            st.plotly_chart(fig, width="stretch", height="stretch" if expanded else "content")
+    with st.container(key="backtest_result"):
+        saved = st.session_state.get("backtest_result")
+        if saved and saved[0] == bt_sym:
+            res = saved[1]
+            with st.container(border=True, gap="xsmall"):
+                st.subheader("Backtest Results")
+                if res.missing_timeframes:
+                    st.warning("Missing closed history for " + ", ".join(res.missing_timeframes))
+                    return
+                st.caption("MT5 bid-bar replay with modeled costs. Where sufficient archived coverage exists, replay uses macro context and calendar observations available at each decision.")
+                metrics_data = vars(res.metrics).copy()
+                breakdown = metrics_data.pop("by_strategy")
+                st.markdown(_detail_fields(metrics_data), unsafe_allow_html=True)
+                if breakdown:
+                    with st.expander("Backtest Strategy Breakdown"):
+                        st.markdown(_detail_fields(breakdown), unsafe_allow_html=True)
+                if res.trades:
+                    with st.expander("Position management at exit"):
+                        st.dataframe([_management_outcome(t) for t in res.trades], hide_index=True, width="stretch")
+                if res.thesis_comparisons:
+                    with st.expander("Setup thesis exit comparison"):
+                        st.caption("Same historical entries. Each row compares the first exit disagreement or a tightened stop "
+                                   "with the original stop and target over the next 24 hours.")
+                        st.dataframe(res.thesis_comparisons, hide_index=True)
+            fig = go.Figure(go.Scatter(y=res.equity_curve, mode="lines", name="Backtest Equity"))
+            fig.update_layout(height=280, margin=dict(l=20, r=20, t=30, b=20))
+            with chart_panel(st, f"backtest_equity_{bt_sym}") as expanded:
+                st.plotly_chart(fig, width="stretch", height="stretch" if expanded else "content")
 
 
 def _page_configuration(st: Any, orch: TradingOrchestrator) -> None:

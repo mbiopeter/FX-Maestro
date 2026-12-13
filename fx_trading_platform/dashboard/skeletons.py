@@ -54,7 +54,7 @@ def skeleton_markup(kind):
         "comparison": _collapsed(),
     }
     body = layouts.get(kind, layouts["Overview"])
-    return f'<div class="terminal-skeleton" role="status" aria-label="Loading {escape(kind, quote=True)}"><span class="skeleton-sr">Loading {escape(kind)}…</span>{body}</div>'
+    return f'<div class="terminal-skeleton" data-skeleton-kind="{escape(kind, quote=True)}" role="status" aria-label="Loading {escape(kind, quote=True)}"><span class="skeleton-sr">Loading {escape(kind)}…</span>{body}</div>'
 
 
 @contextmanager
