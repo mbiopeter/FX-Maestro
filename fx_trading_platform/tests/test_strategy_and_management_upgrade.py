@@ -195,16 +195,20 @@ def test_legacy_direction_and_shared_m5_entry_gate(strategy_class, side, spec):
         candidate = evaluate(m5, analysis=supported)
         assert candidate.decision == SignalDecision(direction), candidate.reason
         assert candidate.evidence["approval_threshold"] == (65 if blocked_daily == opposite else 0)
-        assert evaluate(m5, analysis=supported, mode=TradingMode.LIVE).decision == SignalDecision.WAIT
+        live = evaluate(m5, analysis=supported, mode=TradingMode.LIVE)
+        assert live.mode == "LIVE" and candidate.mode == "DEMO"
+        assert replace(live, mode=candidate.mode, signal_id=candidate.signal_id) == candidate
         if blocked_daily == opposite:
             full = replace(supported, timeframes={
                 **frames, "M30": replace(h1, timeframe="M30"), "H4": replace(h1, timeframe="H4"),
             })
             engine.settings.countertrend_min_score = 85
-            assert evaluate(m5, analysis=full).decision == SignalDecision(direction)
-            assert evaluate(m5.iloc[:0], analysis=full).decision == SignalDecision.WAIT
+            for mode in TradingMode:
+                assert evaluate(m5, analysis=full, mode=mode).decision == SignalDecision(direction)
+                assert evaluate(m5.iloc[:0], analysis=full, mode=mode).decision == SignalDecision.WAIT
             engine.settings.allow_countertrend = False
-            assert evaluate(m5, analysis=full).decision == SignalDecision.REJECT
+            for mode in TradingMode:
+                assert evaluate(m5, analysis=full, mode=mode).decision == SignalDecision.REJECT
             engine.settings.allow_countertrend = True
             engine.settings.countertrend_min_score = 65
         weak = replace(h1, timeframe="M15", indicators=replace(h1.indicators, adx_14=18))

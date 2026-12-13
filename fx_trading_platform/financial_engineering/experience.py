@@ -96,7 +96,7 @@ def policy_version(settings, *, baseline=False):
     from fx_trading_platform.financial_engineering.optimization import configuration_baseline
 
     document = configuration_baseline(settings)
-    if not baseline and settings.trading_mode.value == "DEMO":
+    if not baseline:
         document["direction_policy"] = "intraday-v1"
     document["trade_management"] = {k: v for k, v in document["trade_management"].items()
                                     if not k.startswith("runner_") and k != "review_horizon_hours"}

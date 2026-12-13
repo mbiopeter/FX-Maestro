@@ -25,7 +25,7 @@ For a cohort, net expectancy is `sum(profit + commission + swap) / completed tra
 
 ## Candidate allocation
 
-[Allocation](../fx_trading_platform/financial_engineering/allocation.py) compares qualified opportunities before capital is committed. Same-ledger SUPPORTED candidates lead, ordered by descending mean daily R, then fewer overlapping currency legs, smaller spread relative to stop distance and finally symbol for reproducibility. The daily mean weights each active decision date equally, so it can differ from per-trade expectancy. When LIVE opportunities compete, unsupported choices can be deferred. A single candidate still faces all [risk limits](risk-management.md).
+[Allocation](../fx_trading_platform/financial_engineering/allocation.py) compares qualified opportunities before capital is committed. Same-ledger SUPPORTED candidates lead, ordered by descending mean daily R, then fewer overlapping currency legs, smaller spread relative to stop distance and finally symbol for reproducibility. The daily mean weights each active decision date equally, so it can differ from per-trade expectancy. In both DEMO and LIVE, multiple competing candidates require same-ledger support. If none have support, all wait. A single candidate still faces all [risk limits](risk-management.md).
 
 H1 return correlations require at least 60 aligned observations. Multiply the correlation by both direction signs. A value of at least 0.85 can defer redundant exposure. For example, a BUY and a SELL with raw correlation −0.91 give +0.91 after direction adjustment. Missing correlations provide no diversification credit. This check cannot predict a regime change.
 

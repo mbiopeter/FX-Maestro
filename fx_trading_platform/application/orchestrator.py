@@ -958,7 +958,7 @@ class TradingOrchestrator:
                 if sym in financial_analyses:
                     financial_analyses[sym] = replace(financial_analyses[sym], execution_outcome=conflict)
                 continue
-            if mode == "LIVE" and len(candidates) > 1 and rank[0]:
+            if len(candidates) > 1 and rank[0]:
                 if sym in financial_analyses:
                     financial_analyses[sym] = replace(
                         financial_analyses[sym], execution_outcome="WAIT for same-ledger evidence before competing for capital"

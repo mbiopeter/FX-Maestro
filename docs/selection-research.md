@@ -2,7 +2,7 @@
 
 ## Decision and scope
 
-**Insufficient evidence for promotion.** This report covers the historical aligned and intraday experiments. LIVE keeps the baseline. DEMO uses the separate [operational direction policy](signal-engine.md).
+**Insufficient evidence for promotion.** This report covers the historical aligned and intraday experiments. DEMO and LIVE use the separate [operational direction policy](signal-engine.md).
 
 [Replay selection](../fx_trading_platform/backtesting/selection.py) is installed only for explicit historical simulations. The signal engine rejects that selector in either execution mode. The historical runner keeps the original safety, structural bracket, minimum R:R, Gold restrictions, spread, blackout, sizing and fill checks. No strategy, instrument period, UTC trading window or indicator was added or retuned.
 

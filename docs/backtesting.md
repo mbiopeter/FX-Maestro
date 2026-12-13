@@ -66,7 +66,7 @@ report = compare(frames, definition, spec, settings, context_at=archived_context
 print(report["holdout"]["operational"])
 ```
 
-For the DEMO direction policy pass `BacktestConfig(selection="operational")`. The comparison pairs this fixed policy with the LIVE baseline in each chronological fold. For the older experimental selectors pass `BacktestConfig(selection="aligned")` or `BacktestConfig(selection="intraday")` to `BacktestEngine.run`. The default remains `baseline`. Use identical settings across variants. Keep archived observations point-in-time and supply broker-specific costs and contract specifications.
+For the shared DEMO and LIVE direction policy pass `BacktestConfig(selection="operational")`. The comparison pairs this fixed policy with the historical D1 baseline in each chronological fold. For the older experimental selectors pass `BacktestConfig(selection="aligned")` or `BacktestConfig(selection="intraday")` to `BacktestEngine.run`. The default remains `baseline`. Use identical settings across variants. Keep archived observations point-in-time and supply broker-specific costs and contract specifications.
 
 ### Operational direction comparison
 
@@ -77,4 +77,4 @@ A paired EURUSD replay used the local December 9–11, 2026 UTC cache with 634 M
 | Baseline | 0 / 0 | 427 / 27 | 60 | 0 |
 | Operational | 48 / 3 | 266 / 16 | 181 | 0 |
 
-Both runs ended at the starting balance of 10,000. This checks directional eligibility only. Zero fills leave expectancy and drawdown under exposure unknown. Keep LIVE on the baseline pending a separate release decision. Compare out-of-sample net R, paired daily uncertainty, drawdown, execution costs and trade counts across symbols and regimes with point-in-time news and broker specifications. Review neutral and opposing D1 trades separately and confirm DEMO execution behavior before promotion.
+Both runs ended at the starting balance of 10,000. This checks directional eligibility only. Zero fills leave expectancy and drawdown under exposure unknown. The shared policy changes LIVE decisions when deployed. Validate it before running on a real account. Compare out-of-sample net R, paired daily uncertainty, drawdown, execution costs and trade counts across symbols and regimes with point-in-time news and broker specifications. Review neutral and opposing D1 trades separately and confirm DEMO execution behavior before LIVE deployment.

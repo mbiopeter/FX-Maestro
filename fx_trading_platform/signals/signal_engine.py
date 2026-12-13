@@ -158,8 +158,8 @@ class SignalEngine:
         daily_bias = mtf.daily_bias
         daily_direction = {"BULLISH": "BUY", "BEARISH": "SELL"}.get(daily_bias)
 
-        # Keep LIVE on the original policy pending validation.
-        intraday = mode == TradingMode.DEMO or (mode.value == "BACKTEST" and self.replay_operational)
+        # Only historical comparisons can request the legacy D1 gate.
+        intraday = mode.value != "BACKTEST" or self.replay_operational
         context = {"daily_bias": daily_bias, "htf_bias": mtf.htf_bias, "primary_bias": mtf.primary_bias}
         active_results: list[StrategyResult] = []
         daily_blocked = False

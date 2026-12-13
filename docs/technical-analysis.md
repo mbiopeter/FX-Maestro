@@ -8,7 +8,7 @@ The scanner asks for 260 D1, H4 and H1 bars and 180 bars on other configured fra
 
 | View | Inputs and weights | Use |
 |---|---|---|
-| Daily | D1 alone | DEMO countertrend context and LIVE baseline filter |
+| Daily | D1 alone | Countertrend context in both account modes |
 | Higher | D1 0.55, H4 0.45 | Broader trend and countertrend context |
 | Primary | H1 0.45, M30 0.30, M15 0.25 | Intraday structure and agreement |
 | Entry | M5 0.60, M1 0.40 | Timing context, distinct from the entry score |
