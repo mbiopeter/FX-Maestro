@@ -718,15 +718,16 @@ def _calendar_table(days: list, items: list[dict]) -> str:
 def _render_intelligence_calendar(st: Any, events: list[dict], news: list[dict]) -> None:
     today = datetime.now(NAIROBI).date()
     st.session_state.setdefault("intelligence_calendar_date", today)
-    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="bottom"):
-        with st.container(horizontal=True, gap="small", vertical_alignment="bottom"):
+    with st.container(key="calendar_toolbar", horizontal=True, width="stretch", vertical_alignment="bottom"):
+        with st.container(key="calendar_navigation", horizontal=True, gap="small", vertical_alignment="bottom"):
             if st.button("‹", key="calendar_previous", help="Previous week"):
                 st.session_state.intelligence_calendar_date -= timedelta(days=7)
             if st.button("Today", key="calendar_today"):
                 st.session_state.intelligence_calendar_date = today
             if st.button("›", key="calendar_next", help="Next week"):
                 st.session_state.intelligence_calendar_date += timedelta(days=7)
-        st.caption("📊 Economic event  ·  📰 Financial news  ·  🟥 High  ·  🟨 Medium  ·  🟩 Low")
+        with st.container(key="calendar_legend", width="stretch"):
+            st.caption("📊 Economic event  ·  📰 Financial news  ·  🟥 High  ·  🟨 Medium  ·  🟩 Low")
     selected = st.session_state.intelligence_calendar_date
     items = _calendar_items(events, news)
     if not items:

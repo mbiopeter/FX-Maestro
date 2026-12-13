@@ -44,6 +44,12 @@ SHELL_CSS = """
         [data-testid="stPopoverBody"]:has(.st-key-terminal_mobile_routes) { display: none; }
     }
     .st-key-terminal_chrome { anchor-name: --terminal-chrome; }
+    .st-key-calendar_toolbar { width: 100%; }
+    .st-key-calendar_legend {
+        flex: 1 1 auto;
+        text-align: right;
+    }
+    .st-key-calendar_legend [data-testid="stCaptionContainer"] { text-align: right; }
     .st-key-expanded_chart {
         position: fixed;
         inset: 6rem 0 2.2rem;
