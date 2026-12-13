@@ -653,22 +653,6 @@ def _page_signals(st: Any, orch: TradingOrchestrator) -> None:
 
 
 def _page_news_fundamental(st: Any, orch: TradingOrchestrator) -> None:
-    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
-        st.subheader("News and Fundamental Intelligence")
-        refresh = st.button("Refresh News & Economic Calendar", key="refresh_intelligence")
-    if refresh:
-        try:
-            orch.refresh_intelligence()
-        except Exception:
-            logger.exception("Dashboard intelligence refresh failed")
-            st.toast("Intelligence refresh failed. Check Controls for service status.", icon=":material/error:")
-        else:
-            summary = orch.news_service.last_fetch_summary
-            if summary and summary.has_coverage and orch.calendar_service.last_refresh_ok:
-                st.toast("News and economic calendar refreshed.", icon=":material/check_circle:")
-            else:
-                st.toast("Refresh completed with limited news or calendar coverage.", icon=":material/warning:")
-
     rows = orch.repository.get_economic_events(limit=30)
     news = orch.repository.get_recent_news(limit=30)
     _render_intelligence_calendar(st, rows, news)
@@ -734,8 +718,7 @@ def _calendar_table(days: list, items: list[dict]) -> str:
 def _render_intelligence_calendar(st: Any, events: list[dict], news: list[dict]) -> None:
     today = datetime.now(NAIROBI).date()
     st.session_state.setdefault("intelligence_calendar_date", today)
-    controls = st.columns([8, 2.6], gap="small", vertical_alignment="bottom")
-    with controls[0]:
+    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="bottom"):
         with st.container(horizontal=True, gap="small", vertical_alignment="bottom"):
             if st.button("‹", key="calendar_previous", help="Previous week"):
                 st.session_state.intelligence_calendar_date -= timedelta(days=7)
@@ -743,12 +726,9 @@ def _render_intelligence_calendar(st: Any, events: list[dict], news: list[dict])
                 st.session_state.intelligence_calendar_date = today
             if st.button("›", key="calendar_next", help="Next week"):
                 st.session_state.intelligence_calendar_date += timedelta(days=7)
-    with controls[1]:
-        with st.container(horizontal=True, gap="xsmall", vertical_alignment="bottom"):
-            st.markdown("Calendar date (EAT)")
-            selected = st.date_input("Calendar date (EAT)", key="intelligence_calendar_date", label_visibility="collapsed")
+        st.caption("📊 Economic event  ·  📰 Financial news  ·  🟥 High  ·  🟨 Medium  ·  🟩 Low")
+    selected = st.session_state.intelligence_calendar_date
     items = _calendar_items(events, news)
-    st.caption("📊 Economic event  ·  📰 Financial news  ·  🟥 High  ·  🟨 Medium  ·  🟩 Low")
     if not items:
         st.caption("No economic events or headlines available.")
     start = selected - timedelta(days=selected.weekday())
