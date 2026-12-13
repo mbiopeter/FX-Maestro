@@ -62,3 +62,20 @@ def loading_skeleton(st, kind):
         yield
     finally:
         placeholder.empty()
+
+
+@contextmanager
+def loading_page(st, kind):
+    """Render a page in place behind its placeholder until its first render finishes."""
+    show = st.session_state.get("_loaded_terminal_page") != kind
+    with st.container(key="terminal_page_frame"):
+        with st.container(key="terminal_page_loading"):
+            placeholder = st.empty()
+            if show:
+                placeholder.markdown(skeleton_markup(kind), unsafe_allow_html=True)
+        try:
+            with st.container(key="terminal_page_content"):
+                yield
+        finally:
+            placeholder.empty()
+        st.session_state["_loaded_terminal_page"] = kind

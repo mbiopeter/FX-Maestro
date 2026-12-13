@@ -23,7 +23,7 @@ from fx_trading_platform.strategies.additional import CandleStrategy
 from fx_trading_platform.dashboard.charts import (
     BUY, PRICE_HISTORY, SELL, chart_panel, historical_candles, live_candles, render_price_chart,
 )
-from fx_trading_platform.dashboard.skeletons import loading_skeleton
+from fx_trading_platform.dashboard.skeletons import loading_page, loading_skeleton
 from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
 from fx_trading_platform.reporting import PerformanceAnalytics
 
@@ -211,7 +211,7 @@ def render_dashboard(orch: TradingOrchestrator) -> None:
     if page in (None, "Overview", "Markets", "Positions"):
         @st.fragment(run_every=refresh_seconds)
         def live_page() -> None:
-            with loading_skeleton(st, page or "Overview"):
+            with loading_page(st, page or "Overview"):
                 if render is _page_overview:
                     render(st, orch, build_overview_metrics(orch))
                 else:
@@ -220,7 +220,7 @@ def render_dashboard(orch: TradingOrchestrator) -> None:
 
         live_page()
     else:
-        with loading_skeleton(st, page):
+        with loading_page(st, page):
             render(st, orch)
             render_financial_section(st, orch, page)
 
