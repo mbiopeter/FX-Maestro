@@ -167,9 +167,12 @@ SHELL_CSS = """
     [data-testid="stLayoutWrapper"]:has(> :is(.st-key-calendar_scroll, .st-key-news_scroll)) {
         overscroll-behavior-y: contain;
     }
-    .st-key-backtest_controls :is([data-testid="stButton"] button, [data-baseweb="select"] > div:first-child) {
+    .st-key-backtest_controls [data-baseweb="select"] > div:first-child {
         height: 2.55rem;
         min-height: 2.55rem;
+    }
+    .st-key-backtest_controls [data-testid="stButton"] button {
+        min-height: 2.55rem; height: auto; white-space: normal;
     }
     @media (641px <= width <= 1050px) {
         .st-key-backtest_controls [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"]) {

@@ -871,7 +871,7 @@ def _page_performance(st: Any, orch: TradingOrchestrator) -> None:
     st.markdown("#### Empirical Backtest Runner (Strictly Separated BACKTEST Results)")
     with st.container(key="backtest_controls", gap="xsmall"):
         instrument, backtest, management, entries = st.columns(
-            [1, 1.6, 1.6, 1.35], vertical_alignment="center", gap="xsmall"
+            [3, 1, 1, 1], vertical_alignment="center", gap="xsmall"
         )
         bt_sym = instrument.selectbox(
             "Backtest Instrument", list(orch.symbol_mapper.mapped_symbols) or ["EURUSD", "XAUUSD"],
