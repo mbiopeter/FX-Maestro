@@ -22,7 +22,9 @@ Filter the recorded decisions and open a signal to inspect the score, strategy, 
 
 ## Intelligence
 
-![Intelligence showing market context and calendar views](screenshots/intelligence.webp)
+![Intelligence showing the weekly economic calendar and financial news](screenshots/intelligence.webp)
+
+The calendar image uses synthetic demo events and news.
 
 Review the news and economic calendar, currency strength, and financial research. Check availability before interpreting an empty feed.
 
