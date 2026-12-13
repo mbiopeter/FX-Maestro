@@ -189,7 +189,7 @@ def _tradingview_component():
     return st.components.v2.component(
         "fx_tradingview_advanced_chart",
         isolate_styles=False,
-        html='<div class="fx-chart-viewport"><div class="tradingview-widget-container"></div></div>'
+        html='<div class="fx-chart-viewport"></div>'
              '<div class="fx-tradingview-error" role="status" hidden>TradingView could not load. Check your internet connection or open '
              '<a href="https://www.tradingview.com/chart/" target="_blank" rel="noopener noreferrer">TradingView</a>.</div>',
         css="""
@@ -201,31 +201,41 @@ def _tradingview_component():
         """,
         js="""
             export default function render({ parentElement, data }) {
-                const container = parentElement.querySelector('.tradingview-widget-container');
+                const viewport = parentElement.querySelector('.fx-chart-viewport');
                 const error = parentElement.querySelector('.fx-tradingview-error');
-                const signature = JSON.stringify(data);
-                if (container.dataset.signature === signature) return;
-                container.dataset.signature = signature;
-                container.parentElement.hidden = false;
-                error.hidden = true;
-                container.replaceChildren();
-                const target = document.createElement('div');
-                target.className = 'tradingview-widget-container__widget';
-                container.append(target);
-                const script = document.createElement('script');
-                script.async = true;
-                script.src = 'https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js';
-                script.textContent = JSON.stringify({
-                    autosize: true, symbol: data.symbol, interval: data.interval,
-                    timezone: 'Africa/Nairobi', theme: 'dark', style: '1', locale: 'en',
-                    allow_symbol_change: true, hide_side_toolbar: false,
-                    save_image: true, calendar: false, support_host: 'https://www.tradingview.com'
-                });
-                script.onerror = () => {
-                    container.parentElement.hidden = true;
-                    error.hidden = false;
-                };
-                container.append(script);
+                const preference = window.matchMedia('(prefers-color-scheme: dark)');
+                function syncTheme() {
+                    const theme = preference.matches ? 'dark' : 'light';
+                    const signature = JSON.stringify([data, theme]);
+                    if (viewport.dataset.signature === signature) return;
+                    viewport.dataset.signature = signature;
+                    viewport.hidden = false;
+                    error.hidden = true;
+                    const container = document.createElement('div');
+                    container.className = 'tradingview-widget-container';
+                    viewport.replaceChildren(container);
+                    const target = document.createElement('div');
+                    target.className = 'tradingview-widget-container__widget';
+                    container.append(target);
+                    const script = document.createElement('script');
+                    script.async = true;
+                    script.src = 'https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js';
+                    script.textContent = JSON.stringify({
+                        autosize: true, symbol: data.symbol, interval: data.interval,
+                        timezone: 'Africa/Nairobi', theme, style: '1', locale: 'en',
+                        allow_symbol_change: true, hide_side_toolbar: false,
+                        save_image: true, calendar: false, support_host: 'https://www.tradingview.com'
+                    });
+                    script.onerror = () => {
+                        if (container.parentElement !== viewport) return;
+                        viewport.hidden = true;
+                        error.hidden = false;
+                    };
+                    container.append(script);
+                }
+                syncTheme();
+                preference.addEventListener('change', syncTheme);
+                return () => preference.removeEventListener('change', syncTheme);
             }
         """,
     )
