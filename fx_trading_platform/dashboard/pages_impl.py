@@ -671,31 +671,12 @@ def _calendar_items(events: list[dict], news: list[dict]) -> list[dict]:
     """Normalize the existing feeds for display in the terminal's timezone."""
     items = []
     for kind, records, time_key in (("Economic", events, "scheduled_at"), ("News", news, "published_at")):
-        for index, record in enumerate(records):
+        for record in records:
             timestamp = pd.to_datetime(record.get(time_key), utc=True, errors="coerce")
             if not pd.isna(timestamp):
-                items.append({"kind": kind, "time": timestamp.tz_convert(NAIROBI), "record": record, "key": f"calendar_{kind}_{index}"})
+                items.append({"kind": kind, "time": timestamp.tz_convert(NAIROBI), "record": record})
     return sorted(items, key=lambda item: item["time"])
 
-
-
-def _calendar_event_details(item: dict) -> dict:
-    record, kind, time = item["record"], item["kind"], item["time"]
-    if kind == "Economic":
-        details = {"Currency": record.get("currency"), "Impact": record.get("importance"),
-                   "Forecast": record.get("forecast"), "Previous": record.get("previous"),
-                   "Actual": record.get("actual"), "Direction": record.get("impact_direction")}
-    else:
-        try:
-            currencies = ", ".join(json.loads(record.get("currencies_json") or "[]"))
-        except (TypeError, ValueError):
-            currencies = ""
-        details = {"Currency": currencies, "Impact": record.get("importance"),
-                   "Source": record.get("source"), "Sentiment": record.get("sentiment"),
-                   "Expected impact": record.get("expected_impact")}
-    return {"title": str(record.get("title") or "Untitled"),
-            "subtitle": f"{kind} · {time:%d %b %Y, %H:%M} EAT",
-            "details": {key: str(value) for key, value in details.items() if value is not None and value != ""}}
 
 
 def _calendar_table(days: list, items: list[dict]) -> str:
@@ -705,17 +686,16 @@ def _calendar_table(days: list, items: list[dict]) -> str:
     for hour in range(24):
         row = [f'<tr><th scope="row">{hour:02d}:00</th>']
         for day in days:
-            buttons = []
-            for index, item in enumerate(items):
+            entries = []
+            for item in items:
                 if item["time"].date() == day and item["time"].hour == hour:
                     impact = str(item["record"].get("importance") or "").upper()
                     icon = {"HIGH": "🔴", "MEDIUM": "🟠", "LOW": "🟢"}.get(impact, "⚪")
                     symbol = "📊" if item["kind"] == "Economic" else "📰"
                     title = escape(str(item["record"].get("title") or "Untitled"))
-                    buttons.append(f'<button type="button" class="event" data-event="{index}">{symbol} {item["time"]:%H:%M} {icon} {title}</button>')
-            row.append('<td>' + ''.join(buttons) + '</td>')
+                    entries.append(f'<div class="event">{symbol} {item["time"]:%H:%M} {icon} {title}</div>')
+            row.append('<td>' + ''.join(entries) + '</td>')
         cells.append(''.join(row) + '</tr>')
-    data = json.dumps([_calendar_event_details(item) for item in items], ensure_ascii=True).replace('<', chr(92) + 'u003c')
     return """<!doctype html><html><head><meta name="color-scheme" content="light dark"><style>
         :root { color-scheme: light dark; font-family: "Segoe UI", sans-serif;
             --bg: light-dark(#fff, #15181d); --text: light-dark(#182331, #ecedf0);
@@ -728,32 +708,10 @@ def _calendar_table(days: list, items: list[dict]) -> str:
         th:first-child { width: 5%; } thead th { position: sticky; top: 0; background: var(--bg); z-index: 1; }
         tbody tr { height: 2.7rem; } tbody th { font-weight: normal; white-space: nowrap; }
         .event { display: block; width: 100%; text-align: left; margin: 0 0 .2rem; padding: .25rem;
-            background: var(--button); color: var(--text); border: 1px solid var(--line); cursor: pointer;
+            background: var(--button); color: var(--text); border: 1px solid var(--line);
             overflow-wrap: anywhere; font: inherit; }
-        .event:focus-visible, .close:focus-visible { outline: 2px solid #ff2e93; }
-        dialog { width: min(30rem, 90vw); max-height: 80vh; overflow: auto; border: 1px solid var(--line);
-            background: var(--bg); color: var(--text); padding: 1rem; }
-        dialog::backdrop { background: #0008; } dialog h2 { font-size: 1rem; margin: 0 2rem .5rem 0; }
-        .close { float: right; color: var(--text); background: var(--button); border: 1px solid var(--line); cursor: pointer; }
-        #subtitle { opacity: .75; } dt { font-weight: 600; } dd { margin: .2rem 0 .7rem; overflow-wrap: anywhere; }
     </style></head><body><div class="scroll"><table><thead><tr><th scope="col">EAT</th>""" + headers + """</tr></thead><tbody>""" + ''.join(cells) + """</tbody></table></div>
-    <dialog aria-labelledby="event-title"><button class="close" type="button" aria-label="Close">✕</button>
-    <h2 id="event-title"></h2><p id="subtitle"></p><dl id="details"></dl></dialog><script>
-    const events = """ + data + """;
-    const dialog = document.querySelector('dialog');
-    document.querySelectorAll('.event').forEach(button => button.addEventListener('click', () => {
-        const event = events[Number(button.dataset.event)];
-        document.querySelector('#event-title').textContent = event.title;
-        document.querySelector('#subtitle').textContent = event.subtitle;
-        const details = document.querySelector('#details'); details.replaceChildren();
-        Object.entries(event.details).forEach(([label, value]) => {
-            const dt = document.createElement('dt'), dd = document.createElement('dd');
-            dt.textContent = label; dd.textContent = value; details.append(dt, dd);
-        });
-        dialog.showModal();
-    }));
-    document.querySelector('.close').addEventListener('click', () => dialog.close());
-    </script></body></html>"""
+    </body></html>"""
 
 
 def _render_intelligence_calendar(st: Any, events: list[dict], news: list[dict]) -> None:
