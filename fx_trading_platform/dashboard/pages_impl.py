@@ -707,14 +707,16 @@ def _render_intelligence_calendar(st: Any, events: list[dict], news: list[dict])
     st.markdown("#### Economic Calendar & Financial News")
     today = datetime.now(NAIROBI).date()
     st.session_state.setdefault("intelligence_calendar_date", today)
-    controls = st.columns([0.65, 1, 0.65, 6, 2], gap="small", vertical_alignment="bottom")
-    if controls[0].button("‹", key="calendar_previous", help="Previous week"):
-        st.session_state.intelligence_calendar_date -= timedelta(days=7)
-    if controls[1].button("Today", key="calendar_today"):
-        st.session_state.intelligence_calendar_date = today
-    if controls[2].button("›", key="calendar_next", help="Next week"):
-        st.session_state.intelligence_calendar_date += timedelta(days=7)
-    selected = controls[4].date_input("Calendar date (EAT)", key="intelligence_calendar_date")
+    controls = st.columns([8, 2], gap="small", vertical_alignment="bottom")
+    with controls[0]:
+        with st.container(horizontal=True, gap="small", vertical_alignment="bottom"):
+            if st.button("‹", key="calendar_previous", help="Previous week"):
+                st.session_state.intelligence_calendar_date -= timedelta(days=7)
+            if st.button("Today", key="calendar_today"):
+                st.session_state.intelligence_calendar_date = today
+            if st.button("›", key="calendar_next", help="Next week"):
+                st.session_state.intelligence_calendar_date += timedelta(days=7)
+    selected = controls[1].date_input("Calendar date (EAT)", key="intelligence_calendar_date")
     items = _calendar_items(events, news)
     st.caption("📊 Economic event  ·  📰 Financial news  ·  🔴 High  ·  🟠 Medium  ·  🟢 Low  ·  Times in EAT")
     if not items:
@@ -727,11 +729,12 @@ def _render_intelligence_calendar(st: Any, events: list[dict], news: list[dict])
         .st-key-intelligence_calendar_grid [data-testid="stVerticalBlock"] { gap: 0; }
         .st-key-intelligence_calendar_grid [data-testid="stHorizontalBlock"] {
             min-width: 850px; flex-wrap: nowrap; gap: 0; align-items: stretch;
+            border-bottom: 1px solid var(--line, #a9a2b7);
         }
         .st-key-intelligence_calendar_grid [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+            box-sizing: border-box;
             border-right: 1px solid var(--line, #a9a2b7);
-            border-bottom: 1px solid var(--line, #a9a2b7);
-            padding: .2rem; min-height: 2.7rem;
+            padding: .2rem; min-height: 2.7rem; align-self: stretch;
         }
         .st-key-intelligence_calendar_grid { overflow-x: auto; }
     </style>""", unsafe_allow_html=True)
