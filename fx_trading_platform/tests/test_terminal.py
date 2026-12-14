@@ -198,6 +198,31 @@ def test_account_mode_guard_covers_management_actions(tmp_path, monkeypatch, mod
     assert "matching" in orch.start_error
 
 
+def test_overview_price_chart_defaults_to_an_open_position(tmp_path, monkeypatch):
+    orch = make_orchestrator(AppSettings(base_dir=tmp_path))
+    assert orch.initialize()
+    monkeypatch.setattr(terminal, "active_orchestrator", orch)
+    app = AppTest.from_file(
+        Path(__file__).resolve().parents[1] / "dashboard" / "app.py", default_timeout=30,
+    ).run()
+    assert not app.exception
+    assert app.selectbox(key="workspace_symbol").value == "EURUSD"
+
+    backend = orch.mt5_client._backend
+    backend.order_send({
+        "action": 1, "symbol": "USDJPYm", "type": 0, "volume": .02,
+        "magic": orch.settings.mt5.magic_number,
+    })
+    app.run()
+    assert not app.exception
+    assert app.selectbox(key="workspace_symbol").value == "USDJPY"
+
+    app.selectbox(key="workspace_symbol").select("XAUUSD").run()
+    app.run()
+    assert not app.exception
+    assert app.selectbox(key="workspace_symbol").value == "XAUUSD"
+
+
 def test_dashboard_routes_and_live_data(tmp_path, monkeypatch):
     orch = make_orchestrator(AppSettings(base_dir=tmp_path))
     assert orch.initialize()

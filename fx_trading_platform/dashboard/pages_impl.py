@@ -429,23 +429,37 @@ def _render_gold(st: Any, orch: TradingOrchestrator, metals: pd.DataFrame) -> No
         column.metric(label, f"${value:.2f}" if pd.notna(value) else "—")
 
 
-def _market_chart(st: Any, orch: TradingOrchestrator, height: int) -> None:
+def _market_chart(
+    st: Any, orch: TradingOrchestrator, height: int, open_positions: list[dict[str, Any]],
+) -> None:
     st.subheader("Price Chart")
     symbols = list(orch.symbol_mapper.mapped_symbols)
     if not symbols:
         st.caption("Broker instruments are unavailable.")
         return
+    symbol = st.session_state.get("workspace_symbol_override")
+    if symbol not in symbols:
+        symbol = next(
+            (position["symbol"] for position in open_positions if position["symbol"] in symbols),
+            symbols[0],
+        )
+    st.session_state.workspace_symbol = symbol
+
+    def remember_symbol() -> None:
+        st.session_state.workspace_symbol_override = st.session_state.workspace_symbol
+
     with chart_panel(st, "workspace") as expanded:
         if expanded:
-            symbol = st.session_state.get("workspace_symbol", symbols[0])
             timeframe = st.session_state.get("workspace_tf", "H1") or "H1"
-            # Retain the selection while the compact controls are unmounted on live refreshes.
-            st.session_state.workspace_symbol = symbol
+            # Retain the timeframe while the compact control is unmounted.
             st.session_state.workspace_tf = timeframe
             render_tradingview_chart(symbol, timeframe)
             return
         with st.container(horizontal=True, gap="xsmall", vertical_alignment="center"):
-            symbol = st.selectbox("Chart instrument", symbols, key="workspace_symbol", label_visibility="collapsed", width=140)
+            symbol = st.selectbox(
+                "Chart instrument", symbols, key="workspace_symbol", on_change=remember_symbol,
+                label_visibility="collapsed", width=140,
+            )
             timeframe = st.segmented_control(
                 "Chart timeframe", list(TIMEFRAME_SECONDS), default="H1", required=True,
                 label_visibility="collapsed", key="workspace_tf",
@@ -486,6 +500,7 @@ def _page_overview(st: Any, orch: TradingOrchestrator, ov: dict[str, Any]) -> No
     if not ov["account_available"]:
         st.caption("MT5 account data unavailable.")
     forex, metals = build_market_monitor_rows(orch)
+    open_positions = _load_open_positions(orch)
     with st.container(key="overview_grid", gap="small"):
         with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center", gap="xsmall"):
             st.caption("MARKET WORKSPACE")
@@ -506,14 +521,14 @@ def _page_overview(st: Any, orch: TradingOrchestrator, ov: dict[str, Any]) -> No
             _quote_table(st, forex[columns] if not forex.empty else forex, "overview_watch", page_size=10)
             st.caption("Bid vs last closed D1 | Full quotes under Markets")
         with workspace, st.container(key="price_workspace", gap="xsmall"):
-            _market_chart(st, orch, chart_height)
+            _market_chart(st, orch, chart_height, open_positions or [])
         with gold:
             _render_gold(st, orch, metals)
             _render_strength(st, orch)
 
         positions, exposure_panel = st.columns([2, 1], gap="xsmall", border=True)
         with positions:
-            _page_open_positions(st, orch, show_chart=False)
+            _render_open_positions(st, orch, open_positions, show_chart=False)
         with exposure_panel:
             st.subheader("Portfolio Exposure")
             exposure = sorted(ov["exposure"].items(), key=lambda item: (-item[1], item[0]))
@@ -735,8 +750,7 @@ def _render_intelligence_calendar(st: Any, events: list[dict], news: list[dict])
     components.html(_calendar_table(days, items), height=600, scrolling=False)
 
 
-def _page_open_positions(st: Any, orch: TradingOrchestrator, *, show_chart: bool = True) -> None:
-    st.subheader("Open Positions (Bot Managed)")
+def _load_open_positions(orch: TradingOrchestrator) -> list[dict[str, Any]] | None:
     open_trades = orch.repository.get_open_trades(mode=orch.settings.trading_mode.value)
     account = orch.mt5_client.get_account_info() if orch.mt5_client.is_connected else None
     if account and account.is_demo == (orch.settings.trading_mode.value == "DEMO"):
@@ -745,8 +759,7 @@ def _page_open_positions(st: Any, orch: TradingOrchestrator, *, show_chart: bool
                 p.ticket: p for p in orch.mt5_client.get_positions(magic=orch.settings.mt5.magic_number)
             }
         except ConnectionError:
-            st.warning("Broker positions unavailable. Current exposure cannot be verified.")
-            return
+            return None
         for trade in open_trades:
             if (position := broker_positions.pop(trade["ticket"], None)) is not None:
                 trade.update(
@@ -762,6 +775,20 @@ def _page_open_positions(st: Any, orch: TradingOrchestrator, *, show_chart: bool
                 "sl_price": position.sl, "tp_price": position.tp, "profit": position.profit,
                 "open_risk_pct": None, "opened_at": position.time.isoformat(),
             })
+    return open_trades
+
+
+def _page_open_positions(st: Any, orch: TradingOrchestrator) -> None:
+    _render_open_positions(st, orch, _load_open_positions(orch), show_chart=True)
+
+
+def _render_open_positions(
+    st: Any, orch: TradingOrchestrator, open_trades: list[dict[str, Any]] | None, *, show_chart: bool,
+) -> None:
+    st.subheader("Open Positions (Bot Managed)")
+    if open_trades is None:
+        st.warning("Broker positions unavailable. Current exposure cannot be verified.")
+        return
     if not open_trades:
         st.caption("No open bot positions.")
         return
