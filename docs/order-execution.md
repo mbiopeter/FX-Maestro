@@ -12,19 +12,26 @@ flowchart TD
   C -->|No| W
   C -->|Yes| D[Broker order check]
   D -->|Pass| E[Reserve SENDING intent]
-  D -->|Fail| W
-  E --> F{Final state unchanged and authorized?}
-  F -->|No| G[Abort before send]
+  D -->|Temporary failure| R{Retry permitted?}
+  D -->|Other failure| W
+  E --> F{Final state verified and order current?}
+  F -->|Recoverable change| R
+  F -->|Unsafe change| W
   F -->|Yes| H[Send once]
   H --> I{Broker result}
-  I -->|Definite rejection| J[REJECTED]
+  I -->|Explicit requote or temporary rejection with no fill| R
+  I -->|Other definite rejection| J[REJECTED]
   I -->|Unknown| K[UNCERTAIN]
   I -->|Deal reported| L[Read position and verify bracket]
+  R -->|Within attempt and validity limits| B
+  R -->|Limit reached| W
 ```
 
-The live path submits market deals. The executor checks duplicates, setup timing, spread, stop and freeze distances, directional SL and TP and remaining reward relative to risk including the Gold floor. Adverse drift is bounded by 20 points and the M5 ATR when available. Leaving a zone originally containing the quote can invalidate the entry. Review the [signal rules](signal-engine.md) before diagnosing a missed fill.
+DEMO and LIVE use the same entry checks and retain their account authorization and risk limits. When either side of the quote moves within tolerance, the executor refreshes the market data and rechecks the original strategy, closed-candle structure, M5 reclaim, spread, and entry quality. It recalculates reward to risk and position size from the current quote and original structural stop and target, repeats portfolio checks, and submits a fresh MT5 `order_check`. The configured budget is measured in broker trade ticks from the analyzed quote. The existing adverse drift limit of 20 broker points, original entry zone, and M5 ATR still apply. The order request uses the remaining quote budget, in broker points, capped at 20. [Execution settings](configuration.md#execution) · [Signal rules](signal-engine.md)
 
-MT5 symbol filling flags differ from order request enums. The adapter prefers IOC (flag 2, request 1), then FOK (flag 1, request 0). Unsupported policies block submission. After reservation the engine checks account, positions, symbol specification, quote, emergency state and calendar restrictions. LIVE mutations require [process authorization](security.md). A known pre-send connection failure can release a reservation. A lost acknowledgement after transmission must be reconciled.
+After reservation the engine checks account, positions, symbol specification, quote, expiry, trading controls, and calendar restrictions. An account or portfolio change stops the dispatch. MT5 symbol filling flags differ from order request enums. The adapter prefers IOC (flag 2, request 1), then FOK (flag 1, request 0). LIVE mutations require [process authorization](security.md).
+
+A stale or missing quote and temporary failures before submission can use the remaining attempts. After submission, a retry requires an explicit broker requote, price change, unavailable price, or throttling response with zero order, deal, and reported volume. An ambiguous acknowledgement or partial fill prevents resubmission. Each attempt records its outcome, quotes, deviations, and available broker responses in the application log, in `trade_executions` under `ENTRY_VALIDATION`, and in the signal's `execution_attempts` evidence.
 
 ## Trade lifecycle
 

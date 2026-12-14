@@ -1,6 +1,6 @@
 # Configuration reference
 
-[Loading](#loading-and-precedence) · [Application](#application) · [MT5](#mt5) · [Risk](#risk) · [Signals](#signals) · [Management](#trade-management) · [Launcher variables](#launcher-variables)
+[Loading](#loading-and-precedence) · [Application](#application) · [MT5](#mt5) · [Execution](#execution) · [Risk](#risk) · [Signals](#signals) · [Management](#trade-management) · [Launcher variables](#launcher-variables)
 
 ## Loading and precedence
 
@@ -54,6 +54,21 @@ JSON environment key `MT5`. Field names below are relative to `mt5`.
 | `magic_number` | `MT5_MAGIC_NUMBER` | integer (typed) | `20261208` | `20261208` | Bot ownership tag. Changing it can orphan existing management |
 | `reconnect_interval_seconds` | — | integer (typed) | `15` | `15` | Accepted setting. Scheduler retry is separately fixed at 15 seconds |
 | `max_tick_age_seconds` | — | integer (typed) | `60` | `60` | Older ticks fail freshness checks |
+
+## Execution
+
+Set the `EXECUTION` JSON object to configure entry refreshes in DEMO and LIVE. The setting `EXECUTION='{"instrument_deviation_ticks":{"USDJPY":8}}'` sets the USDJPY limit to eight broker trade ticks.
+
+| Field | Bounds | Default | Operational effect |
+|---|---|---|---|
+| `max_attempts` | 1–5 | 3 | Total attempts per dispatch, including the initial attempt |
+| `signal_max_age_seconds` | 1–300 | 300 | Maximum age since approval. The original M5 confirmation can expire sooner |
+| `retry_delay_seconds` | 0–1 | 0.15 | Delay before retrying a temporary failure. A quote refresh starts immediately |
+| `forex_deviation_ticks` | 0–100 | 10 | Maximum movement of either bid or ask from the analyzed quote for FX |
+| `metal_deviation_ticks` | 0–100 | 20 | Maximum movement of either bid or ask from the analyzed quote for metals |
+| `instrument_deviation_ticks` | Canonical symbol → integer 0–100 | `{}` | Per-symbol override in broker trade ticks |
+
+The original M5 ATR can tighten these limits. The existing adverse drift check also applies to the planned entry. A tolerance of zero requires the analyzed quote to hold. See [broker execution](order-execution.md) for preflight and retry behavior.
 
 ## Risk
 

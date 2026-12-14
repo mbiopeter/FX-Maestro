@@ -557,6 +557,19 @@ class TradingRepository:
         with self.connection() as conn:
             return self._insert_trade_execution(conn, execution)
 
+    def record_entry_attempt(self, signal_id: str, mode: str, execution: dict[str, Any]) -> None:
+        """Append the same attempt to execution history and the originating signal."""
+        with self.connection() as conn:
+            changed = conn.execute(
+                """UPDATE signals SET evidence_json = json_insert(
+                       json_insert(evidence_json, '$.execution_attempts', json('[]')),
+                       '$.execution_attempts[#]', json(?)
+                   ) WHERE signal_id=? AND mode=?""",
+                (_to_json(execution["raw"]), signal_id, mode),
+            ).rowcount
+            if changed:
+                self._insert_trade_execution(conn, {**execution, "signal_id": signal_id})
+
     @staticmethod
     def _insert_trade_execution(conn: sqlite3.Connection, execution: dict[str, Any]) -> int:
         # Shared by plain execution records and the management intent transaction.

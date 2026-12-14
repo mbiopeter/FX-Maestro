@@ -7,6 +7,7 @@ import json
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from enum import Enum
+from functools import partial
 from concurrent.futures import ThreadPoolExecutor
 from threading import BoundedSemaphore, Lock
 from typing import Any
@@ -27,6 +28,7 @@ from fx_trading_platform.currency_strength import CurrencyStrengthEngine
 from fx_trading_platform.database import TradingRepository
 from fx_trading_platform.economic_calendar import EconomicCalendarService
 from fx_trading_platform.execution import OrderExecutor
+from fx_trading_platform.execution.order_executor import EntryBlocked
 from fx_trading_platform.financial_engineering.director import FinancialAnalysis, FinancialEngineerIntelligenceDirector
 from fx_trading_platform.financial_engineering.experience import (
     decision_context, entry_experience, learn_setups, management_lessons, policy_version, similar_experience,
@@ -750,17 +752,7 @@ class TradingOrchestrator:
                     continue
                 self._latest_snapshots[sym] = snap
 
-                dfs_by_tf = {}
-                for tf in self.settings.signals.timeframes:
-                    bars = 260 if tf in ("D1", "H4", "H1") else 180
-                    df = self._latest_dfs.get(sym, {}).get(tf)
-                    duration = TIMEFRAME_SECONDS[tf]
-                    if df is None or not duration <= (
-                        ref_now.timestamp() - df.timestamp.iloc[-1].timestamp()
-                    ) < 2 * duration:
-                        df = self.market_data.sync_ohlcv(mapped, tf, bars=bars, closed_only=True, now_utc=ref_now)
-                    if not df.empty and len(df) >= 25:
-                        dfs_by_tf[tf] = df
+                dfs_by_tf = self._entry_frames(mapped, ref_now)
                 if "H1" not in dfs_by_tf:
                     continue
                 self._latest_dfs[sym] = dfs_by_tf
@@ -841,42 +833,12 @@ class TradingOrchestrator:
                 continue
 
             defn = mapped.definition
-            gold_report = None
-            if defn.is_gold:
-                usd_item = strength_map.get("USD")
-                xau_fund = fund_outlooks.get("XAU")
-                gold_report = self.gold_engine.analyze(
-                    mtf=mtf,
-                    spread_dollars=snap.spread_pips_or_points,
-                    usd_strength_score=usd_item.combined_score if usd_item else None,
-                    news_items=active_news,
-                    fundamental_gold_bias=xau_fund.bias_score if (xau_fund and xau_fund.has_data) else None,
-                    has_news_coverage=has_news,
-                    now_utc=ref_now,
-                )
-
-            fund_ctx = self.fundamental_engine.evaluate_instrument(
-                defn=defn,
-                currency_outlooks=fund_outlooks,
-                gold_macro_score=gold_report.macro_score if gold_report else None,
-                gold_macro_bias=gold_report.macro_bias if gold_report else None,
+            evaluate = partial(
+                self._evaluate_entry, mapped, strength_map=strength_map, fund_outlooks=fund_outlooks,
+                active_news=active_news, has_news=has_news,
             )
+            sig, fund_ctx, gold_report, cs_diff, blackout = evaluate(snap, mtf, ref_now)
             self._latest_fund_summaries[sym] = fund_ctx.summary
-            cs_diff = self.strength_engine.pair_differential(defn.base_currency, defn.quote_currency, strength_map)
-            blackout = self.calendar_service.is_in_blackout([defn.base_currency, defn.quote_currency], now_utc=ref_now)
-
-            sig = self.signal_engine.evaluate(
-                defn=defn,
-                snapshot=snap,
-                mtf=mtf,
-                fundamental_ctx=fund_ctx,
-                currency_strength_diff=cs_diff,
-                gold_report=gold_report,
-                news_blackout=blackout,
-                min_risk_reward=self.settings.risk.min_risk_reward,
-                mode=self.settings.trading_mode,
-                now_utc=ref_now,
-            )
             management_context[sym] = (
                 sig.decision.value if sig.decision in (SignalDecision.BUY, SignalDecision.SELL) else None,
                 fund_ctx.outlook if fund_ctx.has_data and fund_ctx.news_quality_score >= 0.6
@@ -967,7 +929,7 @@ class TradingOrchestrator:
                         financial_analyses[sym] = replace(financial_analyses[sym], execution_outcome=reason)
                     continue
                 actionable += 1
-                candidates.append((priority(sig, snap, matched, portfolio), sym, sig, mapped))
+                candidates.append((priority(sig, snap, matched, portfolio), sym, sig, mapped, snap, evaluate))
 
         management_time = datetime.now(timezone.utc) if scheduled else ref_now
         if scheduled and int(management_time.timestamp()) // 300 != int(ref_now.timestamp()) // 300:
@@ -982,7 +944,7 @@ class TradingOrchestrator:
         correlations = aligned_correlations(
             {sym: self._latest_dfs[sym]["H1"] for sym in fresh_analysis}, ref_now,
         ) if candidates and (holdings or len(candidates) > 1) else {}
-        for rank, sym, sig, mapped in sorted(candidates, key=lambda item: item[0]):
+        for rank, sym, sig, mapped, snap, evaluate in sorted(candidates, key=lambda item: item[0]):
             conflict = redundant_exposure(sig, holdings, correlations)
             if conflict:
                 if sym in financial_analyses:
@@ -1011,6 +973,9 @@ class TradingOrchestrator:
                 mapped=mapped,
                 emergency_stop=(self.status == BotStatus.EMERGENCY_STOPPED),
                 now_utc=execution_time,
+                signal_snapshot=snap,
+                revalidate_setup=partial(self._revalidate_entry, mapped, evaluate, mode_lessons),
+                execution_allowed=lambda: not scheduled or self.status == BotStatus.RUNNING,
             )
             if outcome.executed:
                 with self.repository.connection() as conn:
@@ -1057,6 +1022,88 @@ class TradingOrchestrator:
         )
         self._last_cycle = summary
         return summary
+
+    def _entry_frames(self, mapped, now, *, refresh_entry=False):
+        frames = {}
+        cached = self._latest_dfs.get(mapped.definition.canonical, {})
+        for timeframe in self.settings.signals.timeframes:
+            bars = 260 if timeframe in ("D1", "H4", "H1") else 180
+            duration = TIMEFRAME_SECONDS[timeframe]
+            frame = cached.get(timeframe)
+            if (frame is None or (refresh_entry and timeframe in ("M5", "M1"))
+                    or not duration <= now.timestamp() - frame.timestamp.iloc[-1].timestamp() < 2 * duration):
+                frame = self.market_data.sync_ohlcv(mapped, timeframe, bars=bars, closed_only=True, now_utc=now)
+            if len(frame) >= 25:
+                frames[timeframe] = frame
+        return frames
+
+    def _evaluate_entry(self, mapped, snap, mtf, now, *, strength_map, fund_outlooks, active_news, has_news):
+        defn = mapped.definition
+        gold_report = None
+        if defn.is_gold:
+            usd_item = strength_map.get("USD")
+            xau_fund = fund_outlooks.get("XAU")
+            gold_report = self.gold_engine.analyze(
+                mtf=mtf,
+                spread_dollars=snap.spread_pips_or_points,
+                usd_strength_score=usd_item.combined_score if usd_item else None,
+                news_items=active_news,
+                fundamental_gold_bias=xau_fund.bias_score if (xau_fund and xau_fund.has_data) else None,
+                has_news_coverage=has_news,
+                now_utc=now,
+            )
+
+        fund_ctx = self.fundamental_engine.evaluate_instrument(
+            defn=defn,
+            currency_outlooks=fund_outlooks,
+            gold_macro_score=gold_report.macro_score if gold_report else None,
+            gold_macro_bias=gold_report.macro_bias if gold_report else None,
+        )
+        cs_diff = self.strength_engine.pair_differential(defn.base_currency, defn.quote_currency, strength_map)
+        blackout = self.calendar_service.is_in_blackout([defn.base_currency, defn.quote_currency], now_utc=now)
+
+        sig = self.signal_engine.evaluate(
+            defn=defn,
+            snapshot=snap,
+            mtf=mtf,
+            fundamental_ctx=fund_ctx,
+            currency_strength_diff=cs_diff,
+            gold_report=gold_report,
+            news_blackout=blackout,
+            min_risk_reward=self.settings.risk.min_risk_reward,
+            mode=self.settings.trading_mode,
+            now_utc=now,
+        )
+        return sig, fund_ctx, gold_report, cs_diff, blackout
+
+    def _revalidate_entry(self, mapped, evaluate, mode_lessons, original, snapshot, now):
+        frames = self._entry_frames(mapped, now, refresh_entry=True)
+        initial = self._latest_mtf[mapped.definition.canonical]
+        for timeframe in ("H1", "M5", "M1"):
+            if timeframe not in initial.timeframes:
+                continue
+            frame = frames.get(timeframe)
+            duration = TIMEFRAME_SECONDS[timeframe]
+            if frame is None or not duration <= now.timestamp() - frame.timestamp.iloc[-1].timestamp() < 2 * duration:
+                raise EntryBlocked(
+                    "STRUCTURE_DATA_STALE", f"Current closed {timeframe} candles unavailable", retryable=True,
+                )
+        mtf = self.mtf_analyzer.analyze_all(mapped.definition.canonical, frames)
+        refreshed, *_ = evaluate(snapshot, mtf, now)
+        if refreshed.decision != original.decision or refreshed.strategy_name != original.strategy_name:
+            raise EntryBlocked("SETUP_INVALIDATED", f"Original setup failed revalidation: {refreshed.reason}")
+        keys = ("m5_pullback_confirmation_bar", "m5_pullback_reclaim_level")
+        if any(refreshed.evidence.get(key) != original.evidence.get(key) for key in keys):
+            raise EntryBlocked("RECLAIM_CHANGED", "Closed M5 candles no longer confirm the original reclaim")
+        if mode_lessons and self.settings.signals.demo_experience_filter:
+            regime = self.financial_director.structure.regimes.evaluate(mtf).primary
+            lesson = mode_lessons.get((original.strategy_name, original.canonical_symbol, regime))
+            experience = entry_experience(
+                lesson, original.mode, True, refreshed.score, refreshed.evidence["approval_threshold"],
+            )
+            if experience["defer"]:
+                raise EntryBlocked("EXPERIENCE_DEFERRED", "Refreshed setup deferred by recent setup experience")
+        return refreshed.evidence["minimum_target_rr"]
 
     def _refresh_calibration(self, observations, as_of: datetime, mode: str, version):
         stored = self.repository.latest_calibration(mode, as_of, version)

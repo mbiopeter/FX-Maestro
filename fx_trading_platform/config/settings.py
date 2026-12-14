@@ -37,6 +37,17 @@ class MT5Settings(BaseModel):
     max_tick_age_seconds: int = 60
 
 
+class ExecutionSettings(BaseModel):
+    """Limits for refreshing an entry before it reaches the broker."""
+
+    max_attempts: int = Field(default=3, ge=1, le=5)
+    signal_max_age_seconds: int = Field(default=300, ge=1, le=300)
+    retry_delay_seconds: float = Field(default=0.15, ge=0, le=1)
+    forex_deviation_ticks: int = Field(default=10, ge=0, le=100)
+    metal_deviation_ticks: int = Field(default=20, ge=0, le=100)
+    instrument_deviation_ticks: dict[str, Annotated[int, Field(ge=0, le=100)]] = Field(default_factory=dict)
+
+
 class RiskSettings(BaseModel):
     """Centralized portfolio risk parameters."""
 
@@ -207,6 +218,7 @@ class AppSettings(BaseSettings):
     log_level: str = "INFO"
 
     mt5: MT5Settings = Field(default_factory=MT5Settings)
+    execution: ExecutionSettings = Field(default_factory=ExecutionSettings)
     risk: RiskSettings = Field(default_factory=RiskSettings)
     signals: SignalSettings = Field(default_factory=SignalSettings)
     trade_management: TradeManagementSettings = Field(default_factory=TradeManagementSettings)

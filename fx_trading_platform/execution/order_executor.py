@@ -8,17 +8,17 @@ import logging
 import uuid
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
-from time import perf_counter
+from time import perf_counter, sleep
 from typing import Callable
 
-from fx_trading_platform.config.instruments import InstrumentDefinition
 from fx_trading_platform.config.settings import AppSettings, TradingMode
 from fx_trading_platform.database.repository import TradingRepository
 from fx_trading_platform.financial_engineering.execution_quality import measure_execution
-from fx_trading_platform.market_data.data_service import MarketDataService
+from fx_trading_platform.market_data.data_service import MarketDataService, MarketSnapshot
 from fx_trading_platform.mt5.client import MT5Client
+from fx_trading_platform.mt5.models import AccountInfoData, PositionInfoData
 from fx_trading_platform.mt5.symbol_mapper import MappedSymbol
-from fx_trading_platform.risk_management.risk_manager import PortfolioRiskManager, RiskValidationResult
+from fx_trading_platform.risk_management.risk_manager import PortfolioRiskManager
 from fx_trading_platform.signals.entry_confirmation import excessive_drift, pullback_still_confirmed
 from fx_trading_platform.signals.sl_tp_calculator import entry_reward_to_risk
 from fx_trading_platform.signals.signal_engine import SignalDecision, UnifiedSignal
@@ -32,6 +32,27 @@ ORDER_TYPE_SELL = 1
 ORDER_TIME_GTC = 0
 TRADE_RETCODE_DONE = 10009
 TRADE_RETCODE_DONE_PARTIAL = 10010
+# These broker replies can be retried only when there is no order, deal, or reported fill.
+RETRYABLE_SEND_CODES = {10004, 10020, 10021, 10024}  # requote, price changed/off, throttled
+RETRYABLE_CHECK_CODES = RETRYABLE_SEND_CODES | {10012, 10031, -10001, -10002, -10003, -10005}
+DEFINITIVE_REJECTION_CODES = RETRYABLE_SEND_CODES | {
+    10006, 10013, 10014, 10015, 10016, 10017, 10018, 10019, 10030,
+}
+
+
+class EntryBlocked(Exception):
+    def __init__(self, reason, message, *, retryable=False, retcode=-1):
+        super().__init__(message)
+        self.reason = reason
+        self.retryable = retryable
+        self.retcode = retcode
+
+
+@dataclass
+class EntryReference:
+    quote: MarketSnapshot | None = None
+    account: AccountInfoData | None = None
+    positions: list[PositionInfoData] | None = None
 
 
 @dataclass(frozen=True)
@@ -137,120 +158,312 @@ class OrderExecutor:
         mapped: MappedSymbol,
         emergency_stop: bool = False,
         now_utc: datetime | None = None,
+        *,
+        signal_snapshot: MarketSnapshot | None = None,
+        revalidate_setup: Callable[[UnifiedSignal, MarketSnapshot, datetime], float] | None = None,
+        execution_allowed: Callable[[], bool] | None = None,
     ) -> ExecutionOutcome:
-        """Run the full 15-step execution & verification pipeline."""
-        if emergency_stop:
-            return ExecutionOutcome(False, None, None, 0.0, None, -1, "Emergency stop is active; new entries halted")
+        """Rebuild and preflight an entry on each retry, keeping the original thesis."""
+        policy = self.settings.execution
+        reference = EntryReference(quote=signal_snapshot)
+        run_id = uuid.uuid4().hex[:12]
 
+        def allowed():
+            return not emergency_stop and self.entry_allowed() and (execution_allowed is None or execution_allowed())
+
+        for attempt in range(1, policy.max_attempts + 1):
+            audit = {
+                "run_id": run_id, "attempt": attempt, "max_attempts": policy.max_attempts,
+                "mode": signal.mode, "started_at": (now_utc or datetime.now(timezone.utc)).isoformat(),
+            }
+            try:
+                outcome = self._execute_attempt(
+                    signal, mapped, allowed, now_utc, reference, revalidate_setup, audit,
+                )
+            except EntryBlocked as exc:
+                retry = exc.retryable and attempt < policy.max_attempts
+                status = "RETRY" if retry else "BLOCKED"
+                message = str(exc)
+                if exc.retryable and not retry:
+                    message += " (execution attempts exhausted)"
+                audit.update(reason=exc.reason, message=message, retryable=exc.retryable)
+                self._record_attempt(signal, audit, status, exc.retcode)
+                if retry:
+                    if exc.reason != "QUOTE_REFRESH_REQUIRED":
+                        sleep(policy.retry_delay_seconds)
+                    continue
+                return ExecutionOutcome(False, None, None, 0., None, exc.retcode, message)
+
+            audit.update(message=outcome.message)
+            self._record_attempt(signal, audit, "EXECUTED" if outcome.executed else "BLOCKED", outcome.retcode)
+            return outcome
+
+    def _record_attempt(self, signal, audit, status, retcode):
+        audit.update(status=status, retcode=retcode)
+        logger.info("Entry %s: %s", signal.signal_id, json.dumps(audit))
+        request = audit.get("request", {})
+        try:
+            self._repo.record_entry_attempt(signal.signal_id, signal.mode, {
+                "action_type": "ENTRY_VALIDATION",
+                "symbol": signal.canonical_symbol,
+                "direction": signal.direction,
+                "requested_volume": request.get("volume", 0.),
+                "requested_price": request.get("price"),
+                "sl_price": request.get("sl"),
+                "tp_price": request.get("tp"),
+                "retcode": retcode,
+                "status": status,
+                "comment": audit["message"],
+                "raw": audit,
+            })
+        except Exception:
+            logger.exception("Could not persist entry audit for %s", signal.signal_id)
+
+    def _check_controls(self, mapped, now, allowed):
+        if not allowed():
+            raise EntryBlocked("ENTRY_DISABLED", "Trading controls block new entries")
+        if not self.calendar_allowed(mapped, now):
+            raise EntryBlocked("CALENDAR_BLOCK", "Calendar unavailable or news blackout active")
+
+    def _check_signal_validity(self, signal, now, snapshot=None):
+        created = datetime.fromisoformat(signal.created_at)
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        if now > created + timedelta(seconds=self.settings.execution.signal_max_age_seconds):
+            raise EntryBlocked("SIGNAL_EXPIRED", "Signal expired before execution")
+        reclaim = signal.evidence.get("m5_pullback_reclaim_level")
+        if reclaim is None:
+            return
+        confirmed_at = datetime.fromisoformat(signal.evidence["m5_pullback_confirmation_bar"])
+        observed = max(now, snapshot.tick.time) if snapshot else now
+        if observed >= confirmed_at + timedelta(minutes=10):
+            raise EntryBlocked("RECLAIM_EXPIRED", "M5 reclaim expired or failed: confirmation expired")
+        if snapshot and not pullback_still_confirmed(signal.direction, snapshot.tick.bid, reclaim):
+            raise EntryBlocked("RECLAIM_INVALIDATED", "M5 reclaim expired or failed: current bid lost the reclaim level")
+
+    @staticmethod
+    def _quote_details(snapshot):
+        if snapshot is None:
+            return None
+        return {
+            "bid": snapshot.tick.bid, "ask": snapshot.tick.ask, "time": snapshot.tick.time.isoformat(),
+            "age_seconds": snapshot.tick_age_seconds, "spread": snapshot.spread_pips_or_points,
+        }
+
+    def _read_quote(self, mapped, now, audit, key):
+        try:
+            snapshot = self._md.get_live_snapshot(mapped, now_utc=now)
+        except (ConnectionError, TimeoutError) as exc:
+            raise EntryBlocked("QUOTE_UNAVAILABLE", str(exc), retryable=True) from exc
+        audit[key] = self._quote_details(snapshot)
+        if snapshot is None:
+            raise EntryBlocked("QUOTE_UNAVAILABLE", "Live quote unavailable", retryable=True)
+        if snapshot.is_stale:
+            raise EntryBlocked("QUOTE_STALE", "Live quote is stale", retryable=True)
+        if not snapshot.market_open:
+            raise EntryBlocked("MARKET_CLOSED", "Market closed or symbol disabled")
+        if not snapshot.spec.is_valid() or not 0 < snapshot.tick.bid <= snapshot.tick.ask:
+            raise EntryBlocked("INVALID_QUOTE", "Invalid symbol settings or bid/ask")
+        limit = mapped.definition.max_spread_pips_or_points
+        if snapshot.spread_pips_or_points > limit:
+            raise EntryBlocked("SPREAD_LIMIT", f"Live spread {snapshot.spread_pips_or_points:.3f} exceeds max {limit:.3f}")
+        return snapshot
+
+    def _max_quote_deviation(self, signal, mapped, tick_size):
+        settings = self.settings.execution
+        defn = mapped.definition
+        default = settings.metal_deviation_ticks if defn.is_metal else settings.forex_deviation_ticks
+        limit = settings.instrument_deviation_ticks.get(defn.canonical, default) * tick_size
+        atr = signal.evidence.get("entry_atr")
+        if atr and atr > 0:
+            limit = min(limit, atr)
+        return limit
+
+    def _quote_deviation(self, signal, mapped, baseline, snapshot, audit, key):
+        tick_size = snapshot.spec.trade_tick_size
+        limit = self._max_quote_deviation(signal, mapped, tick_size)
+        bid = snapshot.tick.bid - baseline.tick.bid
+        ask = snapshot.tick.ask - baseline.tick.ask
+        movement = max(abs(bid), abs(ask))
+        precision = snapshot.spec.digits + 4
+        audit[key] = {
+            "bid_price": round(bid, precision), "ask_price": round(ask, precision),
+            "bid_ticks": round(bid / tick_size, 6), "ask_ticks": round(ask / tick_size, 6),
+            "limit_price": limit, "limit_ticks": round(limit / tick_size, 6),
+        }
+        if movement > limit + tick_size * 1e-8:
+            raise EntryBlocked("QUOTE_DEVIATION", "Quote moved beyond the instrument's execution tolerance")
+        return movement > tick_size * 1e-8, max(0., limit - movement)
+
+    @staticmethod
+    def _account_changes(before, after):
+        return [key for key, value in vars(before).items() if getattr(after, key) != value]
+
+    def _release_intent(self, trade_id):
+        with self._repo.connection() as conn:
+            conn.execute("DELETE FROM entry_intents WHERE trade_id=? AND state='SENDING'", (trade_id,))
+
+    def _final_entry_check(
+        self, signal, mapped, now_utc, validated_at, allowed, account,
+        open_positions, snapshot, baseline, audit,
+    ):
+        try:
+            positions = self._mt5.get_positions()
+        except ConnectionError as exc:
+            raise EntryBlocked("PORTFOLIO_UNAVAILABLE", str(exc), retryable=True) from exc
+        current = self._mt5.get_account_info()
+        if current is None:
+            raise EntryBlocked("ACCOUNT_UNAVAILABLE", "Account unavailable during preflight", retryable=True)
+        if current != account:
+            audit["account_fields_changed"] = self._account_changes(account, current)
+            raise EntryBlocked("ACCOUNT_CHANGED", "Account state changed during preflight")
+        if sorted(positions, key=lambda pos: pos.ticket) != open_positions:
+            raise EntryBlocked("PORTFOLIO_CHANGED", "Open positions changed during preflight")
+
+        now = now_utc or datetime.now(timezone.utc)
+        self._check_controls(mapped, now, allowed)
+        fresh = self._read_quote(mapped, now, audit, "final_quote")
+        self._check_signal_validity(signal, now_utc or datetime.now(timezone.utc), fresh)
+        self._quote_deviation(signal, mapped, baseline, fresh, audit, "final_reference_deviation")
+        moved, _ = self._quote_deviation(signal, mapped, snapshot, fresh, audit, "preflight_deviation")
+        exit_price = fresh.tick.bid if signal.direction == "BUY" else fresh.tick.ask
+        if not min(signal.sl_price, signal.tp1_price) < exit_price < max(signal.sl_price, signal.tp1_price):
+            raise EntryBlocked("BRACKET_CROSSED", "Quote crossed the original stop or target during preflight")
+        if moved:
+            raise EntryBlocked("QUOTE_REFRESH_REQUIRED", "Quote moved within tolerance; rebuilding order", retryable=True)
+        broker_spec = self._mt5.get_symbol_spec(mapped.broker_symbol, mapped.definition.canonical)
+        if broker_spec is None:
+            raise EntryBlocked("SYMBOL_SPEC_UNAVAILABLE", "Broker symbol settings unavailable", retryable=True)
+        if fresh.spec != snapshot.spec or broker_spec != snapshot.spec:
+            audit["symbol_fields_changed"] = [
+                key for key, value in vars(snapshot.spec).items()
+                if value != getattr(fresh.spec, key) or value != getattr(broker_spec, key)
+            ]
+            raise EntryBlocked("SYMBOL_SPEC_CHANGED", "Symbol settings changed during preflight", retryable=True)
+        if now_utc is None and int(datetime.now(timezone.utc).timestamp()) // 60 > int(validated_at.timestamp()) // 60:
+            raise EntryBlocked("CANDLE_REFRESH_REQUIRED", "New closed candle during preflight", retryable=True)
+        now = now_utc or datetime.now(timezone.utc)
+        self._check_signal_validity(signal, now, fresh)
+        self._check_controls(mapped, now, allowed)
+
+    def _execute_attempt(
+        self, signal, mapped, allowed, now_utc, reference, revalidate_setup, audit,
+    ):
+        now = now_utc or datetime.now(timezone.utc)
         if signal.decision not in (SignalDecision.BUY, SignalDecision.SELL):
-            return ExecutionOutcome(False, None, None, 0.0, None, -1, f"Non-actionable signal decision: {signal.decision.value}")
-
-        # 1. Confirm MT5 connection & account safety
+            raise EntryBlocked("NON_ACTIONABLE", f"Non-actionable signal decision: {signal.decision.value}")
+        defn = mapped.definition
+        if self._repo.has_filled_opportunity(signal.opportunity_key, signal.mode, self.settings.mt5.magic_number, defn.canonical):
+            raise EntryBlocked("DUPLICATE_OPPORTUNITY", "Duplicate execution prevented")
         if not self._mt5.ensure_connected():
-            return ExecutionOutcome(False, None, None, 0.0, None, -1, "MT5 unavailable; halting new entries")
-
+            self._check_signal_validity(signal, now)
+            raise EntryBlocked("MT5_UNAVAILABLE", "MT5 unavailable", retryable=True)
         account = self._mt5.get_account_info()
         if account is None:
-            return ExecutionOutcome(False, None, None, 0.0, None, -1, "Unable to read MT5 account_info")
+            self._check_signal_validity(signal, now)
+            raise EntryBlocked("ACCOUNT_UNAVAILABLE", "Unable to read MT5 account_info", retryable=True)
 
         account_mode = TradingMode.for_account(account.is_real)
         if account_mode != self.settings.trading_mode or account_mode != signal.mode:
             msg = f"SAFETY BLOCK: MT5 account type {account_mode.value} differs from the selected mode or signal ledger."
-            self._repo.insert_risk_event("ACCOUNT_MODE_MISMATCH", "CRITICAL", msg, "BLOCK_ORDER", mapped.definition.canonical)
-            logger.warning(msg)
-            return ExecutionOutcome(False, None, None, 0.0, None, -100, msg)
-
+            self._repo.insert_risk_event("ACCOUNT_MODE_MISMATCH", "CRITICAL", msg, "BLOCK_ORDER", defn.canonical)
+            raise EntryBlocked("ACCOUNT_MODE_MISMATCH", msg, retcode=-100)
         if account.is_real and os.getenv("FX_MAESTRO_LIVE_ACCOUNT") != f"{account.server}/{account.login}":
-            return ExecutionOutcome(False, None, None, 0., None, -100, "LIVE account authorization required")
+            raise EntryBlocked("LIVE_UNAUTHORIZED", "LIVE account authorization required", retcode=-100)
         if not account.trade_allowed:
-            return ExecutionOutcome(False, None, None, 0.0, None, -1, "MT5 account trade_allowed is False")
-
-        # 2-4. Confirm instrument availability, live tick & spread
-        snapshot = self._md.get_live_snapshot(mapped, now_utc=now_utc)
-        if snapshot is None or snapshot.is_stale or not snapshot.market_open:
-            return ExecutionOutcome(False, None, None, 0.0, None, -1, "Stale market price or market closed")
-
-        defn: InstrumentDefinition = mapped.definition
-        if snapshot.spread_pips_or_points > defn.max_spread_pips_or_points:
-            return ExecutionOutcome(
-                False, None, None, 0.0, None, -1,
-                f"Live spread {snapshot.spread_pips_or_points:.3f} exceeds max {defn.max_spread_pips_or_points:.3f}",
-            )
-
-        spec = snapshot.spec
-        if (not spec.is_valid() or not 0 < snapshot.tick.bid <= snapshot.tick.ask
-                or not account.equity > 0 or account.trade_mode not in (0, 2)
+            raise EntryBlocked("ACCOUNT_TRADING_DISABLED", "MT5 account trade_allowed is False")
+        self._check_signal_validity(signal, now)
+        self._check_controls(mapped, now, allowed)
+        expected = (signal.evidence.get("decision_context") or {}).get("account")
+        if expected and tuple(expected) != (account.login, account.server):
+            raise EntryBlocked("SIGNAL_ACCOUNT_MISMATCH", "Broker account differs from the original signal account")
+        reference.account = reference.account or account
+        if account != reference.account:
+            audit["account_fields_changed"] = self._account_changes(reference.account, account)
+            raise EntryBlocked("ACCOUNT_CHANGED", "Account state changed between execution attempts")
+        if (not account.equity > 0 or account.trade_mode not in (0, 2)
                 or signal.direction != signal.decision.value or signal.broker_symbol != mapped.broker_symbol
                 or signal.canonical_symbol != defn.canonical):
-            return ExecutionOutcome(False, None, None, 0., None, -1, "Invalid account, symbol or quote")
-        reclaim_level = signal.evidence.get("m5_pullback_reclaim_level")
-        if reclaim_level is not None:
-            confirmed_at = datetime.fromisoformat(signal.evidence["m5_pullback_confirmation_bar"])
-            quote_time = max(snapshot.tick.time, now_utc or datetime.now(timezone.utc))
-            if (quote_time >= confirmed_at + timedelta(minutes=10)
-                    or not pullback_still_confirmed(signal.direction, snapshot.tick.bid, reclaim_level)):
-                return ExecutionOutcome(False, None, None, 0.0, None, -1,
-                                        "M5 reclaim expired or failed at the current bid")
+            raise EntryBlocked("INVALID_ACCOUNT_OR_SYMBOL", "Invalid account or signal symbol")
+
+        snapshot = self._read_quote(mapped, now, audit, "quote")
+        self._check_signal_validity(signal, now, snapshot)
+        spec = snapshot.spec
+        reference.quote = reference.quote or snapshot
+        audit["reference_quote"] = self._quote_details(reference.quote)
+        moved, remaining = self._quote_deviation(signal, mapped, reference.quote, snapshot, audit, "reference_deviation")
+        # A production signal carries its original analyzed snapshot. Refresh its setup if
+        # the market has moved or the next M1 candle has closed since signal generation.
+        new_bar = int(now.timestamp()) // 60 > int(datetime.fromisoformat(signal.created_at).timestamp()) // 60
+        refreshed_floor = 0.
+        if moved or new_bar or audit["attempt"] > 1:
+            if revalidate_setup:
+                try:
+                    refreshed_floor = revalidate_setup(signal, snapshot, now)
+                except (ConnectionError, TimeoutError) as exc:
+                    raise EntryBlocked("STRUCTURE_DATA_UNAVAILABLE", str(exc), retryable=True) from exc
+                audit["setup_revalidated"] = True
+            elif signal.evidence.get("m5_pullback_reclaim_level") is not None:
+                raise EntryBlocked("SETUP_CONTEXT_UNAVAILABLE", "Fresh strategy validation is unavailable")
+
         intended_entry = signal.entry_price
         live_entry = spec.normalize_price(snapshot.tick.ask if signal.direction == "BUY" else snapshot.tick.bid)
-        deviation = 20
-        if excessive_drift(signal, live_entry, spec.point, deviation):
-            return ExecutionOutcome(False, None, None, 0., None, -1, "WAIT for a fresh entry after adverse price drift")
+        if excessive_drift(signal, live_entry, spec.point, 20):
+            raise EntryBlocked("ADVERSE_ENTRY_DRIFT", "WAIT for a fresh entry after adverse price drift")
+        deviation = max(0, min(20, int(remaining / spec.point + 1e-8)))
         if signal.sl_price is None or signal.tp1_price is None:
-            return ExecutionOutcome(False, None, None, 0.0, None, -1, "Missing structural stop or target")
+            raise EntryBlocked("MISSING_BRACKET", "Missing structural stop or target")
         sl_price = spec.normalize_price(signal.sl_price)
         side = 1 if signal.direction == "BUY" else -1
         quote = snapshot.tick.bid if side == 1 else snapshot.tick.ask
-        minimum = max(self.settings.risk.min_risk_reward,
-                      float((signal.evidence.get("gold_report") or {}).get("min_rr_required", 0)))
+        minimum = max(
+            self.settings.risk.min_risk_reward, refreshed_floor,
+            signal.evidence.get("minimum_target_rr") or 0.,
+            (signal.evidence.get("gold_report") or {}).get("min_rr_required") or 0.,
+        )
         tp_price = spec.normalize_price(signal.tp1_price)
         ratio = entry_reward_to_risk(side, live_entry, quote, sl_price, tp_price, spec)
+        audit.update(reward_to_risk=ratio, minimum_reward_to_risk=minimum)
         if ratio + 1e-6 < minimum:
-            return ExecutionOutcome(False, None, None, 0.0, None, -1,
-                                    "Structural bracket fails broker distance or minimum reward-to-risk at the current quote")
+            raise EntryBlocked("INVALID_BRACKET", "Structural bracket fails broker distance or minimum reward-to-risk at the current quote")
         signal = replace(signal, entry_price=live_entry, sl_price=sl_price, tp1_price=tp_price,
                          risk_reward=ratio)
 
         # 5-8. Position sizing, SL/TP validation, margin & portfolio exposure
         try:
-            open_positions = self._mt5.get_positions()
+            open_positions = sorted(self._mt5.get_positions(), key=lambda pos: pos.ticket)
         except ConnectionError as exc:
-            return ExecutionOutcome(False, None, None, 0., None, -1, str(exc))
+            raise EntryBlocked("PORTFOLIO_UNAVAILABLE", str(exc), retryable=True) from exc
+        if reference.positions is None:
+            reference.positions = open_positions
+        elif open_positions != reference.positions:
+            raise EntryBlocked("PORTFOLIO_CHANGED", "Open positions changed between execution attempts")
         if account.margin_mode in (0, 1) and any(
             p.symbol == mapped.broker_symbol and p.magic != self.settings.mt5.magic_number
             for p in open_positions
         ):
-            return ExecutionOutcome(False, None, None, 0.0, None, -1, "Unrelated position on a netting account")
-        risk_res: RiskValidationResult = self._risk.validate_trade(
-            signal=signal,
-            defn=defn,
-            spec=snapshot.spec,
-            account=account,
-            open_positions=open_positions, broker=self._mt5,
-            now_utc=now_utc,
-        )
-        if not risk_res.approved:
-            return ExecutionOutcome(False, None, None, 0.0, None, -1, "; ".join(risk_res.reasons))
-
-        # 9. Duplicate prevention
-        dedup_key = signal.opportunity_key
-        if (
-            self._repo.has_filled_opportunity(
-                dedup_key, signal.mode, self.settings.mt5.magic_number, defn.canonical
+            raise EntryBlocked("NETTING_CONFLICT", "Unrelated position on a netting account")
+        try:
+            risk_res = self._risk.validate_trade(
+                signal=signal, defn=defn, spec=spec, account=account,
+                open_positions=open_positions, broker=self._mt5, now_utc=now,
             )
-        ):
-            return ExecutionOutcome(False, None, None, 0.0, None, -1, "Duplicate execution prevented")
+        except ValueError as exc:
+            raise EntryBlocked("ACCOUNT_RISK_STATE", str(exc)) from exc
+        if not risk_res.approved:
+            raise EntryBlocked("RISK_REJECTED", "; ".join(risk_res.reasons))
+        audit["risk_pct"] = risk_res.risk_pct
 
         # Pre-execution screenshot (linked to signal_id; trade row created upon verified execution)
         trade_id = f"trd-{defn.canonical}-{uuid.uuid4().hex[:10]}"
-        if self._on_screenshot:
+        if self._on_screenshot and audit["attempt"] == 1:
             try:
                 self._on_screenshot(signal, None, "PRE_EXECUTION")
             except Exception as exc:
                 logger.warning("Pre-execution screenshot failed: %s", exc)
 
         if spec.immediate_fill is None:
-            return ExecutionOutcome(False, None, None, 0., None, -1, "No verified IOC or FOK policy")
+            raise EntryBlocked("NO_FILL_POLICY", "No verified IOC or FOK policy")
         order_type = ORDER_TYPE_BUY if signal.direction == "BUY" else ORDER_TYPE_SELL
         request = {
             "action": TRADE_ACTION_DEAL,
@@ -268,11 +481,16 @@ class OrderExecutor:
         }
 
         # 10. order_check()
+        audit["request"] = request
         before_check = perf_counter()
-        ok_check, check_code, check_msg = self._mt5.order_check(
-            request, min_projected_margin_level=self.settings.risk.min_margin_level_pct,
-        )
+        try:
+            ok_check, check_code, check_msg = self._mt5.order_check(
+                request, min_projected_margin_level=self.settings.risk.min_margin_level_pct,
+            )
+        except (ConnectionError, TimeoutError) as exc:
+            raise EntryBlocked("ORDER_CHECK_UNAVAILABLE", str(exc), retryable=True) from exc
         preflight_ms = (perf_counter() - before_check) * 1000
+        audit["order_check"] = {"retcode": check_code, "comment": check_msg, "elapsed_ms": preflight_ms}
 
         def execution_quality(fill=None, volume=risk_res.volume, send_ms=None, verified=False):
             report = measure_execution(
@@ -300,45 +518,56 @@ class OrderExecutor:
                     "raw": {**request, "execution_quality": execution_quality()},
                 }
             )
-            return ExecutionOutcome(False, None, None, 0.0, None, check_code, f"order_check failed ({check_code}): {check_msg}")
+            raise EntryBlocked(
+                "ORDER_CHECK_REJECTED", f"order_check failed ({check_code}): {check_msg}",
+                retcode=check_code, retryable=check_code in RETRYABLE_CHECK_CODES,
+            )
 
         if not self._reserve(signal, trade_id, request):
-            return ExecutionOutcome(False, None, None, 0., None, -1, "Duplicate or unresolved entry intent")
-        try:
-            fresh = self._md.get_live_snapshot(mapped, now_utc=now_utc)
-            positions = self._mt5.get_positions()
-            current = self._mt5.get_account_info()
-            if (not fresh or fresh.is_stale or not fresh.market_open or fresh.spec != spec
-                    or (fresh.tick.ask, fresh.tick.bid) != (snapshot.tick.ask, snapshot.tick.bid)
-                    or positions != open_positions or current != account or not self.entry_allowed()
-                    or not self.calendar_allowed(mapped, now_utc or datetime.now(timezone.utc))
-                    or self._mt5.get_symbol_spec(mapped.broker_symbol, defn.canonical) != spec):
-                raise ConnectionError("Account, portfolio, controls or quote changed during preflight")
-        except ConnectionError as exc:
-            with self._repo.connection() as conn:
-                conn.execute("DELETE FROM entry_intents WHERE trade_id=?", (trade_id,))
-            return ExecutionOutcome(False, None, None, 0., None, -1, str(exc))
+            raise EntryBlocked("INTENT_CONFLICT", "Duplicate or unresolved entry intent")
 
-        # 11. order_send()
         before_send = perf_counter()
+        final_check_passed = False
+
+        def final_check():
+            nonlocal before_send, final_check_passed
+            self._final_entry_check(
+                signal, mapped, now_utc, now, allowed, account, open_positions,
+                snapshot, reference.quote, audit,
+            )
+            final_check_passed = True
+            before_send = perf_counter()
+
         try:
-            result = self._mt5.order_send(request)
+            result = self._mt5.order_send(request, expected_account=account, before_submit=final_check)
         except Exception as exc:
+            if not final_check_passed:
+                # The adapter runs final validation before it can submit the request.
+                self._release_intent(trade_id)
+                raise
             self._state(trade_id, "UNCERTAIN")
-            return ExecutionOutcome(False, None, None, 0., None, -1, f"Order status uncertain: {exc}")
+            raise EntryBlocked("SEND_UNCERTAIN", f"Order status uncertain: {exc}") from exc
+        audit["order_send"] = {
+            **(result.raw or {}), "retcode": result.retcode, "comment": result.comment,
+            "order": result.order, "deal": result.deal, "volume": result.volume, "request_id": result.request_id,
+        }
         send_ms = (perf_counter() - before_send) * 1000
         exec_ok = result.retcode in (TRADE_RETCODE_DONE, TRADE_RETCODE_DONE_PARTIAL) and result.order > 0
 
-        definitive_rejection = result.retcode in {10004, 10006, 10013, 10014, 10015, 10016, 10017,
-                                                 10018, 10019, 10020, 10021, 10030}
-        self._state(trade_id, "REJECTED" if definitive_rejection else "UNCERTAIN", result)
+        confirmed_no_fill = not (result.order or result.deal or result.volume)
+        local_rejection = result.raw.get("local_rejection")
+        definitive_rejection = confirmed_no_fill and bool(result.raw) and result.retcode in DEFINITIVE_REJECTION_CODES
+        retryable = definitive_rejection and result.retcode in RETRYABLE_SEND_CODES
+        retry = retryable and audit["attempt"] < audit["max_attempts"]
+        if not (retry or local_rejection):
+            self._state(trade_id, "REJECTED" if definitive_rejection else "UNCERTAIN", result)
         # 12. Verify actual broker execution
         verified_pos = None
         if exec_ok:
             try:
                 positions = self._mt5.get_positions(symbol=mapped.broker_symbol, magic=self.settings.mt5.magic_number)
             except ConnectionError:
-                return ExecutionOutcome(False, None, None, 0., None, result.retcode, "Fill verification unavailable")
+                raise EntryBlocked("FILL_UNVERIFIED", "Fill verification unavailable", retcode=result.retcode)
             tickets = {result.order}
             if result.deal and not any(p.ticket == result.order for p in positions):
                 now = now_utc or datetime.now(timezone.utc)
@@ -376,17 +605,22 @@ class OrderExecutor:
                     "raw": {**result.raw, "execution_quality": execution_quality(send_ms=send_ms)},
                 }
             )
-            return ExecutionOutcome(
-                False, None, None, 0.0, None, result.retcode,
+            if retry or local_rejection:
+                self._release_intent(trade_id)
+            raise EntryBlocked(
+                local_rejection or ("ORDER_SEND_REJECTED" if definitive_rejection else "SEND_UNCERTAIN"),
                 f"order_send {result.retcode}: {result.comment}",
+                retryable=retryable, retcode=result.retcode,
             )
 
         # 13. Record trade in SQLite before execution audit row (satisfies FK)
         if (not verified_pos or verified_pos.volume <= 0 or verified_pos.price_open <= 0
                 or verified_pos.volume > risk_res.volume + 1e-8
                 or any(p.ticket == verified_pos.ticket for p in open_positions)):
-            return ExecutionOutcome(False, None, None, 0., None, result.retcode,
-                                    "Unverified fill, further entries locked pending reconciliation")
+            raise EntryBlocked(
+                "FILL_UNVERIFIED", "Unverified fill, further entries locked pending reconciliation",
+                retcode=result.retcode,
+            )
         actual_ticket = verified_pos.ticket
         actual_price = verified_pos.price_open
         actual_volume = verified_pos.volume

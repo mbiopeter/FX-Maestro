@@ -507,18 +507,34 @@ class MT5Client:
                 return False, -1, f"Projected margin level {level:.1f}% below minimum {min_projected_margin_level:.1f}%"
         return retcode == 0, retcode, comment
 
-    def order_send(self, request: dict[str, Any]) -> OrderSendResultData:
+    def order_send(
+        self, request: dict[str, Any], *, expected_account: AccountInfoData | None = None,
+        before_submit: Callable[[], None] | None = None,
+    ) -> OrderSendResultData:
         with _MUTATION_LOCK:
-            return self._send_locked(request)
+            if before_submit is not None:
+                before_submit()
+            return self._send_locked(request, expected_account=expected_account)
 
-    def _send_locked(self, request):
+    def _send_locked(self, request, *, expected_account=None):
         account = self.get_account_info()
         if (not account or not account.trade_allowed or account.trade_mode not in (0, 2)
                 or (self._order_mode and TradingMode.for_account(account.is_real) != self._order_mode())
                 or (account.is_real and os.getenv("FX_MAESTRO_LIVE_ACCOUNT") != f"{account.server}/{account.login}")):
             message = "SAFETY BLOCK: MT5 account unavailable, disabled, mismatched or unauthorized."
             logger.warning(message)
-            return OrderSendResultData(retcode=10017, deal=0, order=0, volume=0.0, price=0.0, comment=message)
+            return OrderSendResultData(
+                retcode=10017, deal=0, order=0, volume=0.0, price=0.0, comment=message,
+                raw={"local_rejection": "ACCOUNT_AUTHORIZATION"},
+            )
+        if expected_account is not None and account != expected_account:
+            return OrderSendResultData(
+                retcode=10017, deal=0, order=0, volume=0.0, price=0.0,
+                comment="Account state changed at broker submission",
+                raw={"local_rejection": "ACCOUNT_CHANGED",
+                     "account_fields_changed": [key for key, value in vars(account).items()
+                                                if value != getattr(expected_account, key)]},
+            )
         res = self._backend.order_send(request)
         if res is None:
             code, msg = self._backend.last_error()
@@ -537,6 +553,9 @@ class MT5Client:
                 "order": int(getattr(res, "order", 0)),
                 "volume": float(getattr(res, "volume", 0.0)),
                 "price": float(getattr(res, "price", 0.0)),
+                "bid": float(getattr(res, "bid", 0.0)),
+                "ask": float(getattr(res, "ask", 0.0)),
+                "retcode_external": int(getattr(res, "retcode_external", 0)),
                 "comment": str(getattr(res, "comment", "")),
             },
         )

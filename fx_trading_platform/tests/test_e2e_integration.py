@@ -139,6 +139,19 @@ def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path, monkeyp
         assert json.loads(signal["evidence_json"])["historical_learning"]["defer"]
 
     # 6-14: Analyze D1..M1, combine intelligence, generate BUY signal, screenshots, risk pass, DEMO execute, persist
+    check = backend.order_check
+    gold_checks = []
+
+    def move_gold_quote(request):
+        if request["symbol"] == "XAUUSDm":
+            gold_checks.append(request["price"])
+            if len(gold_checks) == 1:
+                tick = backend._ticks["XAUUSDm"]
+                tick.ask = round(tick.ask + .001, 3)
+                tick.bid = round(tick.bid + .001, 3)
+        return check(request)
+
+    monkeypatch.setattr(backend, "order_check", move_gold_quote)
     cycle1 = orch.run_cycle(now_utc=now, instruments_limit=["EURUSD", "GBPUSD", "XAUUSD"])
     assert cycle1.mt5_connected is True
     assert cycle1.instruments_scanned == 3
@@ -155,6 +168,11 @@ def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path, monkeyp
     assert len(analysis["scenarios"]) == 3
     assert analysis["score"] > 0
     assert analysis["execution_outcome"].startswith("Executed ticket")
+    assert len(gold_checks) == 2 and gold_checks[1] - gold_checks[0] == pytest.approx(.001)
+    evidence = json.loads(orch.repository.get_signal(gold_trade["signal_id"])["evidence_json"])
+    first, second = evidence["execution_attempts"]
+    assert first["reason"] == "QUOTE_REFRESH_REQUIRED"
+    assert second["setup_revalidated"] and second["status"] == "EXECUTED"
     from fx_trading_platform.financial_engineering.experience import policy_version
     assert analysis["experience"] == {
         "assessment": "COLLECTING", "trades": 0, "decision_days": 0, "defer": False,
