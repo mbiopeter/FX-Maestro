@@ -17,6 +17,7 @@ build/
 .env.local
 *.pem
 *.key
+*.backup.key.lock
 
 # Trading Data, DBs, Logs & Generated Outputs
 *.db
@@ -27,6 +28,7 @@ build/
 *.db.engine.lock
 *.db.cycle.lock
 *.db.terminal.lock
+*.fxbackup
 logs/
 *.log
 fx_trading_platform/logs/

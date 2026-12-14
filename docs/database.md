@@ -41,7 +41,21 @@ Base DDL runs on initialization. Financial and management extensions run under a
 
 ## Backup and restore
 
-Stop all launchers and writers. Verify broker protection independently. Make a separate private backup of configuration, screenshots and logs. The following Python example uses SQLite's online backup API on an existing source database and refuses an existing destination. Adjust both paths to your installation.
+Use **Settings → Data Backup & Restore** to move the database between computers. The `.fxbackup` file carries trading and signal history, management records and intents, recorded performance data, historical intelligence, learning records, saved database configuration, and their relationships. It also retains supported archive tables if they exist. The destination applies its own schema migrations.
+
+1. On the source, enter and confirm a strong passphrase of at least 16 characters, then select **Create backup** and **Download backup**. Save the source fingerprint shown in Settings separately from the file. Keep the passphrase somewhere private.
+2. Use the same FX-Maestro release on the destination. For a full migration, start with a fresh database and open the dashboard before connecting it to MT5. The dashboard-only launcher is `python -m fx_trading_platform.main --dashboard`. Use the terminal's configured Python environment, including the Wine environment if applicable.
+3. Upload the file under **Restore database**, then enter the saved source fingerprint and passphrase. Select **Validate backup**. The summary counts new, identical, and conflicting records and shows compatibility or integrity issues. Identical records are skipped. Changed rows sharing a primary key or business identifier, such as a broker ticket or market bar, block the import. Use an empty destination if you need to restore a snapshot containing different versions of existing records.
+4. Select **Restore validated backup**. FX-Maestro rechecks the destination, creates an encrypted safety backup beside the database in the `backups` folder, then applies all records in one transaction. A failed transaction rolls back. Save the safety backup's source fingerprint if you keep that file. It uses the passphrase entered for this restore. Restore the safety file into a fresh database to recover the exact pre-restore snapshot, subject to the same credential filtering.
+5. Configure local credentials and paths on the new machine. Review the broker account, open trades, pending intents, receipts, and risk locks against broker history before starting the engine. For a migration with live positions, stop the old engine and verify broker-side protection before exporting.
+
+The backup includes screenshot records and file references. Copy screenshot image files separately if you want to keep them. Environment files, on-disk logs, broker passwords, API tokens and other authentication secrets are outside the portable backup. FX-Maestro filters credential fields and recognized secret values from database configuration and diagnostics. Broker account binding remains part of the ledger and is needed to reconcile trades and risk locks.
+
+AES-256-GCM authenticates and encrypts the database with a per-file key derived from the passphrase using scrypt. Each source signs backups with its locally generated Ed25519 key. The separately saved fingerprint pins the trusted source's public key on the destination. Only use a fingerprint obtained directly from an installation you trust. A file can travel between Windows, Linux and macOS without the original computer or its signing key. Losing the passphrase prevents recovery. The dashboard accepts files up to 200 MiB, with a 512 MiB unpacked database document limit. [Authenticated encryption](https://cryptography.io/en/stable/hazmat/primitives/aead/) · [Ed25519 signing](https://cryptography.io/en/stable/hazmat/primitives/asymmetric/ed25519/)
+
+### Private SQLite copy for maintenance
+
+For low-level maintenance, stop all launchers and writers. Verify broker protection independently. Keep configuration, screenshots and logs in a separate private copy. The following example uses SQLite's online backup API and refuses an existing destination. Keep this raw database copy private because it has no FX-Maestro encryption or credential filtering.
 
 ```python
 import sqlite3

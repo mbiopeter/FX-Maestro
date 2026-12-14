@@ -447,15 +447,20 @@ def initialize_database(db_path: Path) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path), timeout=30.0)
     try:
-        conn.executescript(SCHEMA_SQL)
-        conn.executescript(
-            "BEGIN IMMEDIATE;\n" + INTELLIGENCE_MIGRATION + RESEARCH_MIGRATION + THESIS_MIGRATION + REVIEW_MIGRATION
-            + AVAILABILITY_MIGRATION
-            + POSITION_INTELLIGENCE_MIGRATION + EXPERIENCE_MIGRATION + PERFORMANCE_MIGRATION
-        )
-        conn.executemany(
-            "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)", ((v,) for v in range(1, SCHEMA_VERSION + 1)),
-        )
-        conn.commit()
+        install_schema(conn)
     finally:
         conn.close()
+
+
+def install_schema(conn: sqlite3.Connection) -> None:
+    """Install the application's schema on a new or existing connection."""
+    conn.executescript(SCHEMA_SQL)
+    conn.executescript(
+        "BEGIN IMMEDIATE;\n" + INTELLIGENCE_MIGRATION + RESEARCH_MIGRATION + THESIS_MIGRATION + REVIEW_MIGRATION
+        + AVAILABILITY_MIGRATION
+        + POSITION_INTELLIGENCE_MIGRATION + EXPERIENCE_MIGRATION + PERFORMANCE_MIGRATION
+    )
+    conn.executemany(
+        "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)", ((v,) for v in range(1, SCHEMA_VERSION + 1)),
+    )
+    conn.commit()

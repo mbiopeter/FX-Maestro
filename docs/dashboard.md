@@ -52,6 +52,8 @@ Inspect saved trades and the associated signal, execution, management history, a
 
 Review the enabled strategies, signal thresholds, position management, and portfolio risk limits. Apply changes from the relevant panel.
 
+Use **Data Backup & Restore** to export the encrypted database or preview and restore a backup from another computer. [Backup and restore guide](database.md#backup-and-restore)
+
 ## Controls
 
 ![Controls showing trading engine actions and system diagnostics](screenshots/controls.webp)

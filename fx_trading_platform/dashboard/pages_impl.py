@@ -829,13 +829,20 @@ def _render_open_positions(
 
 
 def _page_configuration(st: Any, orch: TradingOrchestrator) -> None:
+    from fx_trading_platform.dashboard.backup_settings import render_backup_settings
+
+    if st.session_state.pop("backup_reload_settings", False):
+        orch.reload_analysis_settings()
+        for key in list(st.session_state):
+            if key.startswith(("strategy_enabled_", "strategy_period_")):
+                del st.session_state[key]
     settings = orch.settings
     st.subheader("System Configuration")
     st.caption(
         f"Mode {settings.trading_mode.value} | Orders require a matching MT5 account type"
     )
-    risk_tab, strategy_tab, management_tab, news_tab, runtime_tab = st.tabs(
-        ["Portfolio Risk", "Strategies", "Trade Management", "News & Sessions", "Runtime"]
+    risk_tab, strategy_tab, management_tab, news_tab, runtime_tab, backup_tab = st.tabs(
+        ["Portfolio Risk", "Strategies", "Trade Management", "News & Sessions", "Runtime", "Data Backup & Restore"]
     )
     with risk_tab:
         _risk_settings(st, orch)
@@ -870,6 +877,8 @@ def _page_configuration(st: Any, orch: TradingOrchestrator) -> None:
             ))
         )
         st.caption(f"Database: {settings.resolved_db_path}")
+    with backup_tab:
+        render_backup_settings(st, orch)
 
 
 def _strategy_settings(st: Any, orch: TradingOrchestrator) -> None:

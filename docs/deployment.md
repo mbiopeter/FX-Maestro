@@ -108,7 +108,7 @@ The build creates `dist\FX-Maestro-Setup.exe` with Python and the application de
 
 Rebuild after editing the source and run the new EXE over the installed copy. Setup stops the service and points it at the new release. For manual startup, start the service again after updating. For either startup mode, confirm that the desktop opens and **Controls** shows the expected account and trading mode.
 
-The installed configuration, database, screenshots and logs live under `%ProgramData%\FX-Maestro` by default. Updates and uninstall preserve that folder. To migrate from a source checkout, stop both copies, copy the source `.env` into the installed data directory, copy the contents of `fx_trading_platform\data` into its `data` subfolder, and review any absolute paths in the configuration before restarting.
+The installed configuration, database, screenshots and logs live under `%ProgramData%\FX-Maestro` by default. Updates and uninstall preserve that folder. To migrate from a source checkout, use **Settings → Data Backup & Restore** before starting the destination engine. Configure credentials and machine-specific paths locally and copy any screenshot image files you need. [Backup and restore guide](database.md#backup-and-restore)
 
 ### Import closed trades from the browser
 

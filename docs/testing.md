@@ -29,6 +29,7 @@ In an activated environment run the relevant checks first. The chart test uses N
 python -m pytest -q fx_trading_platform/tests/test_signals_risk_execution.py
 python -m pytest -q fx_trading_platform/tests/test_trade_management_recovery.py
 python -m pytest -q fx_trading_platform/tests/test_financial_migrations.py
+python -m pytest -q fx_trading_platform/tests/test_database_backup.py
 python -m pytest -q fx_trading_platform/tests/test_performance.py
 node --test fx_trading_platform/tests/test_trade_chart.mjs
 ```
