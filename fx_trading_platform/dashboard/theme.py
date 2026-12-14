@@ -30,6 +30,8 @@ SHELL_CSS = """
     [data-baseweb="popover"], [data-baseweb="popover"] *,
     [data-baseweb="menu"], [data-baseweb="menu"] * { border-radius: 0 !important; }
     [data-testid="stMainBlockContainer"] { padding: 0 .55rem 2.2rem; max-width: none; }
+    /* Streamlit dims the previous values while a refresh is in flight. */
+    .stApp [data-testid="stElementContainer"][data-stale="true"] { opacity: 1 !important; }
     .st-key-terminal_chrome,
     [data-testid="stLayoutWrapper"]:has(> .st-key-terminal_chrome) {
         position: sticky;
