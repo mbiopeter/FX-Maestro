@@ -1,12 +1,12 @@
 # Dashboard field guide
 
-The screenshots are existing captures. Market values and available controls depend on the release, selected ledger and connection. A green service status alone does not imply a usable calendar or an authorized account.
+The screenshots show the current dashboard with synthetic DEMO data. Market values and available controls depend on the selected ledger and broker connection. Verify calendar coverage and account authorization separately in **Controls**.
 
 ## Overview
 
 ![Overview showing the price workspace and account summary](screenshots/overview.webp)
 
-Check account and portfolio metrics, select an instrument and chart interval, and read the status strip for MT5 connectivity and the next scheduled scan.
+Check account and portfolio metrics and read the status strip for MT5 connectivity and the next scheduled scan. The Price Chart opens on the instrument of the first open position with a broker mapping. If there is no such position, it opens on the first mapped instrument. Picking another instrument keeps that selection during dashboard refreshes.
 
 Select **Full screen** on the Price Chart to open TradingView with its drawing tools and indicators. The expanded chart uses TradingView market data, which may differ from your broker's quotes. To return to the broker chart, select the collapse icon just left of the camera. On phones, look beside **Menu** in the top bar.
 
@@ -26,8 +26,6 @@ Filter the recorded decisions and open a signal to inspect the score, strategy, 
 
 ![Intelligence showing the weekly economic calendar and financial news](screenshots/intelligence.webp)
 
-The calendar image uses synthetic demo events and news.
-
 Review the news and economic calendar, currency strength, and financial research. Check availability before interpreting an empty feed.
 
 ## Positions
@@ -38,7 +36,9 @@ Review tracked exposure, position charts, current stops and targets, and managem
 
 ## Performance
 
-Compare closed trades, observed signal accuracy, broker execution, and confirmed SL/TP actions in a single DEMO or LIVE ledger. Filter by UTC dates, instrument, lead strategy, session and direction. Explore realized P&L, account equity, drawdown and periodic returns in the interactive charts. See the [metric definitions and filter rules](performance.md).
+![Performance showing the DEMO filters, executed-trade metrics, cumulative P&L and drawdown](screenshots/performance.webp)
+
+Choose a DEMO or LIVE ledger, then filter by UTC date range, instrument, strategy, session and direction. Use **Executed trades** for realized P&L, account equity, drawdown and periodic returns. Open **Signal accuracy**, **Execution quality** or **SL / TP management** for the corresponding records. [Metric definitions and filter rules](performance.md)
 
 ## Journal
 
@@ -48,11 +48,15 @@ Inspect saved trades and the associated signal, execution, management history, a
 
 ## Settings
 
-![Settings showing strategy and risk configuration](screenshots/settings.webp)
+![Settings showing the Portfolio Risk tab and its configuration fields](screenshots/settings.webp)
 
 Review the enabled strategies, signal thresholds, position management, and portfolio risk limits. Apply changes from the relevant panel.
 
-Use **Data Backup & Restore** to export the encrypted database or preview and restore a backup from another computer. [Backup and restore guide](database.md#backup-and-restore)
+### Data backup and restore
+
+![Data Backup & Restore showing the export passphrase fields and the backup file, fingerprint and passphrase fields for restore](screenshots/backup.webp)
+
+In **Settings → Data Backup & Restore**, create an encrypted `.fxbackup` and save the source fingerprint separately. On the destination, upload the file and enter the fingerprint and passphrase. **Validate backup** previews new records, duplicates, conflicts and compatibility issues before you restore. [Backup and restore guide](database.md#backup-and-restore)
 
 ## Controls
 

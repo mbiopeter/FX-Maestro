@@ -23,11 +23,11 @@ FX-Maestro is a Python workstation for analyzing foreign exchange and Gold, mana
 
 ## Workstation
 
-| Overview | Market intelligence |
+| Overview | Performance analytics |
 | --- | --- |
-| ![Dashboard overview](docs/screenshots/overview.webp) | ![Market intelligence](docs/screenshots/intelligence.webp) |
+| ![Dashboard overview with an open position and its instrument selected in the price chart](docs/screenshots/overview.webp) | ![Performance analytics showing trade metrics and cumulative P&L](docs/screenshots/performance.webp) |
 
-[Explore the dashboard](docs/dashboard.md) for controls, positions, performance and journal views. Captures illustrate the interface and may differ from your revision.
+Performance compares closed trades, signal accuracy, execution quality and stop-loss and take-profit management in a DEMO or LIVE ledger. Settings can export an encrypted database backup and validate it before restoring. The screenshots use synthetic DEMO data. [Dashboard guide](docs/dashboard.md) · [Backup and restore](docs/database.md#backup-and-restore)
 
 ## Quick start
 

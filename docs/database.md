@@ -43,6 +43,8 @@ Base DDL runs on initialization. Financial and management extensions run under a
 
 Use **Settings → Data Backup & Restore** to move the database between computers. The `.fxbackup` file carries trading and signal history, management records and intents, recorded performance data, historical intelligence, learning records, saved database configuration, and their relationships. It also retains supported archive tables if they exist. The destination applies its own schema migrations.
 
+[See the export and restore controls in the dashboard guide.](dashboard.md#data-backup-and-restore)
+
 1. On the source, enter and confirm a strong passphrase of at least 16 characters, then select **Create backup** and **Download backup**. Save the source fingerprint shown in Settings separately from the file. Keep the passphrase somewhere private.
 2. Use the same FX-Maestro release on the destination. For a full migration, start with a fresh database and open the dashboard before connecting it to MT5. The dashboard-only launcher is `python -m fx_trading_platform.main --dashboard`. Use the terminal's configured Python environment, including the Wine environment if applicable.
 3. Upload the file under **Restore database**, then enter the saved source fingerprint and passphrase. Select **Validate backup**. The summary counts new, identical, and conflicting records and shows compatibility or integrity issues. Identical records are skipped. Changed rows sharing a primary key or business identifier, such as a broker ticket or market bar, block the import. Use an empty destination if you need to restore a snapshot containing different versions of existing records.
