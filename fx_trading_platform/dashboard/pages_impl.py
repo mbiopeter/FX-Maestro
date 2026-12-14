@@ -208,21 +208,18 @@ def render_dashboard(orch: TradingOrchestrator) -> None:
     render_stream(st, orch.stream)
     render = pages[page or "Overview"]
 
-    if page in (None, "Overview", "Markets", "Positions"):
-        @st.fragment(run_every=refresh_seconds)
-        def live_page() -> None:
-            with loading_page(st, page or "Overview"):
-                if render is _page_overview:
-                    render(st, orch, build_overview_metrics(orch))
-                else:
-                    render(st, orch)
-                    render_financial_section(st, orch, page)
-
-        live_page()
-    else:
-        with loading_page(st, page):
+    def render_page() -> None:
+        if render is _page_overview:
+            render(st, orch, build_overview_metrics(orch))
+        else:
             render(st, orch)
             render_financial_section(st, orch, page)
+
+    with loading_page(st, page or "Overview"):
+        if page in (None, "Overview", "Markets", "Positions"):
+            st.fragment(run_every=refresh_seconds)(render_page)()
+        else:
+            render_page()
 
     @st.fragment(run_every=1)
     def status_bar() -> None:
