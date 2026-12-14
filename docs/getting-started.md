@@ -71,7 +71,6 @@ Pass one action to [main.py](../fx_trading_platform/main.py) with `python -m fx_
 | `--dashboard` | Separate Streamlit interface, no shared terminal bootstrap. Controls can start trading. Restrict network access. |
 | `--run --interval 240 --mode DEMO` | Continuous engine only. The CLI interval defaults to 60 seconds. |
 | `--once --mode DEMO` | **Order-capable** single cycle, including management |
-| `--backtest XAUUSD --mode DEMO` | Initialize broker mapping, run chronological replay and print JSON |
 | `--healthcheck --mode DEMO` | Initialize and print health without a trading cycle |
 
 Omitting the mode from `--terminal` follows the signed-in account and clears configured login fields for the connection. Linux Wine also follows it for unqualified `--run` and `--healthcheck`. With no arguments `run.sh` chooses `--terminal` on Linux and explicitly selects DEMO on macOS. Running the Python module without flags initializes and prints health. Always restart after switching accounts. Read [LIVE authorization](security.md) before any real-account connection.

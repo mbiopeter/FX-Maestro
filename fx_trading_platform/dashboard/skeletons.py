@@ -45,13 +45,11 @@ def skeleton_markup(kind):
         "Signals": title + control + _table(7) + _panel(_cards(4) + _collapsed() * 3),
         "Intelligence": title + control + _collapsed() + _panel(_line("45%") + _table(7)),
         "Positions": title + _table(5) + control + _chart(420) + _collapsed(),
-        "Performance": title + control + _cards(8) + '<div class="skeleton-split">' + _table(3) + _table(3) + '</div>' + control + _collapsed(),
+        "Performance": title + control + control + _cards(9) + _chart(320) + _chart(230),
         "Journal": title + control + _table(7) + control + _chart(350) + _collapsed() * 2,
         "Settings": title + control + _panel(_cards(4) + _table(4)) + _collapsed() * 3,
         "Controls": title + _cards(5) + _panel(control + _line("70%")) + _collapsed() * 3,
         "chart": _chart(330),
-        "backtest": _panel(title + _cards(6) + _collapsed() * 3) + _chart(280),
-        "comparison": _collapsed(),
     }
     body = layouts.get(kind, layouts["Overview"])
     return f'<div class="terminal-skeleton" data-skeleton-kind="{escape(kind, quote=True)}" role="status" aria-label="Loading {escape(kind, quote=True)}"><span class="skeleton-sr">Loading {escape(kind)}…</span>{body}</div>'

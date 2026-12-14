@@ -38,9 +38,7 @@ Review tracked exposure, position charts, current stops and targets, and managem
 
 ## Performance
 
-![Performance showing the historical backtest controls](screenshots/performance.webp)
-
-Review execution and performance metrics. Select an instrument and run a causal historical backtest to inspect training, validation, and test results.
+Compare closed trades, observed signal accuracy, broker execution, and confirmed SL/TP actions in a single DEMO or LIVE ledger. Filter by UTC dates, instrument, lead strategy, session and direction. Explore realized P&L, account equity, drawdown and periodic returns in the interactive charts. See the [metric definitions and filter rules](performance.md).
 
 ## Journal
 
@@ -65,6 +63,6 @@ Start, pause, resume, or stop scheduled scans and review diagnostics. The emerge
 1. Check Controls for mode, engine status and connection. Inspect Intelligence for account locks, calendar coverage and pending intents.
 2. Match the Signals record by instrument, timestamp and signal ID. Compare its approval threshold, structural levels and M5 reclaim with the Director's advisory opinion. A BUY or SELL is a candidate.
 3. Look for the execution outcome and linked ticket. Compare the broker position with Positions. If exposure is unknown follow [recovery](order-execution.md#restart-recovery).
-4. For closed trades use Journal to compare net R, management actions and sampled excursions. Use Performance to select a single ledger. Hypothetical setups, replay and broker outcomes have different cost assumptions.
+4. For closed trades use Journal to compare net R, management actions and sampled excursions. Use Performance to inspect recorded results for a single ledger. Intelligence holds historical setup evidence and score calibration.
 
 [Documentation index](README.md)

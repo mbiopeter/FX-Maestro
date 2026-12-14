@@ -70,34 +70,14 @@ def entry_experience(
             "defer": mode in EXECUTION_MODES and enabled and lesson.assessment == "CAUTION" and score < adjusted}
 
 
-def summarize_exit_lessons(rows: Iterable[dict]) -> list[dict]:
-    grouped = defaultdict(list)
-    for row in rows:
-        grouped[(row.get("Symbol", "Unknown"), row["Strategy"], row["Comparison"])].append(row)
-    summaries = []
-    for (symbol, strategy, action), comparable in sorted(grouped.items()):
-        outcomes = [row["24h original bracket outcome"] for row in comparable]
-        differences = [row["Hold minus exit (account currency)"] for row in comparable
-                       if row["Hold minus exit (account currency)"] is not None]
-        summaries.append({
-            "Symbol": symbol, "Strategy": strategy, "Exit": action,
-            "Target reached first": outcomes.count("Original target first"),
-            "Stop reached first": outcomes.count("Original stop first"),
-            "Unresolved or ambiguous": len(comparable) - len(differences),
-            "Mean hold minus exit": round(mean(differences), 2) if differences else None,
-        })
-    return summaries
-
-
-def policy_version(settings, *, baseline=False):
+def policy_version(settings):
     """Fingerprint the actual decision settings, excluding observation-only controls."""
     import hashlib
     import json
-    from fx_trading_platform.financial_engineering.optimization import configuration_baseline
-
-    document = configuration_baseline(settings)
-    if not baseline:
-        document["direction_policy"] = "intraday-v1"
+    document = {key: getattr(settings, key).model_dump(mode="json") for key in (
+        "signals", "trade_management", "risk", "sessions", "news",
+    )}
+    document["direction_policy"] = "intraday-v1"
     document["trade_management"] = {k: v for k, v in document["trade_management"].items()
                                     if not k.startswith("runner_") and k != "review_horizon_hours"}
     return "entry-v1/" + hashlib.sha256(json.dumps(document, sort_keys=True).encode()).hexdigest()[:16]
@@ -173,44 +153,6 @@ def similar_experience(rows, as_of, mode, policy, strategy, symbol, regime, cont
                 expectancy=edge.expectancy, interval=edge.expectancy_interval_95, mean_capture=edge.mean_capture,
                 examples=[r.trade_id for r in sorted(selected, key=lambda r: r.outcome_at, reverse=True)[:5]],
                 exceptional_moves=sum(r.mfe_r is not None and r.mfe_r >= 3 for r in selected))
-
-
-def management_lessons(results):
-    """Compare identical initial risk and fill paths. Keep censored trades visible."""
-    from fx_trading_platform.financial_engineering.quantitative import paired_daily_interval
-
-    base = results["Dynamic"].trades
-    comparisons = []
-    pairs = []
-    for name, result in results.items():
-        if name == "Dynamic":
-            continue
-        groups = defaultdict(list)
-        for original, candidate in zip(base, result.trades, strict=True):
-            def fill(trade):
-                return (trade.symbol, trade.strategy_name, trade.direction, trade.entry_time, trade.entry_price,
-                        trade.volume, trade.sl_price, trade.management_history[0].get("initial_target"))
-            if fill(original) != fill(candidate):
-                raise ValueError("Mismatched policy comparison fill")
-            regime = original.analysis.regime.primary if original.analysis else "UNKNOWN"
-            day = datetime.fromisoformat(original.entry_time).astimezone(timezone.utc).date().isoformat()
-            censored = "END_OF_DATA" in (original.exit_reason, candidate.exit_reason)
-            row = dict(policy=name, strategy=original.strategy_name, regime=regime, entry=original.entry_time,
-                       direction=original.direction, baseline_r=original.r_multiple, candidate_r=candidate.r_multiple,
-                       baseline_exit=original.exit_reason, candidate_exit=candidate.exit_reason, censored=censored)
-            pairs.append(row)
-            groups[(original.strategy_name, regime)].append((day, row))
-        for (strategy, regime), rows in groups.items():
-            reference, variant = defaultdict(float), defaultdict(float)
-            for day, row in rows:
-                reference[day] += row["baseline_r"]
-                variant[day] += row["candidate_r"]
-            paired = paired_daily_interval(reference, variant)
-            comparisons.append({"Policy": name, "Strategy": strategy, "Regime": regime, "Matched": len(rows),
-                                "End of history": sum(r["censored"] for _, r in rows),
-                                "Dates": paired["days"], "Mean daily ΔR": paired["mean_delta"],
-                                "95% block interval": paired["interval"], "Status": "Exploratory"})
-    return {"pairs": pairs, "groups": comparisons}
 
 
 def compare_account_evidence(source, target, *, mode, policy, strategy, symbol, regime, cutoff, as_of):

@@ -3,7 +3,8 @@
 | Page | Evidence |
 | --- | --- |
 | **Intelligence** | Select an analyzed instrument to see the regime, bullish and bearish narratives, attributable macro observations, scenario levels, strategy cohort evidence, and the Director’s recommendation beside the SignalEngine decision. |
-| **Performance** | Open **Quantitative research and execution quality** for research cohorts, walk-forward calibration, broker execution telemetry, and controlled optimization. Select the DEMO, LIVE, or BACKTEST research ledger. |
+| **Performance** | Inspect recorded trade results, signal accuracy, execution telemetry and confirmed SL/TP outcomes in the DEMO or LIVE ledger. |
+| **Intelligence → Historical learning and calibration** | Open historical cohorts, setup lessons, shadow observations and chronological score calibration for the selected ledger. |
 | **Positions** | **Open position thesis health** shows the last recorded state for bot-managed positions. |
 | **Journal** | **Post-trade reviews** shows the original thesis, entry and exit evidence, realized net P&L and R, execution quality, and recorded management actions. |
 

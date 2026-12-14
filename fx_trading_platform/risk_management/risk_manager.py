@@ -198,7 +198,7 @@ class PortfolioRiskManager:
         account: AccountInfoData,
         open_positions: list[PositionInfoData],
         now_utc: datetime | None = None,
-        *, broker=None, replay_cost_per_lot=0.,
+        *, broker=None,
     ) -> RiskValidationResult:
         """Centralized pre-execution risk validation."""
         dt = now_utc or datetime.now(timezone.utc)
@@ -270,7 +270,6 @@ class PortfolioRiskManager:
                                                spec.volume_min, signal.entry_price, signal.sl_price,
                                                self.risk) / spec.volume_min if broker else (
                 abs(signal.entry_price - signal.sl_price) / spec.trade_tick_size * spec.trade_tick_value
-                + replay_cost_per_lot
             )
         except ValueError as exc:
             return RiskValidationResult(False, 0., 0., 0., [str(exc)])

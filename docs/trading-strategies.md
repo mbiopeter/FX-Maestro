@@ -46,22 +46,10 @@ Condition keys refer to local technical labels. T includes ordinary and strong b
 | `sessionbreak` opening range | M15 / 4 / T R B | First close above complete opening range beginning 07:00 UTC | First close below it | Breakout bar | Requires continuous M15 history and bar start before 12:00 UTC. Fixed UTC window does not follow DST |
 | `hastoch` Heikin-Ashi and stochastic | M15 / 14 / T R V B | Red to green synthetic body and K crosses above three-bar D from prior K ≤20 | Green to red and K crosses below D from prior K ≥80 | Two-bar extreme | Combines smoothing and momentum. Synthetic prices cannot be used as fills |
 
-## Replay families
+## Strategy attribution
 
-The [experimental selector](../fx_trading_platform/backtesting/selection.py) groups triggers by the evidence they use. These families serve a different purpose from dashboard categories. Existing per-strategy eligibility still applies.
+Performance attributes each closed position or approved signal to its recorded lead strategy. Strategies may use shared indicators or structure, and observed cohorts can overlap in market conditions. See [Performance](performance.md).
 
-| Family | IDs |
-|---|---|
-| Trend | trend_following, trendpull, emacross |
-| Breakout | breakout_retest, donchian, retest, squeeze, nr7, sessionbreak |
-| Level | support_resistance, supply_demand, setforget |
-| Turn | reversal_trading, failbreak, ict, smc |
-| Oscillator | rsi2, bbrevert, hastoch |
-
-Names alone do not establish independence. For example, SMC and supply/demand both depend on structural levels. A trend-following setup and RSI2 both use momentum. Neither pair earns extra credit. The [implementation report](selection-research.md) describes limitations and evidence requirements.
-
-## Research status
-
-Optional strategies become order-capable when enabled. This differs from the Director's advisory regime selection, [shadow experiments](quantitative-learning.md) and [replay-only variants](backtesting.md). Keep experiments isolated. An enabled strategy, positive cohort or validated calibration model is not evidence of profitable future trades.
+Optional strategies become order-capable when enabled. The Director’s regime selection and [shadow observations](quantitative-learning.md) are advisory. An enabled strategy, positive cohort or validated calibration model is not evidence of profitable future trades.
 
 [Documentation index](README.md)

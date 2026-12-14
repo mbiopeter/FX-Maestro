@@ -136,15 +136,7 @@ SHELL_CSS = """
     .st-key-terminal_page_frame:has(.st-key-terminal_page_loading .terminal-skeleton)
     .st-key-terminal_page_content,
     .st-key-terminal_page_frame:has(.st-key-terminal_page_loading .terminal-skeleton)
-    .st-key-terminal_page_content *,
-    .st-key-terminal_page_frame:has(.terminal-skeleton[data-skeleton-kind="comparison"])
-    .st-key-entry_comparison_result,
-    .st-key-terminal_page_frame:has(.terminal-skeleton[data-skeleton-kind="comparison"])
-    .st-key-entry_comparison_result *,
-    .st-key-terminal_page_frame:has(.terminal-skeleton[data-skeleton-kind="backtest"])
-    .st-key-backtest_result,
-    .st-key-terminal_page_frame:has(.terminal-skeleton[data-skeleton-kind="backtest"])
-    .st-key-backtest_result * { visibility: hidden !important; }
+    .st-key-terminal_page_content * { visibility: hidden !important; }
     .skeleton-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     .skeleton-line { display: block; max-width: 100%; background: var(--line, #a9a2b7); opacity: .5; }
     .skeleton-panel { min-width: 0; display: grid; align-content: start; gap: .55rem; padding: .65rem;
@@ -243,19 +235,7 @@ SHELL_CSS = """
     [data-testid="stLayoutWrapper"]:has(> :is(.st-key-calendar_scroll, .st-key-news_scroll)) {
         overscroll-behavior-y: contain;
     }
-    .st-key-backtest_controls [data-baseweb="select"] > div:first-child {
-        height: 2.55rem;
-        min-height: 2.55rem;
-    }
-    .st-key-backtest_controls [data-testid="stButton"] button {
-        min-height: 2.55rem; height: auto; white-space: normal;
-    }
-    @media (641px <= width <= 1050px) {
-        .st-key-backtest_controls [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"]) {
-            display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
-        }
-        .st-key-backtest_controls [data-testid="stColumn"] { width: auto; max-width: none; }
-    }
+
     [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] { gap: .45rem; }
     [data-testid="stButton"] button, [data-testid="stPopover"] button {
         min-height: 1.75rem; padding: .11rem .52rem;

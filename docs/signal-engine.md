@@ -26,11 +26,11 @@ flowchart TD
 4. **Score and classify.** The default threshold is 75. A technical countertrend setup or an opposing fundamental outlook raises it to 85. A safety failure yields `REJECT`. Pending confirmation or a score below the applicable threshold yields `WAIT`. A candidate that passes yields `BUY` or `SELL`.
 5. **Check order eligibility.** An approved signal can proceed to execution when the bot's state permits it. The executor still applies portfolio risk, position sizing, duplicate checks, and account-mode safeguards before sending an order to MT5.
 
-DEMO and LIVE use the same direction rules, thresholds and entry policy fingerprint. Changing account mode keeps the rules fixed. Account history, exposure, quotes and broker fills can differ. [Replay comparison](backtesting.md#strategy-selection-comparison) uses `operational` for both modes and reserves the original D1 gate for historical comparisons.
+DEMO and LIVE use the same direction rules, thresholds and entry policy fingerprint. Changing account mode keeps the rules fixed. Account history, exposure, quotes and broker fills can differ.
 
 The signal engine rejects requests to use the historical baseline or experimental selectors in either execution mode. For identical market inputs, settings and decision time, the two modes produce the same decision, score, strategy, bracket and evidence. Only the generated signal ID and ledger label differ. Each account retains its own risk settings and learning history. LIVE execution still requires a matching real account and explicit authorization through `FX_MAESTRO_LIVE_ACCOUNT`.
 
-**Profitability remains unvalidated.** The [paired EURUSD replay](backtesting.md#operational-direction-comparison) produced zero fills in both runs. Decision parity cannot establish expected returns or guarantee identical fills.
+Review recorded trade outcomes and directional signal accuracy in [Performance](performance.md).
 
 The alignment weight uses 0.5 plus the directional lead divided by 24, capped at 1. Structure uses 0.35 plus 0.10 per supporting frame and 0.25 for a confirmed break. Full momentum credit requires two supporting frames. The volatility component is unchanged.
 
@@ -55,7 +55,7 @@ The alignment weight uses 0.5 plus the directional lead divided by 24, capped at
 | Unavailable | 3 | 2.5 | 75 |
 | Opposes the direction | 1 | 2 | 85 |
 
-The score is the sum of rounded components capped at 100. Confidence on the signal is score divided by 100. Changing weights does not automatically normalize them. The strategy factor is bounded to [0,1] after taking 0.75 times leader confidence, adding 0.12 per extra agreement up to two. Correlated triggers can still inflate this baseline bonus. The replay selector replaces that component and the other score weights together.
+The score is the sum of rounded components capped at 100. Confidence on the signal is score divided by 100. Changing weights does not automatically normalize them. The strategy factor is bounded to [0,1] after taking 0.75 times leader confidence, adding 0.12 per extra agreement up to two. Correlated triggers can still inflate this baseline bonus.
 
 M5 and M1 earn up to five lower-timeframe points each for direction, candle action, structure, momentum and sweeps. Divide their weighted sum by the available maximum, using weights 1 and 0.8. Confirmation requires at least 0.45 and acceptable spread. M1 alone cannot supply the distinct M5 reclaim. A safety rejection takes precedence over waiting.
 
@@ -69,7 +69,7 @@ The projection starts at `1.60 + 0.65 × technical strength + 0.55 × fundamenta
 
 Target distance is the smaller of projected R times distance to the structural stop and four H1 ATRs. The calculator rounds the target toward entry on the broker's tick grid and checks the actual R:R against the existing minimum. Signals record the strength inputs and cap in **Structural SL and TP**. The projection is a heuristic and its coefficients are uncalibrated.
 
-The portfolio and instrument reward-to-risk floors reject unsuitable brackets. The signal score still governs entry approval. DEMO, LIVE and replay keep the structural prices and recheck their validity at the executable entry quote.
+The portfolio and instrument reward-to-risk floors reject unsuitable brackets. The signal score still governs entry approval. DEMO and LIVE keep the structural prices and recheck their validity at the executable entry quote.
 
 The [bracket calculator](../fx_trading_platform/signals/sl_tp_calculator.py) compares the proposed stop with H1 swing and zone candidates buffered by 0.25 ATR or a Gold-specific distance. It prefers the nearest valid candidate among those at least 0.6 ATR away, falling back to the nearest valid stop. A leading optional candle strategy retains its invalidation boundary. Objectives receive a buffer of at least one tick or 0.1 ATR. The closest broker-valid target must clear the minimum reward floor. The second level is context, not a second simultaneous broker TP.
 

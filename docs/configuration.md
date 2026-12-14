@@ -36,7 +36,6 @@ The example file also sets 2.0 for the reward floor. The model alone uses 1.5. V
 | `base_dir` | `BASE_DIR` | string | `package directory` | `./demo` | Resolve relative storage paths |
 | `database_path` | `DATABASE_PATH` | string | `data/trading_platform.db` | `data/trading_platform.db` | SQLite file. Changing it selects a different history and guard |
 | `screenshots_dir` | `SCREENSHOTS_DIR` | string | `data/screenshots` | `data/screenshots` | Lifecycle image output |
-| `backtests_dir` | `BACKTESTS_DIR` | string | `data/backtests` | `data/backtests` | Reserved backtest output directory |
 | `logs_dir` | `LOGS_DIR` | string | `logs` | `logs` | Rotating application log directory |
 | `log_level` | `LOG_LEVEL` | string | `INFO` | `INFO` | Filter application logging |
 
@@ -214,6 +213,6 @@ These are process or host settings. Internal variables are set by the launchers.
 | `HOME` | user directory | supplied by OS | `/home/user` | Default Wine location |
 | `XDG_RUNTIME_DIR` | systemd directory | `%t/fx-maestro` in unit | `/run/fx-maestro` | Service runtime isolation |
 
-For instrument-specific spread caps and the exotics switch see [instruments.py](../fx_trading_platform/config/instruments.py). Replay-only parameters are in [backtesting](backtesting.md). Dashboard and CLI controls are in [getting started](getting-started.md).
+For instrument-specific spread caps and the exotics switch see [instruments.py](../fx_trading_platform/config/instruments.py). Dashboard and CLI controls are in [getting started](getting-started.md).
 
 [Documentation index](README.md)

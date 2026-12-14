@@ -12,15 +12,11 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import BoundedSemaphore, Lock
 from typing import Any
 
-import pandas as pd
 from apscheduler.schedulers.background import BackgroundScheduler
 from fx_trading_platform.application.events import MarketStream
 from fx_trading_platform.application.lease import try_lease
 
 from fx_trading_platform.charting import ChartScreenshotGenerator
-from fx_trading_platform.backtesting import BacktestConfig, BacktestEngine, BacktestResult, WalkForwardReport
-from fx_trading_platform.backtesting.backtest_engine import management_metrics
-from fx_trading_platform.backtesting.inputs import recent_frames, recorded_context
 from fx_trading_platform.config import AppSettings, TradingMode, load_settings
 from fx_trading_platform.config.settings import apply_analysis_configuration
 from fx_trading_platform.config.logging_config import configure_logging
@@ -31,10 +27,7 @@ from fx_trading_platform.execution import OrderExecutor
 from fx_trading_platform.execution.order_executor import EntryBlocked
 from fx_trading_platform.financial_engineering.director import FinancialAnalysis, FinancialEngineerIntelligenceDirector
 from fx_trading_platform.financial_engineering.experience import (
-    decision_context, entry_experience, learn_setups, management_lessons, policy_version, similar_experience,
-)
-from fx_trading_platform.financial_engineering.optimization import (
-    StrategyPeriodChange, assess_proposal, configuration_baseline,
+    decision_context, entry_experience, learn_setups, policy_version, similar_experience,
 )
 from fx_trading_platform.financial_engineering.reviews import review_trade
 from fx_trading_platform.fundamental_analysis import FundamentalAnalysisEngine
@@ -48,7 +41,6 @@ from fx_trading_platform.news_intelligence import NewsIntelligenceService
 from fx_trading_platform.notifications import NotificationService
 from fx_trading_platform.risk_management import PortfolioRiskManager
 from fx_trading_platform.signals import SignalDecision, SignalEngine, UnifiedSignal
-from fx_trading_platform.strategies.additional import ADDITIONAL_STRATEGIES
 from fx_trading_platform.technical_analysis import MultiTimeframeAnalyzer, MTFAnalysisResult
 from fx_trading_platform.trade_monitoring import PositionMonitor
 from fx_trading_platform.trade_monitoring.intelligence import PositionContext
@@ -464,159 +456,8 @@ class TradingOrchestrator:
         self.calendar_service.refresh(ref_now)
         self._last_news_refresh = ref_now
 
-    def backtest(self, symbol: str, *, walk_forward: bool = False) -> BacktestResult | WalkForwardReport:
-        """Run the historical pipeline with the current saved settings and archived calendar."""
-        frozen = self._replay_settings()
-        frames, mapped, windows, context_at = self._replay_inputs(symbol, frozen)
-        engine = BacktestEngine(settings=frozen, load_saved_settings=False)
-        args = (frames, mapped.definition, mapped.spec, BacktestConfig.operational(frozen), windows, context_at)
-        if walk_forward:
-            return engine.walk_forward(*args)
-        result = engine.run(*args)
-        if not result.missing_timeframes and not frames["M5"].empty:
-            candles = frames["M5"]
-            try:
-                self.repository.save_replay_research(
-                    result, pd.Timestamp(candles.timestamp.min()).to_pydatetime(),
-                    pd.Timestamp(candles.timestamp.max()).to_pydatetime(), configuration_baseline(frozen),
-                )
-            except Exception:
-                logger.exception("Could not archive replay research for %s", symbol)
-        return result
-
-    def _research_task(self, callback, background):
-        if not background:
-            return callback()
-        # Only immutable replay inputs cross this boundary. No worker calls MT5.
-        with self._scheduler_lock:
-            last = getattr(self, "_research_future", None)
-            if last and not last.done():
-                raise ValueError("A replay is already running.")
-            worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fx-research")
-            self._research_future = worker.submit(callback)
-            worker.shutdown(wait=False)
-            return self._research_future
-
-    def compare_position_management(self, symbol: str, *, background=False):
-        frozen = self._replay_settings()
-        frames, mapped, windows, context_at = self._replay_inputs(symbol, frozen)
-        cfg = BacktestConfig()
-
-        def compare():
-            engine = BacktestEngine(settings=frozen, load_saved_settings=False)
-            results = engine.compare_management(frames, mapped.definition, mapped.spec, cfg, windows, context_at)
-            rows = [{"Policy": name, **management_metrics(result)} for name, result in results.items()]
-            candles = frames["M5"]
-            self.repository.save_policy_comparison(symbol, {
-                "mode": "BACKTEST", "symbol": symbol, "policy": policy_version(frozen, baseline=True),
-                "settings": configuration_baseline(frozen), "costs": asdict(cfg), "spec": asdict(mapped.spec),
-                "start": str(candles.timestamp.min()), "end": str(candles.timestamp.max()),
-                "metrics": rows, **management_lessons(results),
-            })
-            return rows
-        return self._research_task(compare, background)
-
-    def compare_entry_policies(self, symbol: str) -> list[dict]:
-        frozen = self._replay_settings()
-        frames, mapped, windows, context_at = self._replay_inputs(symbol, frozen)
-        engine = BacktestEngine(settings=frozen, load_saved_settings=False)
-        results = [
-            (name, engine.run(frames, mapped.definition, mapped.spec, BacktestConfig(entry_policy=policy),
-                              windows, context_at))
-            for name, policy in (
-                ("Current", "current"),
-                ("M5 retest", "m5_retest"),
-                ("M15/M30 setup stop", "setup_stop"),
-                ("H4/D1 target after clearance", "cleared_objective"),
-            )
-        ]
-        baseline = results[0][1]
-        if baseline.missing_timeframes:
-            raise ValueError("Missing closed history for " + ", ".join(baseline.missing_timeframes))
-        return [
-            {
-                "Policy": name,
-                "Qualified hours": len(result.qualified_opportunities),
-                "Filled hours": len(result.filled_opportunities),
-                "Current fills missed": len(baseline.filled_opportunities - result.filled_opportunities),
-                "New filled hours": len(result.filled_opportunities - baseline.filled_opportunities),
-                "SL exits": sum(trade.exit_reason == "SL" for trade in result.trades),
-                "TP exits": sum(trade.exit_reason == "TP" for trade in result.trades),
-                "Net P&L": result.metrics.net_profit,
-                "Average R": result.metrics.avg_r_multiple,
-                "Max drawdown (%)": result.metrics.max_drawdown_pct,
-            }
-            for name, result in results
-        ]
-
-    def _replay_inputs(self, symbol: str, frozen, *, research_bars: int = 0):
-        mapped = self.symbol_mapper.get(symbol)
-        if mapped is None:
-            raise ValueError(f"Symbol {symbol} unavailable on connected broker")
-        frames = recent_frames(mapped, frozen, self.mt5_client, self.repository, datetime.now(timezone.utc), research_bars)
-        windows, context = recorded_context(mapped, frozen, self.repository, frames)
-        return frames, mapped, windows, context
-
-    def _replay_settings(self):
-        return BacktestEngine(settings=self.settings, repository=self.repository)._settings_snapshot()
-
-    def research_configuration(self, symbol: str, research_bars: int = 3500, *, strategy: str | None = None, background=False):
-        if not 500 <= research_bars <= 60000:
-            raise ValueError("Research lookback must be between 500 and 60,000 M5 bars.")
-        base = self._replay_settings()
-        baseline = configuration_baseline(base)
-        modified = base.model_copy(deep=True)
-        period_change = None
-        if strategy is None:
-            modified.signals.min_signal_score = min(100.0, base.signals.min_signal_score + 2.5)
-        else:
-            strategy_class = next((cls for cls in ADDITIONAL_STRATEGIES if cls.name == strategy), None)
-            if strategy_class is None or not base.signals.enabled_strategies.get(strategy):
-                raise ValueError("Select an enabled opt-in strategy with a configurable lookback.")
-            original = base.signals.strategy_periods.get(strategy, strategy_class.default_period)
-            upper = 19 if strategy == "sessionbreak" else 120
-            period_change = StrategyPeriodChange(strategy, original, min(upper, original + 2))
-            if period_change.current == period_change.proposed:
-                raise ValueError("The strategy is already at its maximum lookback.")
-            modified.signals.strategy_periods = {**modified.signals.strategy_periods, strategy: period_change.proposed}
-        keys = ("signal_settings", "trade_management", "risk_settings", "news_session_settings")
-        stored = {key: self.repository.get_config(key) for key in keys}
-        frames, mapped, windows, context_at = self._replay_inputs(symbol, base, research_bars=research_bars)
-        candles = frames.get("M5")
-        if candles is None or candles.empty:
-            raise ValueError("M5 closed history is unavailable for research.")
-        inputs = (frames, mapped.definition, mapped.spec, BacktestConfig(), windows, context_at)
-        times = pd.to_datetime(candles.timestamp, utc=True).drop_duplicates().sort_values().reset_index(drop=True)
-        if len(times) < 5:
-            raise ValueError("Insufficient completed M5 bars.")
-        test_start = times.iloc[int(.8 * len(times))].to_pydatetime()
-        end = times.iloc[-1].to_pydatetime()
-
-        def research():
-            self.repository.reserve_holdout(mapped.definition.canonical, test_start, end, {
-                "baseline": baseline, "candidate": configuration_baseline(modified), "costs": asdict(inputs[3]),
-                "spec": asdict(mapped.spec), "split": [60, 20, 20], "method": "paired-days-v2",
-            })
-            reference = BacktestEngine(settings=base, load_saved_settings=False).walk_forward(*inputs)
-            candidate = BacktestEngine(settings=modified, load_saved_settings=False).walk_forward(*inputs)
-            proposal = assess_proposal(
-                mapped.definition.canonical, times.iloc[0].to_pydatetime(), end, baseline, stored,
-                reference, candidate, period_change=period_change,
-            )
-            self.repository.save_configuration_proposal(proposal)
-            return proposal
-        return self._research_task(research, background)
-
-    def approve_research_proposal(self, proposal_id: str, *, confirmed: bool) -> None:
-        with self._cycle_lock:
-            self.reload_analysis_settings()
-            self.repository.approve_configuration_proposal(
-                proposal_id, configuration_baseline(self.settings), confirmed=confirmed,
-            )
-            self.reload_analysis_settings()
-
     def reload_analysis_settings(self) -> None:
-        """Apply persisted configuration before the next scan or historical run."""
+        """Apply persisted configuration before the next scan."""
         apply_analysis_configuration(self.settings, self.repository)
         saved_risk = self.repository.get_config("risk_settings", {})
         if saved_risk:

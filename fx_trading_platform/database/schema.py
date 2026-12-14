@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
@@ -379,26 +379,6 @@ CREATE TABLE IF NOT EXISTS financial_outcome_availability (
 );
 """
 
-OPTIMIZATION_MIGRATION = """
-CREATE TABLE IF NOT EXISTS financial_configuration_proposals (
-    proposal_id TEXT PRIMARY KEY,
-    created_at TEXT NOT NULL,
-    status TEXT NOT NULL,
-    approved_at TEXT,
-    proposal_json TEXT NOT NULL
-);
-"""
-
-REPLAY_RESEARCH_MIGRATION = """
-CREATE TABLE IF NOT EXISTS financial_replay_research_runs (
-    run_id TEXT PRIMARY KEY,
-    symbol TEXT NOT NULL,
-    recorded_at TEXT NOT NULL,
-    report_json TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_financial_replay_recorded ON financial_replay_research_runs(recorded_at DESC);
-"""
-
 POSITION_INTELLIGENCE_MIGRATION = """
 CREATE TABLE IF NOT EXISTS position_intelligence (
     trade_id TEXT PRIMARY KEY REFERENCES trades(trade_id),
@@ -447,13 +427,18 @@ CREATE TABLE IF NOT EXISTS financial_shadow_decisions (
     reason TEXT NOT NULL, policy TEXT, FOREIGN KEY(mode,setup) REFERENCES shadow_setups(mode,setup)
 );
 CREATE INDEX IF NOT EXISTS idx_shadow_decision ON financial_shadow_decisions(mode,setup);
-CREATE TABLE IF NOT EXISTS financial_holdouts (
-    symbol TEXT NOT NULL, start_at REAL NOT NULL, end_at REAL NOT NULL, protocol TEXT NOT NULL,
-    recorded_at TEXT NOT NULL, PRIMARY KEY(symbol,start_at,end_at)
-);
-CREATE TABLE IF NOT EXISTS financial_policy_comparisons (
-    run_id TEXT PRIMARY KEY, symbol TEXT NOT NULL, recorded_at TEXT NOT NULL, report_json TEXT NOT NULL
-);
+"""
+
+
+PERFORMANCE_MIGRATION = """
+CREATE INDEX IF NOT EXISTS idx_performance_trade_close ON trades(mode, julianday(closed_at))
+    WHERE status = 'CLOSED';
+CREATE INDEX IF NOT EXISTS idx_performance_signal_time ON signals(mode, julianday(created_at))
+    WHERE decision IN ('BUY', 'SELL');
+CREATE INDEX IF NOT EXISTS idx_performance_trade_signal ON trades(signal_id, mode);
+CREATE INDEX IF NOT EXISTS idx_performance_execution_signal ON trade_executions(signal_id)
+    WHERE action_type = 'OPEN_DEAL' AND trade_id IS NULL;
+CREATE INDEX IF NOT EXISTS idx_performance_account_time ON account_snapshots(mode, julianday(captured_at));
 """
 
 
@@ -465,8 +450,8 @@ def initialize_database(db_path: Path) -> None:
         conn.executescript(SCHEMA_SQL)
         conn.executescript(
             "BEGIN IMMEDIATE;\n" + INTELLIGENCE_MIGRATION + RESEARCH_MIGRATION + THESIS_MIGRATION + REVIEW_MIGRATION
-            + AVAILABILITY_MIGRATION + OPTIMIZATION_MIGRATION + REPLAY_RESEARCH_MIGRATION
-            + POSITION_INTELLIGENCE_MIGRATION + EXPERIENCE_MIGRATION
+            + AVAILABILITY_MIGRATION
+            + POSITION_INTELLIGENCE_MIGRATION + EXPERIENCE_MIGRATION + PERFORMANCE_MIGRATION
         )
         conn.executemany(
             "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)", ((v,) for v in range(1, SCHEMA_VERSION + 1)),

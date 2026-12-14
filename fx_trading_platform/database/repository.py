@@ -20,9 +20,7 @@ from fx_trading_platform.financial_engineering.quantitative import (
 )
 
 if TYPE_CHECKING:
-    from fx_trading_platform.backtesting.backtest_engine import BacktestResult
     from fx_trading_platform.financial_engineering.director import FinancialAnalysis
-    from fx_trading_platform.financial_engineering.optimization import ConfigurationProposal
     from fx_trading_platform.financial_engineering.reviews import PostTradeReview
     from fx_trading_platform.financial_engineering.thesis import ThesisAssessment
 
@@ -939,49 +937,6 @@ class TradingRepository:
             document["brier_improvement_95"] = tuple(document["brier_improvement_95"])
         return row["model_id"], CalibrationResult(**document)
 
-    def save_replay_research(self, result: BacktestResult, start: datetime, end: datetime, settings: dict) -> str:
-        document = {
-            "start": start.isoformat(), "end": end.isoformat(), "settings": settings,
-            "metrics": asdict(result.metrics), "observations": [asdict(row) for row in result.quantitative_observations()],
-            "thesis_comparisons": result.thesis_comparisons,
-            "trades": [asdict(trade) for trade in result.trades],
-        }
-        report = _to_json(document)
-        run_id = hashlib.sha256(report.encode("utf-8")).hexdigest()
-        with self.connection() as conn:
-            conn.execute(
-                """INSERT OR IGNORE INTO financial_replay_research_runs (run_id, symbol, recorded_at, report_json)
-                   VALUES (?, ?, ?, ?)""", (run_id, result.metrics.symbol, _utc_now_iso(), report),
-            )
-        return run_id
-
-    def get_latest_replay_research(self) -> tuple[str, list[QuantitativeObservation]] | None:
-        with self.connection() as conn:
-            row = conn.execute(
-                """SELECT symbol, report_json FROM financial_replay_research_runs
-                   ORDER BY recorded_at DESC, rowid DESC LIMIT 1"""
-            ).fetchone()
-        if row is None:
-            return None
-        observations = [
-            QuantitativeObservation(**{**item, "decision_at": datetime.fromisoformat(item["decision_at"]),
-                                       "outcome_at": datetime.fromisoformat(item["outcome_at"])})
-            for item in json.loads(row["report_json"])["observations"]
-        ]
-        return row["symbol"], observations
-
-    def latest_replay_thesis_comparisons(self) -> list[dict]:
-        with self.connection() as conn:
-            rows = conn.execute(
-                """SELECT symbol, report_json FROM (
-                    SELECT symbol, report_json,
-                           row_number() OVER (PARTITION BY symbol ORDER BY recorded_at DESC, rowid DESC) AS rank
-                    FROM financial_replay_research_runs
-                ) WHERE rank = 1"""
-            ).fetchall()
-        return [{**comparison, "Symbol": row["symbol"]} for row in rows
-                for comparison in json.loads(row["report_json"]).get("thesis_comparisons", [])]
-
     def get_open_theses(self, mode: str) -> list[dict[str, Any]]:
         with self.connection() as conn:
             rows = conn.execute(
@@ -1075,110 +1030,6 @@ class TradingRepository:
                 (mode, limit),
             ).fetchall()
         return [json.loads(row["review_json"]) for row in rows]
-
-    def reserve_holdout(self, symbol, start, end, protocol):
-        """Consume the entire test window before reading its outcomes, including on interrupted runs."""
-        if start.utcoffset() is None or end.utcoffset() is None or start >= end:
-            raise ValueError("Invalid test interval")
-        with self.connection() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            overlap = conn.execute(
-                "SELECT 1 FROM financial_holdouts WHERE symbol=? AND start_at<=? AND end_at>=?",
-                (symbol, end.timestamp(), start.timestamp()),
-            ).fetchone()
-            if overlap:
-                raise ValueError("This instrument already used part of the test window. Wait for fresh history.")
-            conn.execute("INSERT INTO financial_holdouts VALUES (?,?,?,?,?)",
-                         (symbol, start.timestamp(), end.timestamp(), _to_json(protocol), _utc_now_iso()))
-
-    def save_policy_comparison(self, symbol, report):
-        document = _to_json(report)
-        run_id = hashlib.sha256(document.encode()).hexdigest()
-        with self.connection() as conn:
-            conn.execute("INSERT OR IGNORE INTO financial_policy_comparisons VALUES (?,?,?,?)",
-                         (run_id, symbol, _utc_now_iso(), document))
-        return run_id
-
-    def latest_policy_comparison(self, symbol):
-        with self.connection() as conn:
-            row = conn.execute("""SELECT report_json FROM financial_policy_comparisons WHERE symbol=?
-                                  ORDER BY recorded_at DESC,rowid DESC LIMIT 1""", (symbol,)).fetchone()
-        return json.loads(row[0]) if row else None
-
-    def save_configuration_proposal(self, proposal: ConfigurationProposal) -> None:
-        with self.connection() as conn:
-            conn.execute(
-                """INSERT OR IGNORE INTO financial_configuration_proposals
-                   (proposal_id, created_at, status, proposal_json) VALUES (?, ?, ?, ?)""",
-                (proposal.proposal_id, _utc_now_iso(), "PENDING" if proposal.eligible else "INSUFFICIENT_EVIDENCE",
-                 _to_json(asdict(proposal))),
-            )
-
-    def get_configuration_proposals(self, limit: int = 10) -> list[dict[str, Any]]:
-        with self.connection() as conn:
-            rows = conn.execute(
-                """SELECT status, proposal_json FROM financial_configuration_proposals
-                   ORDER BY created_at DESC, rowid DESC LIMIT ?""", (limit,),
-            ).fetchall()
-        return [{**json.loads(row["proposal_json"]), "status": row["status"]} for row in rows]
-
-    def approve_configuration_proposal(self, proposal_id: str, current: dict, *, confirmed: bool) -> None:
-        from fx_trading_platform.config.settings import SignalSettings
-        from fx_trading_platform.strategies.additional import ADDITIONAL_STRATEGIES
-
-        if confirmed is not True:
-            raise ValueError("Explicit approval is required.")
-        with self.connection() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT proposal_json FROM financial_configuration_proposals WHERE proposal_id = ? AND status = 'PENDING'",
-                (proposal_id,),
-            ).fetchone()
-            if row is None:
-                raise ValueError("The proposal is unavailable for approval.")
-            proposal = json.loads(row["proposal_json"])
-            if current != proposal["settings_before"]:
-                raise ValueError("Settings changed since this proposal was researched. Run fresh research.")
-            for key, expected in proposal["stored_configuration"].items():
-                saved = conn.execute("SELECT value_json FROM bot_configuration WHERE key = ?", (key,)).fetchone()
-                if (json.loads(saved["value_json"]) if saved else None) != expected:
-                    raise ValueError("Saved settings changed since this proposal was researched.")
-            score = proposal["proposed_minimum_score"]
-            paired = {row["window"]: row.get("paired", {}) for row in proposal["evidence"]}
-            if not all(paired.get(name, {}).get("days", 0) >= 30 and paired[name].get("interval")
-                       and paired[name]["interval"][0] > 0 for name in ("validation", "test")):
-                raise ValueError("Fresh paired validation and test evidence required.")
-            if not proposal["eligible"]:
-                raise ValueError("The proposal does not meet the research requirements.")
-            revised = dict(current["signals"])
-            period = proposal.get("strategy_period_change")
-            if period is None:
-                if score != min(100., revised["min_signal_score"] + 2.5) or score <= revised["min_signal_score"]:
-                    raise ValueError("The threshold proposal is invalid.")
-                revised["min_signal_score"] = score
-            else:
-                name = period["strategy"]
-                strategy = next((cls for cls in ADDITIONAL_STRATEGIES if cls.name == name), None)
-                if strategy is None or not revised["enabled_strategies"].get(name):
-                    raise ValueError("The strategy is unavailable for period optimization.")
-                periods = revised["strategy_periods"]
-                current_period = periods.get(name, strategy.default_period)
-                expected = min(19 if name == "sessionbreak" else 120, current_period + 2)
-                if period["current"] != current_period or period["proposed"] != expected or expected <= current_period:
-                    raise ValueError("The lookback proposal is invalid.")
-                revised["strategy_periods"] = {**periods, name: expected}
-            revised = SignalSettings.model_validate(revised).model_dump(mode="json")
-            stamp = _utc_now_iso()
-            conn.execute(
-                """INSERT INTO bot_configuration (key, value_json, updated_at, updated_by) VALUES (?, ?, ?, ?)
-                   ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json,
-                   updated_at = excluded.updated_at, updated_by = excluded.updated_by""",
-                ("signal_settings", _to_json(revised), stamp, f"approved_research:{proposal_id}"),
-            )
-            conn.execute(
-                "UPDATE financial_configuration_proposals SET status = 'APPLIED', approved_at = ? WHERE proposal_id = ?",
-                (stamp, proposal_id),
-            )
 
     def insert_risk_event(
         self,

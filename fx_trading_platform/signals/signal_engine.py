@@ -3,13 +3,10 @@
 from __future__ import annotations
 
 import uuid
-from collections import deque
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Literal
-
-import pandas as pd
+from typing import Any
 
 from fx_trading_platform.config.instruments import InstrumentDefinition
 from fx_trading_platform.config.settings import SignalSettings, TradingMode
@@ -19,47 +16,12 @@ from fx_trading_platform.gold_analysis.gold_engine import GoldIntelligenceReport
 from fx_trading_platform.market_data.data_service import MarketSnapshot
 from fx_trading_platform.signals.intraday import choose_direction
 from fx_trading_platform.signals.entry_confirmation import (
-    EntryConfirmationResult, EntryConfirmer, PullbackConfirmation, confirmed_m5_pullback,
-    confirmed_m5_retest, fresh_m5_sequence, pullback_still_confirmed,
+    EntryConfirmationResult, EntryConfirmer, confirmed_m5_pullback, pullback_still_confirmed,
 )
-from fx_trading_platform.signals.sl_tp_calculator import (
-    SLTPCalculator, SLTPPlan, objective_sources, reprice_structural_bracket,
-)
+from fx_trading_platform.signals.sl_tp_calculator import SLTPCalculator, SLTPPlan
 from fx_trading_platform.strategies import BaseStrategy, StrategyResult, enabled_strategies
 from fx_trading_platform.strategies.additional import CandleStrategy
 from fx_trading_platform.technical_analysis.mtf_analyzer import MarketCondition, MTFAnalysisResult
-
-
-ReplayEntryPolicy = Literal["current", "m5_retest", "setup_stop", "cleared_objective"]
-
-
-def _confirmed_objective_clearance(
-    mtf: MTFAnalysisResult, prior_mtf: MTFAnalysisResult, direction: str, now: datetime, bid: float,
-    plan: SLTPPlan,
-) -> PullbackConfirmation | None:
-    target = plan.diagnostics.get("tp1")
-    if not target or not any(source["timeframe"] in ("H4", "D1") for source in target["sources"]):
-        return None
-    candles = fresh_m5_sequence(mtf, now)
-    if candles is None:
-        return None
-    prior, breakout, hold = candles.itertuples(index=False)
-    side = 1 if direction == "BUY" else -1
-    levels = objective_sources(prior_mtf, side, prior.close)
-    if not levels:
-        return None
-    obstacle = (min if side > 0 else max)(levels)
-    if all(side * (price - obstacle) > 0 for price in (breakout.close, hold.close, bid)):
-        return PullbackConfirmation(pd.to_datetime(hold.timestamp, utc=True).isoformat(), obstacle)
-    return None
-
-
-@dataclass(frozen=True)
-class ReclaimBracket:
-    setup: tuple[str, str, str]
-    bar_open: str
-    entry: float
-    plan: SLTPPlan
 
 
 class SignalDecision(str, Enum):
@@ -100,26 +62,17 @@ class UnifiedSignal:
 class SignalEngine:
     """Scores enabled strategy candidates with shared market context."""
 
-    _selection = None  # Installed only by historical simulation.
-
     def __init__(
         self,
         settings: SignalSettings,
         strategies: list[BaseStrategy] | None = None,
         entry_confirmer: EntryConfirmer | None = None,
         sl_tp_calculator: SLTPCalculator | None = None,
-        *,
-        replay_entry_policy: ReplayEntryPolicy = "current",
-        replay_baseline: bool = False,
     ) -> None:
         self.settings = settings
         self._overrides = strategies
         self.entry_confirmer = entry_confirmer or EntryConfirmer()
-        self.replay_entry_policy = replay_entry_policy
-        self.replay_baseline = replay_baseline
-        self._reclaim_bracket: ReclaimBracket | None = None
-        self._clearance_history: deque[tuple[str, datetime, MTFAnalysisResult]] = deque(maxlen=2)
-        self.sl_tp_calculator = sl_tp_calculator or SLTPCalculator(setup_stop=replay_entry_policy == "setup_stop")
+        self.sl_tp_calculator = sl_tp_calculator or SLTPCalculator()
 
     @property
     def strategies(self) -> list[BaseStrategy]:
@@ -138,34 +91,19 @@ class SignalEngine:
         mode: TradingMode = TradingMode.DEMO,
         now_utc: datetime | None = None,
     ) -> UnifiedSignal:
-        research = self._selection
-        if (research or self.replay_baseline) and mode.value != "BACKTEST":
-            raise ValueError("Historical selection is replay-only")
         now = now_utc or datetime.now(timezone.utc)
         now_iso = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         sig_id = f"sig-{defn.canonical}-{uuid.uuid4().hex[:10]}"
         w = self.settings.weights
 
-        clearance_reference = None
-        if self.replay_entry_policy == "cleared_objective":
-            clearance_reference = next(
-                (history for symbol, timestamp, history in self._clearance_history
-                 if symbol == defn.canonical and timestamp == now - timedelta(minutes=10)),
-                None,
-            )
-            self._clearance_history.append((defn.canonical, now, mtf))
-
         daily_bias = mtf.daily_bias
         daily_direction = {"BULLISH": "BUY", "BEARISH": "SELL"}.get(daily_bias)
 
-        # Only historical comparisons can request the legacy D1 gate.
-        intraday = not self.replay_baseline and research is None
         context = {"daily_bias": daily_bias, "htf_bias": mtf.htf_bias, "primary_bias": mtf.primary_bias}
         active_results: list[StrategyResult] = []
-        daily_blocked = False
         active_engines = self.strategies
         new_engine_names = {strat.name for strat in active_engines if isinstance(strat, CandleStrategy)}
-        strategy_view = replace(mtf, intraday_selection=intraday)
+        strategy_view = replace(mtf, intraday_selection=True)
         for strat in active_engines:
             res = strat.evaluate(strategy_view, snapshot.tick.mid)
             if res.direction not in ("BUY", "SELL"):
@@ -175,28 +113,14 @@ class SignalEngine:
                 continue
             active_results.append(res)
 
-        if research:
-            quality, active_results = research.choose(
-                active_results, mtf, daily_direction, snapshot, fundamental_ctx, now
-            )
-        elif self.replay_baseline and active_results:
-            active_results = [r for r in active_results if r.direction == daily_direction]
-            daily_blocked = not active_results
-        elif active_results:
+        if active_results:
             active_results, evidence, margin = choose_direction(active_results, mtf, daily_direction)
             context["intraday"] = evidence
             context["direction_margin"] = margin
         if not active_results:
             reason = "No strategy produced an active directional setup."
-            if research:
-                reason = "WAIT: No unambiguous eligible research setup."
             if "intraday" in context:
                 reason = "WAIT: Insufficient or conflicting intraday evidence for available setups."
-            if daily_blocked:
-                reason = (
-                    f"WAIT: Closed D1 bias permits {daily_direction} setups only."
-                    if daily_direction else "WAIT: A directional closed D1 bias is required."
-                )
             return UnifiedSignal(
                 signal_id=sig_id,
                 canonical_symbol=defn.canonical,
@@ -220,7 +144,7 @@ class SignalEngine:
             )
 
         chosen_group = active_results
-        lead = chosen_group[0] if research else max(chosen_group, key=lambda r: r.confidence)
+        lead = max(chosen_group, key=lambda r: r.confidence)
         direction = lead.direction
         agreeing_names = [r.strategy_name for r in chosen_group]
 
@@ -244,7 +168,6 @@ class SignalEngine:
         # Entry confirmation on M5/M1
         entry_conf: EntryConfirmationResult = self.entry_confirmer.confirm(direction, defn, mtf, snapshot)
         pullback = confirmed_m5_pullback(mtf, direction, now)
-        candle_setup_agrees = any(result.strategy_name in new_engine_names for result in chosen_group)
         if not entry_conf.spread_ok:
             safety_failures.append("; ".join(entry_conf.reasons))
 
@@ -266,83 +189,22 @@ class SignalEngine:
         )
 
         confirmation_pending = "WAIT: Closed M5 pullback and reclaim pending."
-        if self.replay_entry_policy == "m5_retest":
-            setup = (defn.canonical, direction, lead.strategy_name)
-            original = self._reclaim_bracket
-            self._reclaim_bracket = None
-            if (
-                pullback and sl_tp.tp1_price and not safety_failures
-                and pullback_still_confirmed(direction, snapshot.tick.bid, pullback.level)
-            ):
-                self._reclaim_bracket = ReclaimBracket(setup, pullback.bar_open, entry_conf.entry_price, sl_tp)
-
-            pullback = confirmed_m5_retest(mtf, direction, now, snapshot.tick.bid)
-            confirmation_pending = "WAIT: Fresh M5 retest with a better entry pending."
-            side = 1 if direction == "BUY" else -1
-            if (
-                original and pullback and original.setup == setup and original.bar_open == pullback.reclaim_bar
-                and side * (original.entry - entry_conf.entry_price) > 0
-                and (lead.invalidation_price is None
-                     or side * (lead.invalidation_price - original.plan.sl_price) >= 0)
-            ):
-                quote = snapshot.tick.bid if side > 0 else snapshot.tick.ask
-                sl_tp = reprice_structural_bracket(original.plan, side, entry_conf.entry_price, quote,
-                                                   snapshot.spec, instrument_floor)
-            else:
-                pullback = None
-        elif self.replay_entry_policy == "cleared_objective":
-            pullback = (
-                _confirmed_objective_clearance(mtf, clearance_reference, direction, now, snapshot.tick.bid, sl_tp)
-                if clearance_reference is not None else None
-            )
-            confirmation_pending = "WAIT: Closed M5 clearance and hold of the prior objective pending."
-
-        if intraday:
-            support = evidence[direction]
-            is_countertrend = support["counter"]
-        else:
-            opposite = "BEARISH" if direction == "BUY" else "BULLISH"
-            is_countertrend = (
-                mtf.htf_bias == opposite
-                or (candle_setup_agrees and mtf.primary_bias == opposite)
-                or (research is not None and direction != daily_direction)
-            )
+        support = evidence[direction]
+        is_countertrend = support["counter"]
         if is_countertrend and not self.settings.allow_countertrend:
             safety_failures.append(f"Countertrend {direction} disabled by settings")
 
         h1 = mtf.timeframes.get("H1") or next(iter(mtf.timeframes.values()))
-        if is_countertrend and not intraday:
-            has_rev_confirm = (
-                (direction == "BUY" and (h1.structure.choch_bullish or (h1.liquidity.recent_sweep and h1.liquidity.recent_sweep.direction == "BULLISH_SWEEP")))
-                or (direction == "SELL" and (h1.structure.choch_bearish or (h1.liquidity.recent_sweep and h1.liquidity.recent_sweep.direction == "BEARISH_SWEEP")))
-            )
-            if not has_rev_confirm:
-                safety_failures.append("Countertrend setup lacks structural CHoCH or liquidity sweep reversal confirmation")
-
         # Fundamental conflict check
         expected_fund = "BULLISH" if direction == "BUY" else "BEARISH"
         fund_conflicts = fundamental_ctx.has_data and fundamental_ctx.outlook in ("BULLISH", "BEARISH") and fundamental_ctx.outlook != expected_fund
 
         # --- Explainable 100-Point Scoring ---
         # 1. Higher-timeframe alignment (15)
-        if intraday:
-            s_htf = w.higher_timeframe_alignment * min(1., .5 + margin / 24)
-        elif not is_countertrend and mtf.htf_bias == expected_fund:
-            s_htf = w.higher_timeframe_alignment * (0.6 + 0.4 * mtf.htf_alignment_score)
-        elif mtf.htf_bias == "NEUTRAL":
-            s_htf = w.higher_timeframe_alignment * 0.55
-        else:
-            s_htf = w.higher_timeframe_alignment * 0.15
+        s_htf = w.higher_timeframe_alignment * min(1., .5 + margin / 24)
 
         # 2. Market structure (15)
-        if intraday:
-            struct_pts = .35 + .1 * len(support["structure"]) + .25 * bool(support["shifts"])
-        else:
-            struct_pts = 0.35
-            if (direction == "BUY" and h1.structure.trend == "BULLISH") or (direction == "SELL" and h1.structure.trend == "BEARISH"):
-                struct_pts += 0.40
-            if (direction == "BUY" and (h1.structure.bos_bullish or h1.structure.choch_bullish)) or (direction == "SELL" and (h1.structure.bos_bearish or h1.structure.choch_bearish)):
-                struct_pts += 0.25
+        struct_pts = .35 + .1 * len(support["structure"]) + .25 * bool(support["shifts"])
         s_struct = w.market_structure * min(1.0, struct_pts)
 
         # 3. Strategy confirmation (15) - capped diminishing bonus so multiple strategies don't double-count excessively
@@ -353,12 +215,7 @@ class SignalEngine:
         s_entry = w.entry_confirmation * entry_conf.score_ratio
 
         # 5. Momentum and volatility (10)
-        if intraday:
-            mom_ok = len(support["momentum"]) >= 2
-        else:
-            mom_ok = (direction == "BUY" and h1.indicators.macd_hist > 0 and h1.indicators.adx_14 >= 16) or (
-                direction == "SELL" and h1.indicators.macd_hist < 0 and h1.indicators.adx_14 >= 16
-            )
+        mom_ok = len(support["momentum"]) >= 2
         vol_ok = 0.6 <= h1.indicators.atr_ratio <= 2.0
         s_mom = w.momentum_volatility * ((0.6 if mom_ok else 0.2) + (0.4 if vol_ok else 0.1))
 
@@ -406,8 +263,6 @@ class SignalEngine:
             "currency_strength": round(s_cs, 2),
             "risk_reward_quality": round(s_rr, 2),
         }
-        if research:
-            breakdown = research.score(quality, entry_conf.score_ratio, rr_factor, fundamental_ctx, direction)
         total_score = round(min(100.0, sum(breakdown.values())), 2)
         threshold = self.settings.countertrend_min_score if (is_countertrend or fund_conflicts) else self.settings.min_signal_score
         if not sl_tp.valid:
@@ -429,11 +284,6 @@ class SignalEngine:
         elif defn.is_gold and gold_report is not None and not gold_report.price_action_confirmed:
             decision = SignalDecision.WAIT
             reason = "WAIT: Gold price-action confirmation pending."
-        elif research and not research.entry_features(
-            mtf, snapshot, direction, pullback.level, sl_tp.sl_price, research.efficiency
-        ):
-            decision = SignalDecision.WAIT
-            reason = "WAIT: Research entry quality insufficient."
         elif total_score < threshold:
             decision = SignalDecision.WAIT
             reason = f"WAIT: Score {total_score:.1f}/100 below threshold {threshold:.1f} ({'countertrend/fundamental-conflict' if (is_countertrend or fund_conflicts) else 'standard'})."
@@ -470,8 +320,6 @@ class SignalEngine:
             "minimum_target_rr": instrument_floor,
         }
 
-        if research and decision in (SignalDecision.BUY, SignalDecision.SELL):
-            evidence["research_cohort"] = research.key(lead, mtf, snapshot, fundamental_ctx, now)
         return UnifiedSignal(
             signal_id=sig_id,
             canonical_symbol=defn.canonical,

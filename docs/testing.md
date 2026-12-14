@@ -29,6 +29,7 @@ In an activated environment run the relevant checks first. The chart test uses N
 python -m pytest -q fx_trading_platform/tests/test_signals_risk_execution.py
 python -m pytest -q fx_trading_platform/tests/test_trade_management_recovery.py
 python -m pytest -q fx_trading_platform/tests/test_financial_migrations.py
+python -m pytest -q fx_trading_platform/tests/test_performance.py
 node --test fx_trading_platform/tests/test_trade_chart.mjs
 ```
 
@@ -46,6 +47,6 @@ account = client.get_account_info()
 assert account and account.is_demo and account.balance == 15000.0
 ```
 
-Use pytest `tmp_path` for repositories and `monkeypatch` for quotes, missing positions, timeouts and ambiguous sends. Reopen the same temporary ledger to verify recovery without a second order. Compare [broker tests](../fx_trading_platform/tests/test_mt5_and_market_data.py) and [portfolio fixtures](../fx_trading_platform/tests/test_portfolio.py). Passing mocks cannot establish broker compatibility, fill quality or profitability.
+Use pytest `tmp_path` for repositories and `monkeypatch` for quotes, missing positions, timeouts and ambiguous sends. Reopen the same temporary ledger to verify recovery without a second order. Compare [broker tests](../fx_trading_platform/tests/test_mt5_and_market_data.py) and [performance fixtures](../fx_trading_platform/tests/test_performance.py). Passing mocks cannot establish broker compatibility, fill quality or profitability.
 
 [Documentation index](README.md)

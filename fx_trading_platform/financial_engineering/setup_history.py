@@ -24,7 +24,7 @@ class Scope:
 
     def __post_init__(self):
         if not all((self.account, self.policy, self.management)) or self.mode not in {
-            "DEMO", "LIVE", "BACKTEST", "SHADOW"
+            "DEMO", "LIVE", "SHADOW"
         }:
             raise ValueError("Incomplete research scope")
 
@@ -35,7 +35,7 @@ def cohort(row: QuantitativeObservation):
 
 
 def adjustments(records, scope: Scope, cutoff: datetime) -> dict[tuple, float]:
-    """Freeze before replay. Input tuples contain account, observation with net R and costs."""
+    """Summarize eligible historical outcomes as of the supplied cutoff."""
     if cutoff.utcoffset() is None:
         raise ValueError("Timezone required")
     groups = {}

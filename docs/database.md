@@ -1,6 +1,6 @@
 # Database and data management
 
-The default database is `fx_trading_platform/data/trading_platform.db` in a source checkout. Resolve relative storage against BASE_DIR. The Windows package normally uses ProgramData. [Schema](../fx_trading_platform/database/schema.py) defines version 9. [TradingRepository](../fx_trading_platform/database/repository.py) opens parameterized transactions, enables foreign keys, sets busy handling and rolls back on exceptions. Initialization requests WAL and NORMAL synchronous mode on the initializing connection. No schema version alone certifies that every additional base table exists.
+The default database is `fx_trading_platform/data/trading_platform.db` in a source checkout. Resolve relative storage against BASE_DIR. The Windows package normally uses ProgramData. [Schema](../fx_trading_platform/database/schema.py) defines version 11. [TradingRepository](../fx_trading_platform/database/repository.py) opens parameterized transactions, enables foreign keys, sets busy handling and rolls back on exceptions. Initialization requests WAL and NORMAL synchronous mode on the initializing connection. Version 11 adds reporting indexes for ledger activity. Existing databases retain archived rows from earlier releases.
 
 ## Relationships
 
@@ -34,14 +34,14 @@ erDiagram
 | `position_intelligence`, `position_management_events`, `position_management_intents` | Original entry and mutable assessment, ordered events and durable requests. Unique trade/opportunity plus one pending or uncertain mutation per trade. |
 | `financial_analysis_snapshots`, `financial_snapshot_availability`, `financial_thesis_events` | Director documents by signal ID, earliest availability and thesis history by trade. |
 | `financial_trade_reviews`, `financial_outcome_availability`, `financial_quantitative_observations` | Review and availability by trade ID. The last object is a view joining closed trades to same-mode decision documents. Repository queries add outcome availability. |
-| `strategy_performance`, `financial_model_versions`, `financial_configuration_proposals`, `financial_replay_research_runs` | Summary storage, fitted calibration records, approval evidence and archived replay research. |
+| `strategy_performance`, `financial_model_versions` | Summary storage and fitted calibration records. |
 | `shadow_setups` | Hypothetical watch states by mode/setup, indexed by mode/symbol/state. Keep separate from broker results. |
 
 Base DDL runs on initialization. Financial and management extensions run under an immediate transaction, followed by idempotent version inserts. Existing files can be upgraded on open. A clean version table cannot substitute for integrity, ownership and data checks.
 
 ## Backup and restore
 
-Stop all launchers and writers. Verify broker protection independently. Make a separate private backup of configuration, screenshots, logs and backtest files. The following Python example uses SQLite's online backup API on an existing source database and refuses an existing destination. Adjust both paths to your installation.
+Stop all launchers and writers. Verify broker protection independently. Make a separate private backup of configuration, screenshots and logs. The following Python example uses SQLite's online backup API on an existing source database and refuses an existing destination. Adjust both paths to your installation.
 
 ```python
 import sqlite3

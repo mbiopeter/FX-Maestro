@@ -1,7 +1,7 @@
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
-from fx_trading_platform.financial_engineering.experience import EXECUTION_MODES, entry_experience, learn_setups, summarize_exit_lessons
+from fx_trading_platform.financial_engineering.experience import EXECUTION_MODES, entry_experience, learn_setups
 from fx_trading_platform.financial_engineering.quantitative import QuantitativeObservation
 
 
@@ -44,17 +44,6 @@ def test_shared_experience_defers_marginal_entries_in_either_execution_mode():
     assert entry_experience(lesson, "LIVE", True, 76, 75)["defer"]
     assert not entry_experience(lesson, "BACKTEST", True, 76, 75)["defer"]
     assert not entry_experience(None, "DEMO", True, 76, 75)["defer"]
-
-
-def test_exit_lessons_keep_unresolved_rows_out_of_the_mean():
-    base = {"Symbol": "XAUUSD", "Strategy": "trend_following", "Comparison": "Candidate exit"}
-    observations = [
-        {**base, "24h original bracket outcome": outcome, "Hold minus exit (account currency)": pnl}
-        for outcome, pnl in (("Original target first", 10), ("Original stop first", -5), ("Unresolved", None))
-    ]
-    result, = summarize_exit_lessons(observations)
-    assert result["Target reached first"] == result["Stop reached first"] == result["Unresolved or ambiguous"] == 1
-    assert result["Mean hold minus exit"] == 2.5
 
 
 def test_allocation_uses_supported_returns_then_concentration_and_cost():

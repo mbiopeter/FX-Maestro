@@ -116,7 +116,7 @@ class MultiTimeframeAnalyzer:
     def combine(
         self, symbol: str, results: dict[str, TimeframeAnalysis], data_by_tf: dict[str, pd.DataFrame],
     ) -> MTFAnalysisResult:
-        """Combine per-timeframe analyses, including analyses reused across replay bars."""
+        """Combine per-timeframe analyses into a single instrument assessment."""
         if not results:
             raise ValueError(f"No valid timeframe data provided for {symbol}")
 

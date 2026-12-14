@@ -1,4 +1,4 @@
-"""Unit tests for charting screenshots, backtesting, performance analytics, and dashboard helpers."""
+"""Unit tests for charting screenshots, performance analytics, and dashboard helpers."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from pathlib import Path
 import pandas as pd
 
 from fx_trading_platform.application.orchestrator import BotStatus, TradingOrchestrator
-from fx_trading_platform.backtesting import BacktestConfig, BacktestEngine
 from fx_trading_platform.charting import ChartScreenshotGenerator
 from fx_trading_platform.config.settings import AppSettings, TradingMode
 from fx_trading_platform.dashboard.pages_impl import build_market_monitor_rows, build_overview_metrics
@@ -83,26 +82,6 @@ def test_chart_screenshot_generation_and_sqlite_link(tmp_path: Path):
     links = repo.get_screenshots(signal_id="sig-chart-1")
     assert len(links) == 1
     assert links[0]["file_path"] == str(png_path)
-
-
-def test_causal_backtester_and_walk_forward(tmp_path: Path):
-    backend = MockMT5Backend()
-    from fx_trading_platform.mt5 import MT5Client, SymbolMapper
-
-    client = MT5Client(AppSettings(base_dir=tmp_path).mt5, backend=backend)
-    client.connect()
-    mapped = SymbolMapper(client).discover()
-
-    bars = generate_synthetic_ohlcv("EURUSDm", "H1", count=650, start_price=1.0600, drift=0.00018, volatility=0.0009, seed=31)
-    df = pd.DataFrame(bars)
-    df["timestamp"] = pd.to_datetime(df["time"], unit="s", utc=True)
-
-    engine = BacktestEngine()
-    wf = engine.walk_forward(df, mapped["EURUSD"].definition, mapped["EURUSD"].spec, BacktestConfig(warmup_bars=80))
-    assert wf.train_metrics.mode == "BACKTEST"
-    assert wf.validation_metrics.mode == "BACKTEST"
-    assert wf.test_metrics.mode == "BACKTEST"
-    assert wf.train_metrics.final_balance > 0
 
 
 def test_orchestrator_dashboard_helpers_and_emergency_controls(tmp_path: Path):

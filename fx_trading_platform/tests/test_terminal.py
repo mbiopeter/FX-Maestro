@@ -283,7 +283,7 @@ def test_dashboard_routes_and_live_data(tmp_path, monkeypatch):
     headings = {
         "Markets": "Live Market Monitor",
         "Signals": "Trading Signals",
-        "Intelligence": "News and Fundamental Intelligence",
+        "Intelligence": None,
         "Positions": "Open Positions (Bot Managed)",
         "Performance": "Performance Analytics",
         "Journal": "Trade Journal",
@@ -293,7 +293,11 @@ def test_dashboard_routes_and_live_data(tmp_path, monkeypatch):
     for route, heading in headings.items():
         app.segmented_control(key="terminal_navigation").set_value(route).run()
         assert not app.exception, route
-        assert app.subheader[0].value == heading
+        if heading:
+            assert app.subheader and app.subheader[0].value == heading, route
+        else:
+            assert app.button(key="calendar_today").label == "Today"
+            assert any(panel.label == "Historical learning and calibration" for panel in app.expander)
         assert not app.get("json"), route
         if route == "Signals":
             assert any("Price &lt; trigger" in item.value for item in app.markdown)
@@ -405,9 +409,9 @@ def test_paginated_signals_and_historical_trade_chart(tmp_path, monkeypatch):
     assert position_chart["position"]["target"] == 1.095
 
     app.segmented_control(key="terminal_navigation").set_value("Performance").run()
-    next(button for button in app.button if button.label == "Run Causal Historical Backtest").click().run(timeout=300)
     assert not app.exception
-    assert any(heading.value == "Backtest Results" for heading in app.subheader)
+    assert any(heading.value == "Performance Analytics" for heading in app.subheader)
+    assert any("No closed positions" in item.value for item in app.info)
 
     app.segmented_control(key="terminal_navigation").set_value("Controls").run()
     next(button for button in app.button if button.label == "Start Bot").click().run()

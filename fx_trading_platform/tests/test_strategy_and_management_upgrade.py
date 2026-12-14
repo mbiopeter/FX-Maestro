@@ -10,7 +10,6 @@ import pandas as pd
 import pytest
 
 from fx_trading_platform.application.orchestrator import TradingOrchestrator
-from fx_trading_platform.backtesting import BacktestConfig, BacktestEngine
 from fx_trading_platform.config.instruments import get_instrument_definition
 from fx_trading_platform.config.settings import AppSettings, RiskSettings, SignalSettings, TradeManagementSettings, TradingMode
 from fx_trading_platform.fundamental_analysis import InstrumentFundamentalContext
@@ -242,8 +241,8 @@ def test_default_preservation_empty_selection_and_persisted_configuration(tmp_pa
     restarted = TradingOrchestrator(settings=AppSettings(base_dir=tmp_path), mt5_backend=MockMT5Backend())
     assert restarted.settings.signals == selected
     live = [(s.name, s.period) for s in orch.signal_engine.strategies]
-    historical = BacktestEngine(settings=restarted.settings)
-    assert live == historical.strategy_selection == [("nr7", 9)]
+    restored = [(s.name, s.period) for s in restarted.signal_engine.strategies]
+    assert live == restored == [("nr7", 9)]
 
 
 @pytest.mark.parametrize("side, stop, target", [(1, 1.10010, 1.10278), (-1, 1.10210, 1.09977)])
@@ -354,61 +353,6 @@ def test_position_isolation_and_live_reversal_execution(tmp_path, monkeypatch):
     audit = json.loads(event["raw_json"])
     assert audit["confidence"] == 75 and audit["confirmation_bars"] == 2
     assert audit["achieved_r"] >= 1
-
-
-def test_backtest_replays_same_reversal_policy_and_charges_costs(spec, monkeypatch):
-    import fx_trading_platform.backtesting.backtest_engine as replay
-
-    now = pd.Timestamp("2026-04-08T10:00:00Z")
-    start = now - timedelta(minutes=130)
-    frames = {}
-    for tf in BacktestEngine.required_timeframes:
-        interval = timedelta(seconds=TIMEFRAME_SECONDS[tf])
-        end = now + timedelta(minutes=20) if tf == "M5" else start
-        timestamps = pd.date_range(end=end, periods=100, freq=interval)
-        frames[tf] = pd.DataFrame(dict(timestamp=timestamps, open=1.1000, high=1.1001,
-                                        low=1.09995, close=1.10, spread=12))
-    m5 = frames["M5"]
-    future = m5.timestamp > now
-    m5.loc[future, ["open", "high", "low", "close"]] = [1.10122, 1.1014, 1.1010, 1.1011]
-
-    def evaluate(self, definition, snapshot, *args, **kwargs):
-        decision = SignalDecision.BUY if snapshot.tick.time == now else SignalDecision.WAIT
-        return UnifiedSignal(
-            "signal", "EURUSD", spec.broker_symbol, "BUY", decision, 90, 0.9, "nr7",
-            1.10012, 1.09912, 1.10212, None, 2.0, "M15", {}, {}, "", "DEMO", now.isoformat(),
-            agreeing_strategies=["nr7", "donchian"],
-        )
-
-    monkeypatch.setattr(SignalEngine, "evaluate", evaluate)
-    monkeypatch.setattr(replay, "reversal_evidence", lambda *args: STRONG)
-    settings = AppSettings(trade_management=TradeManagementSettings(breakeven_enabled=False, dynamic_management_enabled=False))
-    settings.risk.partial_tp_enabled = False
-    engine = BacktestEngine(settings=settings, load_saved_settings=False)
-    result = engine.run(frames, get_instrument_definition("EURUSD"), spec, BacktestConfig(slippage_points=0))
-    # The synthetic fixture is shorter than the default replay warmup.
-    assert result.trades == []
-    result = engine.run(frames, get_instrument_definition("EURUSD"), spec,
-                        BacktestConfig(warmup_bars=30, slippage_points=1))
-    assert len(result.trades) == 1
-    trade = result.trades[0]
-    assert trade.exit_reason == "REVERSAL", trade.management_history
-    assert pd.Timestamp(trade.exit_time) == now + timedelta(minutes=10)
-    assert trade.commission < 0 and trade.net_profit < trade.gross_profit
-    assert trade.entry_price == 1.10013
-    assert trade.tp_price == 1.10212
-    assert trade.exit_evidence["confidence"] == STRONG.confidence
-    assert trade.exit_evidence["confirmations"] == 2
-    assert trade.agreeing_strategies == ("nr7", "donchian")
-
-    # An opening candle spanning both protective orders is charged the stop first.
-    touched_both = m5.timestamp == now
-    m5.loc[touched_both, ["high", "low"]] = [1.104, 1.098]
-    stopped = engine.run(frames, get_instrument_definition("EURUSD"), spec,
-                         BacktestConfig(warmup_bars=30, slippage_points=1)).trades[0]
-    assert stopped.exit_reason == "SL"
-    assert stopped.exit_price == 1.09911
-    assert stopped.net_profit < 0
 
 
 def test_live_structural_target_survives_fill_slippage(tmp_path, monkeypatch):

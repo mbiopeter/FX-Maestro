@@ -31,7 +31,6 @@ logs/
 *.log
 fx_trading_platform/logs/
 fx_trading_platform/data/screenshots/
-fx_trading_platform/data/backtests/
 fx_trading_platform/data/*.db*
 
 # IDE / OS / Test caches

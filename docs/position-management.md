@@ -43,7 +43,7 @@ ATR measures typical price movement. One R represents the original risk distance
 - **Exit before the bracket when confirmed.** A favourable move of at least one M5 ATR can arm profitable reversal monitoring. Completed candles must meet the confidence and evidence requirements before a close. When Heikin-Ashi confirmation is enabled, each qualifying M5 candle needs an opposing Heikin-Ashi body at least 0.15 M5 ATR wide. A shrinking body and a long wick in the trade direction flag exhaustion and pause target expansion. The exhaustion candle does not count as a reversal confirmation. A losing exit additionally requires invalidation of verified entry or scenario structure. If the only verified boundary is the original stop, there may be no defensible early thesis exit.
 - **Verify with MT5.** A pending or uncertain request blocks further mutations for that position. Both prices in a combined amendment must match the broker read-back before it counts as confirmed.
 
-The Positions panel shows the original and current bracket, current and observed highest and lowest R, protection, adjustment counts, evidence and the broker outcome. R uses original risk. Live excursions reflect executable quotes observed on scans and position polls. Replay also includes intrabar extremes for bars the position survived.
+The Positions panel shows the original and current bracket, current and observed highest and lowest R, protection, adjustment counts, evidence and the broker outcome. R uses original risk. Live excursions reflect executable quotes observed on scans and position polls.
 
 ## Monitoring and runner research
 
@@ -56,17 +56,9 @@ The runner requires a profitable trade, healthy thesis, aligned higher timeframe
 - The approach window adds momentum and estimated travel during the poll and execution delay to the ATR setting. The default delay assumption is two seconds. There is no guarantee that an amendment can beat a broker fill.
 - A buffered H1, H4 or D1 swing, liquidity level or zone comes first. If none qualifies, a projected increment uses ATR, capped volatility expansion and up to three recent directional close changes. The candidate can extend again on another confirmed bar without an R ceiling.
 - From 1.5R peak by default, adaptive retention allows 0.35 times the square root of peak R in R units, subject to at least 1.6 ATR of room or broker clearance. The ATR alternative uses just that floor. Weakening reduces the volatility allowance by a quarter. An eligible confirmed swing can improve protection. An existing tighter stop stays in place. Strong continuation defers discretionary partial exits.
-- Peak and current price R use the original stop distance. Capture divides current R by peak R. A stop estimate includes known negative swap in live shadow and modeled commission, adverse swap and exit slippage in replay. Actual gaps, fees, partial fills and changing tick values can change realized results.
+- Peak and current price R use the original stop distance. Capture divides current R by peak R. The shadow stop estimate includes known negative swap. Actual gaps, fees, partial fills and changing tick values can change realized results.
 
-## Matched historical comparison
-
-**Performance → Compare Management Policies** copies each dynamic fill, including volume, risk, initial bracket and thesis, into independent adaptive, runner and ATR runner replays. Each variant uses the same history and cost settings. Longer holds can overlap. Drawdown combines their time-aligned equity changes without reapplying portfolio limits to hypothetical overlapping entries. Use this as an exit comparison only. The normal portfolio simulation and entry controls are unchanged.
-
-Decisions use completed history and the next M5 open after checking opening gaps. Intrabar extremes cannot trigger amendments. Ambiguous bars hit the stop first. Extension success counts each simulated expansion whose final exit price beats its prior TP. Pullback stops use the last available momentum classification. Exceptional winners contribute their net realized R at 5R or above. Giveback compares gross peak price R to net realized R for trades with positive excursion. A premature exit means the prior bracket would have yielded more within 24 hours among resolved cases. Missing outcomes are excluded from that rate.
-
-### Local diagnostic, December 2026
-
-The cached EURUSD sample contained 634 M5 bars from December 9–11 UTC. Default replay without external context produced zero qualifying entries. As a separate mechanical check, both directions were injected at zero-based M5 rows 150 through 600 in steps of 90 with 0.10 lot, five pips of risk and a 2R target. The assumed five-digit contract used a USD 1 tick per lot, two-point minimum stop, prior spread and default replay costs. Across 12 hypothetical fills, the dynamic policy totaled −7.45R and both runners totaled −8.01R. One earlier stop accounted for the difference. No target was extended. These probes test execution behavior and provide no basis for promotion. Evaluate longer out-of-sample histories across instruments, regimes, costs and broker conditions before considering any live change.
+Use **Performance → SL / TP management** to inspect broker-confirmed actions and realized closed-position outcomes. The Positions panel records the contemporaneous shadow runner evidence.
 
 ## Setup-specific thesis comparison
 
@@ -74,9 +66,7 @@ New trend-following signals record the entry-time swing and the H1 or M30 timefr
 
 **Settings → Trade Management → Compare setup-specific exits** controls the comparison and defaults to enabled. In DEMO and LIVE, the **Open position thesis and management** panel shows both policy actions and records changes in the position history. Broker actions continue to follow the current policy. The comparison requires a recorded entry level on the protective side of the actual fill.
 
-The positions panel preserves historical setup evidence from the entry scan. The **BACKTEST** research view groups archived exit comparisons by instrument, strategy and action so operators can compare early exits with positions that would later have reached the original stop or target.
-
-In replay, **Setup thesis exit comparison** reports the first closing disagreement per position or an executed tightening that led to a stop exit. It checks the original stop and target over the subsequent 24 hours using the same spread and fill conventions as replay. The reported difference compares holding for the observed bracket fill with exiting at the decision, on the remaining volume. A positive difference favors holding. An unresolved window or an ambiguous tightened-stop candle has no estimated difference. These are same-entry exit diagnostics. Full alternate-policy equity and drawdown require a separate paired simulation.
+The Positions panel preserves the setup evidence from the entry scan. Journal links the broker close and recorded thesis history.
 
 ## Broker confirmation and recovery
 
@@ -103,6 +93,6 @@ flowchart TD
 
 For break-even, check a profitable trade for a structure break with a close at least one M5 ATR beyond entry or a buffered post-entry swing protecting entry. Spread, stop distance and freeze rules still apply. Entry price can leave a net loss after fees. For partial exits round down to the volume step and verify both the close size and the remainder meet minimum volume.
 
-Support/resistance and supply/demand comparisons use two consecutive setup-timeframe closes beyond the recorded boundary. These zone rules remain shadow observations. Trend and breakout invalidation can also inform the dynamic loss-exit checks. Trace [thesis evidence](../fx_trading_platform/financial_engineering/setup_thesis.py), [management decisions](../fx_trading_platform/trade_monitoring/management.py) and [requests](../fx_trading_platform/trade_monitoring/management_execution.py) separately. See [performance definitions](backtesting.md) and [operator controls](risk-management.md#operator-controls).
+Support/resistance and supply/demand comparisons use two consecutive setup-timeframe closes beyond the recorded boundary. These zone rules remain shadow observations. Trend and breakout invalidation can also inform the dynamic loss-exit checks. Trace [thesis evidence](../fx_trading_platform/financial_engineering/setup_thesis.py), [management decisions](../fx_trading_platform/trade_monitoring/management.py) and [requests](../fx_trading_platform/trade_monitoring/management_execution.py) separately. See [performance definitions](performance.md) and [operator controls](risk-management.md#operator-controls).
 
 [Documentation index](README.md)

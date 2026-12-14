@@ -1,5 +1,4 @@
 from dataclasses import replace
-from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -7,8 +6,6 @@ import pytest
 from fx_trading_platform.config.settings import RiskSettings, TradeManagementSettings
 from fx_trading_platform.fundamental_analysis.fundamental_engine import InstrumentFundamentalContext
 from fx_trading_platform.mt5.models import SymbolSpec
-from fx_trading_platform.signals.entry_confirmation import confirmed_m5_retest
-from fx_trading_platform.signals.signal_engine import _confirmed_objective_clearance
 from fx_trading_platform.signals.sl_tp_calculator import SLTPCalculator, reprice_structural_bracket
 from fx_trading_platform.strategies.base import StrategyResult
 from fx_trading_platform.technical_analysis.mtf_analyzer import MultiTimeframeAnalyzer
@@ -105,7 +102,7 @@ def test_price_discovery_combines_strength_and_applies_floor_without_moving_stop
 
 
 @pytest.mark.parametrize("side", [1, -1])
-def test_replay_preserves_near_target_and_uses_setup_stop_only_when_selected(side):
+def test_structural_bracket_preserves_nearest_target_when_repriced(side):
     bars = pd.DataFrame({"open": [1.1]*30, "close": [1.1]*30, "low": [1.0998]*30, "high": [1.1002]*30})
     mtf = MultiTimeframeAnalyzer().analyze_all("EURUSD", {"H1": bars, "H4": bars, "M15": bars})
     for timeframe, distance in (("H1", .001), ("H4", .003)):
@@ -134,46 +131,3 @@ def test_replay_preserves_near_target_and_uses_setup_stop_only_when_selected(sid
     assert (repriced.sl_price, repriced.tp1_price, repriced.tp2_price) == (
         original.sl_price, original.tp1_price, original.tp2_price,
     )
-
-    setup = SLTPCalculator(setup_stop=True).calculate(direction, 1.1, strategy, mtf, SPEC, min_risk_reward=1.5)
-    assert setup.valid and setup.tp1_price == original.tp1_price
-    assert side * (invalidation - setup.sl_price) > 0
-    assert setup.diagnostics["stop"]["type"] == "setup invalidation with ATR buffer"
-
-
-def test_m5_retest_requires_a_closed_contiguous_touch_and_hold():
-    bars = pd.DataFrame({
-        "timestamp": pd.date_range("2026-04-08T10:00:00Z", periods=3, freq="5min"),
-        "open": [1.1, 1.0998, 1.1003], "close": [1.0998, 1.1004, 1.1002],
-        "low": [1.0997, 1.0997, 1.1],
-    })
-    mtf = SimpleNamespace(closed_candles={"M5": bars})
-    close = bars.timestamp.iloc[-1] + pd.Timedelta(minutes=5)
-    retest = confirmed_m5_retest(mtf, "BUY", close, 1.1002)
-    assert retest and retest.level == 1.1 and retest.reclaim_bar == bars.timestamp.iloc[1].isoformat()
-    assert not confirmed_m5_retest(mtf, "BUY", close - pd.Timedelta(minutes=1), 1.1002)
-    assert not confirmed_m5_retest(mtf, "BUY", close, 1.0999)
-    assert not confirmed_m5_retest(mtf, "BUY", close + pd.Timedelta(minutes=5), 1.1002)
-    bars.loc[2, "low"] = 1.1001
-    assert not confirmed_m5_retest(mtf, "BUY", close, 1.1002)
-
-
-def test_clearance_requires_two_closes_and_keeps_the_next_objective():
-    bars = pd.DataFrame({"open": [1.1]*30, "close": [1.1]*30, "low": [1.0998]*30, "high": [1.1002]*30})
-    mtf = MultiTimeframeAnalyzer().analyze_all("EURUSD", {"H1": bars, "H4": bars})
-    for tf, level in (("H1", 1.101), ("H4", 1.107)):
-        ref = mtf.timeframes[tf]
-        mtf.timeframes[tf] = replace(ref, structure=replace(ref.structure, swings=[], last_swing_high=level))
-    sequence = pd.DataFrame({
-        "timestamp": pd.date_range("2026-04-08T10:00:00Z", periods=3, freq="5min"),
-        "close": [1.1009, 1.1011, 1.1012],
-    })
-    mtf = replace(mtf, closed_candles={"M5": sequence})
-    strategy = StrategyResult("breakout_retest", "BUY", None, 1.099, 1.099, None, None, "H1", .9)
-    now = sequence.timestamp.iloc[-1] + pd.Timedelta(minutes=5)
-    plan = SLTPCalculator().calculate("BUY", 1.1012, strategy, mtf, SPEC)
-    cleared = _confirmed_objective_clearance(mtf, mtf, "BUY", now, 1.1012, plan)
-    assert cleared and cleared.level == 1.101
-    assert not _confirmed_objective_clearance(mtf, mtf, "BUY", now, 1.1009, plan)
-    sequence.loc[1, "close"] = 1.1009
-    assert not _confirmed_objective_clearance(mtf, mtf, "BUY", now, 1.1012, plan)

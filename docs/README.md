@@ -10,13 +10,14 @@
 | Deploy and maintain | [Deployment and upgrades](deployment.md) → [Database and backups](database.md) → [Troubleshooting](troubleshooting.md) |
 | Trace a decision | [Architecture](architecture.md) → [Technical analysis](technical-analysis.md) → [Fundamentals and Gold](fundamental-analysis.md) → [Strategy catalog](trading-strategies.md) → [Signal engine and examples](signal-engine.md) |
 | Investigate an order | [Risk management](risk-management.md) → [Order execution and recovery](order-execution.md) → [Position management](position-management.md) |
-| Evaluate evidence | [Financial engineering](financial-engineering.md) → [Quantitative learning](quantitative-learning.md) → [Backtesting and metrics](backtesting.md) |
+| Evaluate evidence | [Financial engineering](financial-engineering.md) → [Quantitative learning](quantitative-learning.md) → [Performance analytics](performance.md) |
 | Extend the code | [Development and contributions](development.md) → [Testing](testing.md) |
 
 ## Historical archive
 
 These documents describe specific revisions. Use the guides above for current commands, controls and defaults.
 
+- [Historical strategy-selection study](archive/selection-research.md)
 - [Engineering review and paired replay findings](archive/ENGINEERING_REVIEW.md)
 - [Financial engineering report](archive/FINANCIAL_ENGINEERING_REPORT.md)
 - [Position management report](archive/position-management-report.md)

@@ -82,38 +82,14 @@ def test_advisory_fallback_decay_drift_and_censoring():
     assert lookup([rows[0]] * 300)["interval"] is None
 
 
-def test_paired_dates_and_non_reusable_holdouts(tmp_path):
-    from fx_trading_platform.database.repository import TradingRepository
+def test_paired_daily_intervals():
     from fx_trading_platform.financial_engineering.quantitative import paired_daily_interval
-    repo = TradingRepository(tmp_path / "ledger")
-    repo.reserve_holdout("EURUSD", NOW, NOW + timedelta(days=30), {"candidate": "A"})
-    repo = TradingRepository(repo.db_path)
-    with pytest.raises(ValueError, match="fresh history"):
-        repo.reserve_holdout("EURUSD", NOW - timedelta(days=10), NOW + timedelta(days=10), {"candidate": "B"})
     dates = {i: 0. for i in range(30)}
     assert paired_daily_interval({}, {1: 9})["interval"] is None
     assert paired_daily_interval(dates, {i: 2 for i in dates})["interval"] == (2., 2.)
     noisy = {i: (-1 if i < 15 else 1.1) for i in dates}
     assert paired_daily_interval(dates, noisy)["interval"][0] < 0
     assert paired_daily_interval(dates, noisy) == paired_daily_interval(dates, noisy)
-    report = {"mode": "BACKTEST", "groups": [], "symbol": "EURUSD"}
-    assert repo.save_policy_comparison("EURUSD", report) == repo.save_policy_comparison("EURUSD", report)
-    assert TradingRepository(repo.db_path).latest_policy_comparison("EURUSD") == report
-
-
-def test_research_worker_never_blocks_for_replay_or_overlaps():
-    from threading import Event, Lock
-    from fx_trading_platform.application.orchestrator import TradingOrchestrator
-    orch = object.__new__(TradingOrchestrator)
-    orch._scheduler_lock = Lock()
-    release = Event()
-    job = orch._research_task(lambda: release.wait(5), True)
-    try:
-        with pytest.raises(ValueError, match="already running"):
-            orch._research_task(lambda: None, True)
-    finally:
-        release.set()
-    assert job.result(timeout=5)
 
 
 def test_action_attribution_counts_trades_once_and_keeps_unresolved():

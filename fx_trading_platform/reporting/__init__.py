@@ -1,4 +1,4 @@
-"""Performance analytics separated strictly by DEMO, LIVE, and BACKTEST modes."""
+"""Performance reporting for recorded DEMO and LIVE activity."""
 
 from fx_trading_platform.reporting.analytics import PerformanceAnalytics, PortfolioMetrics
 

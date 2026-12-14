@@ -1,4 +1,4 @@
-"""One deterministic assessment and action hierarchy for live positions and replay."""
+"""One deterministic assessment and action hierarchy for open positions."""
 
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta

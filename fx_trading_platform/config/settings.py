@@ -213,7 +213,6 @@ class AppSettings(BaseSettings):
     base_dir: Path = Field(default_factory=lambda: Path(__file__).resolve().parent.parent)
     database_path: Path = Field(default=Path("data/trading_platform.db"))
     screenshots_dir: Path = Field(default=Path("data/screenshots"))
-    backtests_dir: Path = Field(default=Path("data/backtests"))
     logs_dir: Path = Field(default=Path("logs"))
     log_level: str = "INFO"
 
@@ -252,10 +251,6 @@ class AppSettings(BaseSettings):
         return self.resolve_path(self.screenshots_dir)
 
     @property
-    def resolved_backtests_dir(self) -> Path:
-        return self.resolve_path(self.backtests_dir)
-
-    @property
     def resolved_logs_dir(self) -> Path:
         return self.resolve_path(self.logs_dir)
 
@@ -263,12 +258,11 @@ class AppSettings(BaseSettings):
         """Create required data and log directories."""
         self.resolved_db_path.parent.mkdir(parents=True, exist_ok=True)
         self.resolved_screenshots_dir.mkdir(parents=True, exist_ok=True)
-        self.resolved_backtests_dir.mkdir(parents=True, exist_ok=True)
         self.resolved_logs_dir.mkdir(parents=True, exist_ok=True)
 
 
 def apply_analysis_configuration(settings: AppSettings, repository: TradingRepository) -> None:
-    """Load persisted overrides shared by analysis and historical replay."""
+    """Load persisted overrides for DEMO and LIVE analysis."""
     signals = repository.get_config("signal_settings")
     management = repository.get_config("trade_management")
     if signals is not None:

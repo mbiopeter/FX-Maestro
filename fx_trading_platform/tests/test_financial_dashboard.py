@@ -68,23 +68,3 @@ def test_open_position_dashboard_shows_thesis_confidence_and_proposed_action():
     assert not app.exception
     assert [metric.value for metric in app.metric] == ["Strengthening", "80/100", "Trail Stop"]
     assert any(item.value == "Breakout confirmed" for item in app.markdown)
-
-
-def test_performance_reports_only_applied_protection():
-    from types import SimpleNamespace
-    from fx_trading_platform.dashboard.pages_impl import _management_outcome
-
-    trade = SimpleNamespace(
-        entry_time="2026-01-01", entry_price=2000., sl_price=2010., tp_price=1960.,
-        exit_reason="SL", highest_r=3., r_multiple=1.9,
-        management_history=[
-            {"initial_target": 1980.},
-            {"status": "SIMULATED", "decision": {"action": "EXPAND_TARGET", "stop": 1980., "reason": "HL"}},
-            {"status": "BLOCKED", "decision": {"action": "EXPAND_TARGET", "stop": 1975.}},
-            {"condition": "Healthy pullback", "runner_eligible": False},
-        ],
-    )
-    row = _management_outcome(trade)
-    assert row["Simulated extensions"] == 1 and row["Final stop R (gross)"] == 2
-    assert row["Giveback R"] == 1.1 and row["Captured (%)"] == 63.3
-    assert row["Initial TP"] == 1980. and row["Final TP"] == 1960.

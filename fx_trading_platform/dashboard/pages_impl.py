@@ -23,7 +23,8 @@ from fx_trading_platform.strategies.additional import CandleStrategy
 from fx_trading_platform.dashboard.charts import (
     BUY, PRICE_HISTORY, SELL, chart_panel, historical_candles, live_candles, render_price_chart, render_tradingview_chart,
 )
-from fx_trading_platform.dashboard.skeletons import loading_page, loading_skeleton
+from fx_trading_platform.dashboard.performance import render_performance
+from fx_trading_platform.dashboard.skeletons import loading_page
 from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
 from fx_trading_platform.reporting import PerformanceAnalytics
 
@@ -160,7 +161,7 @@ def render_dashboard(orch: TradingOrchestrator) -> None:
         "Signals": _page_signals,
         "Intelligence": _page_news_fundamental,
         "Positions": _page_open_positions,
-        "Performance": _page_performance,
+        "Performance": render_performance,
         "Journal": _page_trade_journal,
         "Settings": _page_configuration,
         "Controls": _page_system_health,
@@ -827,148 +828,6 @@ def _render_open_positions(
         )
 
 
-def _management_outcome(trade):
-    events = trade.management_history
-    initial = events[0] if events else {}
-    actions = [e["decision"] for e in events if e.get("status") == "SIMULATED"]
-    stop = next((a["stop"] for a in reversed(actions) if a.get("stop")), trade.sl_price)
-    return {
-        "Entry": trade.entry_time, "Initial SL": trade.sl_price, "Final SL": stop,
-        "Initial TP": initial.get("initial_target"), "Final TP": trade.tp_price,
-        "Final stop R (gross)": round((stop - trade.entry_price) / (trade.entry_price - trade.sl_price), 2)
-        if trade.entry_price != trade.sl_price else None,
-        "Shadow runner eligible": events[-1].get("runner_eligible") if events else None,
-        "Continuation bars": events[-1].get("continuation_bars") if events else None,
-        "Realized R": trade.r_multiple, "Peak R": round(trade.highest_r, 2),
-        "Captured (%)": round(100 * trade.r_multiple / trade.highest_r, 1) if trade.highest_r else None,
-        "Giveback R": round(max(0., trade.highest_r - trade.r_multiple), 2),
-        "Simulated extensions": sum(a["action"] == "EXPAND_TARGET" for a in actions),
-        "Last momentum": events[-1].get("condition") if events else None, "Exit": trade.exit_reason,
-        "Last action reason": actions[-1].get("reason") if actions else None,
-    }
-
-
-def _page_performance(st: Any, orch: TradingOrchestrator) -> None:
-    st.subheader("Performance Analytics")
-    mode_sel = st.selectbox("Execution Ledger", ["DEMO", "LIVE"])
-    metrics = PerformanceAnalytics(orch.repository).compute(mode=mode_sel)
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Total Trades", str(metrics.total_trades))
-    c2.metric("Win Rate", f"{metrics.win_rate:.1f}%")
-    c3.metric("Profit Factor", f"{metrics.profit_factor:.2f}")
-    c4.metric("Net Profit", f"${metrics.net_profit:+,.2f}")
-
-    c5, c6, c7, c8 = st.columns(4)
-    c5.metric("Expectancy", f"${metrics.expectancy:+,.2f}")
-    c6.metric("Avg R-Multiple", f"{metrics.avg_r_multiple:.2f}R")
-    c7.metric("Max Drawdown", f"{metrics.max_drawdown_pct:.2f}%")
-    c8.metric("Sharpe Ratio", f"{metrics.sharpe_ratio:.2f}")
-
-    col_a, col_b = st.columns(2, gap="small", border=True)
-    for column, title, groups in (
-        (col_a, "Performance by Strategy", metrics.by_strategy),
-        (col_b, "Forex vs Gold Performance", metrics.forex_vs_gold),
-    ):
-        with column:
-            st.markdown(f"#### {title}")
-            for name, totals in groups.items():
-                pnl = totals["net_profit"]
-                _compact_row(
-                    st, name.replace("_", " "), f'{totals["wins"]}/{totals["trades"]} wins | {totals["win_rate"]:.1f}%',
-                    f"${pnl:+,.2f}", tone="up" if pnl > 0 else "down" if pnl < 0 else "flat",
-                )
-            if not groups:
-                st.caption("No closed trades in this ledger.")
-
-    st.markdown("---")
-    st.markdown("#### Empirical Backtest Runner (Strictly Separated BACKTEST Results)")
-    with st.container(key="backtest_controls", gap="xsmall"):
-        instrument, backtest, management, entries = st.columns(
-            [3, 1, 1, 1], vertical_alignment="center", gap="xsmall"
-        )
-        bt_sym = instrument.selectbox(
-            "Backtest Instrument", list(orch.symbol_mapper.mapped_symbols) or ["EURUSD", "XAUUSD"],
-            label_visibility="collapsed", width="stretch",
-        )
-        run_backtest = backtest.button("Run Causal Historical Backtest", width="stretch")
-        compare_management = management.button("Compare Management Policies", width="stretch")
-        compare_entries = entries.button("Compare Entry Policies", width="stretch")
-    if compare_entries and orch.symbol_mapper.get(bt_sym):
-        st.session_state.pop("entry_policy_comparison", None)
-        with loading_skeleton(st, "comparison"):
-            try:
-                st.session_state["entry_policy_comparison"] = (bt_sym, orch.compare_entry_policies(bt_sym))
-            except ValueError as exc:
-                st.warning(str(exc))
-    with st.container(key="entry_comparison_result"):
-        entries = st.session_state.get("entry_policy_comparison")
-        if entries and entries[0] == bt_sym:
-            with st.expander("Entry policy comparison", expanded=True):
-                st.caption("All variants use the same history, costs and minimum R:R. "
-                           "Opportunities are grouped by symbol and UTC hour. "
-                           "A missed fill is an hour filled by the current policy and skipped by the variant.")
-                st.dataframe(entries[1], hide_index=True, width="stretch")
-    if compare_management and orch.symbol_mapper.get(bt_sym):
-        try:
-            orch.compare_position_management(bt_sym, background=True)
-            st.info("Matched replay queued. Refresh Performance to check completion.")
-        except ValueError as exc:
-            st.warning(str(exc))
-    job = getattr(orch, "_research_future", None)
-    if job and not job.done():
-        st.caption("Background research running. Any displayed results are from the last completed replay.")
-    elif job and job.exception():
-        st.warning(str(job.exception()))
-    comparison = orch.repository.latest_policy_comparison(bt_sym)
-    if comparison:
-        with st.expander("Management policy comparison", expanded=True):
-            st.caption("All policies replay identical dynamic fills and costs. Longer holds can overlap in this research comparison. "
-                       "Runner proposals are shadow only. Extension success counts final fills beyond the prior TP. "
-                       "Pullback stops use the last available closed candle. "
-                       "A premature exit is a resolved case where holding the remaining volume to the current "
-                       "broker SL or TP over the next 24 hours would have yielded more.")
-            st.caption(f'BACKTEST · {comparison["policy"]} · {comparison["start"]} to {comparison["end"]}')
-            st.dataframe(comparison["metrics"], hide_index=True, width="stretch")
-            if comparison["groups"]:
-                st.dataframe(comparison["groups"], hide_index=True, width="stretch")
-                st.caption("Daily differences use UTC entry dates. End-of-history marks stay included. "
-                           "Intervals require 30 active dates. These comparisons cannot approve a change.")
-    if run_backtest:
-        if orch.symbol_mapper.get(bt_sym):
-            with loading_skeleton(st, "backtest"):
-                st.session_state["backtest_result"] = (bt_sym, orch.backtest(bt_sym))
-        else:
-            st.toast("Backtest instrument unavailable from MT5.", icon=":material/warning:")
-    with st.container(key="backtest_result"):
-        saved = st.session_state.get("backtest_result")
-        if saved and saved[0] == bt_sym:
-            res = saved[1]
-            with st.container(border=True, gap="xsmall"):
-                st.subheader("Backtest Results")
-                if res.missing_timeframes:
-                    st.warning("Missing closed history for " + ", ".join(res.missing_timeframes))
-                    return
-                st.caption("MT5 bid-bar replay with modeled costs. Where sufficient archived coverage exists, replay uses macro context and calendar observations available at each decision.")
-                metrics_data = vars(res.metrics).copy()
-                breakdown = metrics_data.pop("by_strategy")
-                st.markdown(_detail_fields(metrics_data), unsafe_allow_html=True)
-                if breakdown:
-                    with st.expander("Backtest Strategy Breakdown"):
-                        st.markdown(_detail_fields(breakdown), unsafe_allow_html=True)
-                if res.trades:
-                    with st.expander("Position management at exit"):
-                        st.dataframe([_management_outcome(t) for t in res.trades], hide_index=True, width="stretch")
-                if res.thesis_comparisons:
-                    with st.expander("Setup thesis exit comparison"):
-                        st.caption("Same historical entries. Each row compares the first exit disagreement or a tightened stop "
-                                   "with the original stop and target over the next 24 hours.")
-                        st.dataframe(res.thesis_comparisons, hide_index=True)
-            fig = go.Figure(go.Scatter(y=res.equity_curve, mode="lines", name="Backtest Equity"))
-            fig.update_layout(height=280, margin=dict(l=20, r=20, t=30, b=20))
-            with chart_panel(st, f"backtest_equity_{bt_sym}") as expanded:
-                st.plotly_chart(fig, width="stretch", height="stretch" if expanded else "content")
-
-
 def _page_configuration(st: Any, orch: TradingOrchestrator) -> None:
     settings = orch.settings
     st.subheader("System Configuration")
@@ -1015,7 +874,7 @@ def _page_configuration(st: Any, orch: TradingOrchestrator) -> None:
 
 def _strategy_settings(st: Any, orch: TradingOrchestrator) -> None:
     signals = orch.settings.signals
-    st.caption("Saved selections and settings apply to live analysis and backtesting.")
+    st.caption("Saved selections and settings apply to DEMO and LIVE analysis.")
     prefix = "strategy_enabled_"
 
     def select(values):
@@ -1105,7 +964,7 @@ def _trade_management_settings(st: Any, orch: TradingOrchestrator) -> None:
             room = st.number_input("Trailing room in ATR", .5, 5., model.runner_room_atr, .1)
             start = st.number_input("Start retention at peak R", .5, 5., model.runner_start_r, .1)
             giveback = st.number_input("Giveback coefficient", .1, 1., model.runner_giveback, .05)
-            st.caption("Runner settings affect research proposals and replay only.")
+            st.caption("Runner settings govern the shadow runner observations.")
         if st.form_submit_button("Save trade management settings", type="primary"):
             updated = type(model)(
                 reversal_enabled=enabled, reversal_confidence=threshold,

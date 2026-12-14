@@ -5,7 +5,7 @@ from fx_trading_platform.dashboard.skeletons import loading_page, loading_skelet
 
 @pytest.mark.parametrize("page", [
     "Overview", "Markets", "Signals", "Intelligence", "Positions", "Performance",
-    "Journal", "Settings", "Controls", "backtest", "comparison",
+    "Journal", "Settings", "Controls",
 ])
 def test_skeletons_have_accessible_status_and_layout(page):
     markup = skeleton_markup(page)
@@ -14,7 +14,7 @@ def test_skeletons_have_accessible_status_and_layout(page):
 
 
 @pytest.mark.parametrize("page", [
-    "Signals", "Intelligence", "Positions", "Performance", "Journal", "Settings", "Controls", "backtest", "comparison",
+    "Signals", "Intelligence", "Positions", "Journal", "Settings", "Controls",
 ])
 def test_expandable_sections_use_collapsed_placeholders(page):
     assert 'class="skeleton-panel skeleton-collapsed"' in skeleton_markup(page)
@@ -25,7 +25,7 @@ def test_skeleton_clears_when_work_fails():
         cleared = False
 
         def markdown(self, markup, **kwargs):
-            assert 'Loading backtest' in markup
+            assert 'Loading chart' in markup
 
         def empty(self):
             self.cleared = True
@@ -38,7 +38,7 @@ def test_skeleton_clears_when_work_fails():
             return self.placeholder
 
     st = Streamlit()
-    with pytest.raises(ValueError), loading_skeleton(st, "backtest"):
+    with pytest.raises(ValueError), loading_skeleton(st, "chart"):
         raise ValueError("failed")
     assert st.placeholder.cleared
 

@@ -22,18 +22,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--run", action="store_true", help="Run continuously using APScheduler")
     parser.add_argument("--interval", type=int, default=60, help="Scheduler cycle interval in seconds")
     parser.add_argument("--dashboard", action="store_true", help="Launch the Streamlit trading workstation")
-    parser.add_argument("--backtest", type=str, default=None, help="Run historical backtest on canonical symbol (e.g. XAUUSD)")
-    parser.add_argument("--history-start", help="First UTC decision date for multi-year --backtest validation")
-    parser.add_argument("--history-end", help="Exclusive UTC end date for --backtest validation")
-    parser.add_argument("--history-cache", type=Path, help="MT5 replay cache directory")
     parser.add_argument("--healthcheck", action="store_true", help="Print system & MT5 health JSON and exit")
     parser.add_argument("--terminal", action="store_true", help="Launch the dashboard with a shared four-minute trading engine")
-    args = parser.parse_args()
-    if args.backtest and any((args.once, args.run, args.terminal, args.dashboard, args.healthcheck)):
-        parser.error("--backtest must run as a separate command")
-    if any((args.history_start, args.history_end, args.history_cache)) and not args.backtest:
-        parser.error("Historical data options require --backtest")
-    return args
+    return parser.parse_args()
 
 
 def main() -> int:
@@ -42,7 +33,7 @@ def main() -> int:
     stop_path = os.environ.get("FX_MAESTRO_STOP_FILE") if linux_wine else None
     stop_file = Path(stop_path) if stop_path else None
     if stop_file and (not (args.run or args.healthcheck)
-                      or args.once or args.terminal or args.dashboard or args.backtest):
+                      or args.once or args.terminal or args.dashboard):
         print("The Linux service requires --run or --healthcheck.", file=sys.stderr)
         return 2
 
@@ -85,22 +76,11 @@ def main() -> int:
             cmd.extend([f"--{option}", value])
         return subprocess.call(cmd, env={**os.environ, "TRADING_MODE": settings.trading_mode.value})
 
-    if args.backtest:
-        from fx_trading_platform.backtesting.cli import run_cli
-
-        try:
-            report = run_cli(settings, args.backtest.upper(), args.history_start, args.history_end, args.history_cache)
-        except ValueError as exc:
-            print(str(exc), file=sys.stderr)
-            return 1
-        print(json.dumps(report, indent=2, default=str))
-        return int(bool(report.get("missing_timeframes")))
-
     follow_mt5_account = linux_wine and args.mode is None and (args.run or args.healthcheck)
     if follow_mt5_account:
         settings.mt5 = settings.mt5.model_copy(update={"login": None, "password": None, "server": None})
     orch = TradingOrchestrator(settings=settings)
-    if args.run and not (args.healthcheck or args.backtest or args.once):
+    if args.run and not (args.healthcheck or args.once):
         started = False
         try:
             if stop_file and stop_file.exists():

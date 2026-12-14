@@ -36,7 +36,7 @@ flowchart LR
   C --> R
   R <--> DB[(SQLite)]
   R --> UI
-  R --> B[Replay and analytics]
+  R --> B[Performance analytics]
 ```
 
 | Boundary | Responsibility and dependencies |
@@ -47,7 +47,7 @@ flowchart LR
 | [Technical](technical-analysis.md), [fundamental](fundamental-analysis.md), [strategies](trading-strategies.md) | pandas and NumPy features, HTTP and RSS sources, economic events, Gold context and directional proposals. |
 | [Signals](signal-engine.md), [financial engineering](financial-engineering.md) | Combine evidence, validate the plan, attach explanations, historical estimates and a separate advisory recommendation. |
 | [Risk](risk-management.md), [orders](order-execution.md), [management](position-management.md) | Validate exposure, reserve intent, mutate through MT5 and reconcile observed state. |
-| [Database](database.md), [learning](quantitative-learning.md), [backtesting](backtesting.md) | Transactional records, time-bounded cohorts, review evidence and simulations. |
+| [Database](database.md), [learning](quantitative-learning.md), [performance](performance.md) | Transactional records, time-bounded cohorts, review evidence and recorded performance. |
 | [Dashboard](dashboard.md), [reporting](../fx_trading_platform/reporting/analytics.py), [charts](../fx_trading_platform/charting/chart_generator.py), [notifications](../fx_trading_platform/notifications/notifier.py) | Streamlit and Plotly views, historical metrics, saved chart files and operator alerts. |
 
 ## Lifecycle

@@ -153,9 +153,6 @@ def _discovery_strength(
 class SLTPCalculator:
     """Use setup invalidation, opposing structure, and price-discovery projections."""
 
-    def __init__(self, *, setup_stop: bool = False) -> None:
-        self.setup_stop = setup_stop
-
     def calculate(
         self,
         direction: str,
@@ -182,13 +179,6 @@ class SLTPCalculator:
             ((zone.bottom if side > 0 else zone.top) - side * buffer if zone else None,
              ref.timeframe, "zone stop"),
         ]
-        if self.setup_stop and strategy.timeframe in ("M15", "M30"):
-            level = strategy.invalidation_price
-            setup_frame = mtf.timeframes.get(strategy.timeframe)
-            if level is None or setup_frame is None:
-                return SLTPPlan(False, 0, 0, None, 0, 0, 0, "Missing M15/M30 setup invalidation")
-            setup_buffer = max(spec.trade_tick_size, 0.25 * setup_frame.indicators.atr_14)
-            candidates = [(level - side * setup_buffer, strategy.timeframe, "setup invalidation with ATR buffer")]
         stops = [(float(price), timeframe, kind) for price, timeframe, kind in candidates
                  if price is not None and math.isfinite(price) and price > 0
                  and side * (entry_price - price) > spec.min_stop_distance()]
