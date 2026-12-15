@@ -21,7 +21,9 @@ sudo sh service.sh logs -n 100 --no-pager
 
 The health check reports the signed-in account mode, dependencies and database health without scheduling a scan or sending an order. Sign in to the account you want in MT5 and save the sign-in in this Wine prefix. Automatic account selection uses the saved MT5 account. Explicit `--mode DEMO` and `--mode LIVE` still check the requested account mode.
 
-Close interactive FX-Maestro and desktop MT5 before starting the service. In polling mode the service scans every four minutes using the existing risk checks, locks, and position reconciliation. Unattended startup uses the saved MT5 sign-in and defaults to DEMO. An existing intentional LIVE deployment can set `FX_MAESTRO_BOOT_MODE=LIVE` in a systemd drop-in and still requires separate LIVE authorization. Stop the service before using `sh run.sh` in the same Wine prefix.
+Close interactive FX-Maestro and desktop MT5 before starting the service. In polling mode the service scans every four minutes. Ubuntu boot mode defaults to `AUTO`, which follows the signed-in MT5 DEMO or LIVE account. Set `FX_MAESTRO_BOOT_MODE=DEMO` or `LIVE` in a systemd drop-in to require a specific account type. LIVE order submission still requires separate authorization for that broker account. Stop the service before using `sh run.sh` in the same Wine prefix.
+
+The Ubuntu service reuses the configured database when its existing account binding matches the sign-in. Other accounts get separate ledgers in a sibling directory named after the configured database file with an `.accounts` suffix. When the running MT5 terminal switches accounts, systemd restarts FX-Maestro and the new sign-in selects its own ledger and saved controls. The dashboard becomes available again after startup. To switch using desktop MT5 on a headless installation, stop the service, save the new login in the same Wine prefix, close desktop MT5, and start the service again.
 
 | Action | Command |
 | --- | --- |
@@ -63,7 +65,7 @@ From the repository root, run `sudo sh service.sh stop` to stop the trading engi
 
 ### Verify MT5 startup
 
-The service starts MetaTrader 5 in its private Wine display if the terminal is closed, then connects to the saved broker account. After starting or restarting the service, run `sudo sh service.sh logs -b -n 100 --no-pager` and look for `Connected to MT5` and the expected DEMO or LIVE mode.
+The service starts MetaTrader 5 in its private Wine display if the terminal is closed, then connects to the saved broker account. After starting or restarting the service, run `sudo sh service.sh logs -b -n 100 --no-pager` and look for `Using signed-in MT5 account` and the expected DEMO or LIVE mode.
 
 The service allows a newly opened terminal up to 20 seconds to sign in to the broker after MT5 initializes. It restarts 30 seconds after an unexpected exit. The scheduler retries MT5 connectivity during an outage and reconciles positions when cycles resume. On an orderly stop, it waits for the in-flight cycle and disconnects from MT5. systemd cleans up remaining processes after the supervisor exits or the two-minute stop deadline is reached. Paused and emergency-stopped states in the database are restored by the boot engine. Reinstallation and removal preserve the database, Wine prefix, logs and any administrator drop-ins.
 
@@ -78,7 +80,7 @@ rmdir "$runtime_dir"
 
 - **Missing prefix or Python**. Confirm `$HOME/.mt5/system.reg` and `$HOME/.mt5/drive_c/Python312/python.exe` exist under the service user's home. The launcher checks for x64 Windows Python and creates or repairs the Wine virtual environment's dependencies as needed. Bootstrap can require internet access.
 - **Missing MT5 executable**. The launcher checks the standard MetaTrader 5 paths in the prefix. For a broker-branded installation, set `MT5_TERMINAL_PATH` to the Windows path of its `terminal64.exe` in the project `.env`.
-- **Account does not match the ledger**. The health check rejects startup when the saved MT5 login and the ledger's account guard disagree, even if both accounts are DEMO accounts on the same server. Restore the ledger's saved account in MT5 or explicitly configure a separate `DATABASE_PATH` for the new account. Confirm the old account's positions and pending orders before resetting its ledger.
+- **Unexpected account or trading history**. Check the signed-in broker server and login and the `DATABASE_PATH` on the service. To resume an existing account's history, sign back in to that account using the same configured database path.
 - **Incomplete broker catalogue after startup**. Watch the `Broker discovery` and `Scan diagnostics` journal lines. MT5 may load trade tick values asynchronously after selection. A missing contract specification is retried at the next eligible scan while order checks still require the complete current specification. The diagnostics report elapsed wall time, frame coverage, quote age, and setup dispositions. Cold daily and weekly histories can be slow on a fresh ledger. A restart can reuse a complete, current set of closed daily or weekly candles already stored in SQLite. Due position work is serviced between timeframe requests.
 - **Custom Wine settings**. The service ignores shell startup files. Use `sudo systemctl edit fx-maestro.service` to set non-secret overrides such as `Environment="WINEPREFIX=/absolute/path"` or `Environment="FX_WINE=/absolute/path/to/wine"` under `[Service]`. For a Windows Python path in a unit file, double each backslash, for example `Environment="FX_WINE_PYTHON=C:\\Python312\\python.exe"`. Restart the service after editing. Override `WINEDEBUG` there when you need additional Wine diagnostics.
 

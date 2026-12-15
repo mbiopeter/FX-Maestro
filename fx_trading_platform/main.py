@@ -79,7 +79,16 @@ def main() -> int:
     follow_mt5_account = linux_wine and args.mode is None and (args.run or args.healthcheck)
     if follow_mt5_account or stop_file is not None:
         settings.mt5 = settings.mt5.model_copy(update={"login": None, "password": None, "server": None})
-    orch = TradingOrchestrator(settings=settings)
+    if stop_file and stop_file.exists():
+        return 0
+    try:
+        orch = (TradingOrchestrator(settings=settings, boot_account=True, follow_mt5_account=follow_mt5_account)
+                if stop_file else TradingOrchestrator(settings=settings))
+    except RuntimeError as exc:
+        if stop_file is None:
+            raise
+        print(f"ERROR: FX-Maestro startup failed. {exc}", file=sys.stderr)
+        return 1
     if args.run and not (args.healthcheck or args.once):
         started = False
         try:
@@ -96,6 +105,9 @@ def main() -> int:
                 print(f"Failed to start orchestrator. {orch.start_error or 'Check MT5 connection.'}", file=sys.stderr)
                 return 1
             while stop_file is None or not stop_file.exists():
+                if stop_file is not None and orch.mt5_client.account_changed():
+                    print("MT5 account changed. Restarting FX-Maestro for the signed-in account.", flush=True)
+                    break
                 time.sleep(1)
         except KeyboardInterrupt:
             pass

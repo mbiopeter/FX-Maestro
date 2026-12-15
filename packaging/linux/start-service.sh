@@ -37,23 +37,26 @@ stop() {
 }
 trap stop TERM INT
 
-boot_mode=${FX_MAESTRO_BOOT_MODE:-DEMO}
+boot_mode=${FX_MAESTRO_BOOT_MODE:-AUTO}
 case "$boot_mode" in
-    DEMO|LIVE) ;;
-    *) printf '%s\n' 'FX_MAESTRO_BOOT_MODE must be DEMO or LIVE.' >&2; exit 2 ;;
+    AUTO|DEMO|LIVE) ;;
+    *) printf '%s\n' 'FX_MAESTRO_BOOT_MODE must be AUTO, DEMO or LIVE.' >&2; exit 2 ;;
 esac
 
 case "${1:-}" in
     '')
         case "${FX_MAESTRO_BOOT_DASHBOARD:-0}" in
-            0) set -- --run --interval 240 --mode "$boot_mode" ;;
-            1) set -- --terminal --mode "$boot_mode" ;;
+            0) set -- --run --interval 240 ;;
+            1) set -- --terminal ;;
             *) printf '%s\n' 'FX_MAESTRO_BOOT_DASHBOARD must be 0 or 1.' >&2; exit 2 ;;
         esac
         ;;
-    --healthcheck) set -- --healthcheck --mode "$boot_mode" ;;
+    --healthcheck) ;;
     *) exit 2 ;;
 esac
+if [ "$boot_mode" != AUTO ]; then
+    set -- "$@" --mode "$boot_mode"
+fi
 xvfb-run -a -e "$xvfb_log" -s '-screen 0 1280x720x24 -nolisten tcp' \
     /bin/sh ./run.sh "$@" &
 child=$!

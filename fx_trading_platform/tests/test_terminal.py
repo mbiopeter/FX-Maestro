@@ -1,5 +1,6 @@
 """Regression coverage for the shared terminal lifecycle and dashboard routes."""
 
+import asyncio
 import json
 import sys
 from datetime import datetime, timedelta, timezone
@@ -19,13 +20,14 @@ from fx_trading_platform.mt5.client import RealMT5Backend, TIMEFRAME_MAP
 from fx_trading_platform.tests.mock_mt5 import MockMT5Backend, MockMT5Config, generate_synthetic_ohlcv
 
 
-def make_orchestrator(settings):
+def make_orchestrator(settings, **kwargs):
     settings.notifications.desktop_enabled = False
     return TradingOrchestrator(
         settings=settings,
         mt5_backend=MockMT5Backend(MockMT5Config(trade_mode=2 if settings.trading_mode == TradingMode.LIVE else 0)),
         news_http_getter=lambda url, timeout: "<rss><channel></channel></rss>",
         calendar_http_getter=lambda url, timeout: "[]",
+        **kwargs,
     )
 
 
@@ -80,12 +82,16 @@ def test_service_terminal_starts_with_a_fresh_data_directory(tmp_path, monkeypat
     assert options["server_baseUrlPath"] == "fx-maestro"
 
 
-def test_linux_boot_dashboard_preserves_paused_engine_on_service_stop(tmp_path, monkeypatch):
+@pytest.mark.parametrize("account_switch", [False, True])
+def test_linux_boot_dashboard_preserves_paused_engine_on_shutdown(tmp_path, monkeypatch, account_switch):
     from streamlit.web.server import server
 
     settings = AppSettings(base_dir=tmp_path)
-    orch = make_orchestrator(settings)
+    orch = make_orchestrator(settings, boot_account=True)
+    assert orch.repository.bind_ledger("DEMO", orch.mt5_client.get_account_info())
     orch.repository.set_config("bot_runtime_state", {"status": BotStatus.PAUSED.value})
+    backend = orch.mt5_client._backend
+    original_account_info = backend.account_info
     stop_file = tmp_path / "stop"
     options = {}
     events = []
@@ -93,25 +99,29 @@ def test_linux_boot_dashboard_preserves_paused_engine_on_service_stop(tmp_path, 
     class BootDashboard:
         def __init__(self, path, is_hello):
             assert Path(path).name == "app.py"
+            self.stopped = asyncio.get_running_loop().create_future()
 
         async def start(self):
             assert terminal.active_orchestrator is orch
             assert orch.status == BotStatus.PAUSED
-            stop_file.touch()
             events.append("start")
+            if account_switch:
+                switched = original_account_info()
+                switched.login += 1
+                monkeypatch.setattr(backend, "account_info", lambda: switched)
+            else:
+                stop_file.touch()
 
         def stop(self):
             events.append("stop")
+            self.stopped.set_result(None)
 
-        @property
-        async def stopped(self):
-            assert events == ["start", "stop"]
-
-    monkeypatch.setattr(terminal, "TradingOrchestrator", lambda settings: orch)
+    monkeypatch.setattr(terminal, "TradingOrchestrator", lambda settings, **kwargs: orch)
     monkeypatch.setattr(bootstrap, "load_config_options", lambda flag_options: options.update(flag_options))
     monkeypatch.setattr(server, "Server", BootDashboard)
 
     assert terminal.launch_terminal(settings, stop_file=stop_file) == 0
+    assert events == ["start", "stop"]
     assert options["server_headless"] is True
     assert options["server_address"] == "127.0.0.1"
     assert options["server_port"] == 8501
@@ -511,6 +521,9 @@ def test_boot_engine_reconnects_only_to_its_original_demo_account(tmp_path, monk
             changed.trade_mode = account_type
             with monkeypatch.context() as patch:
                 patch.setattr(backend, "account_info", lambda: changed)
+                assert orch.mt5_client.account_changed()
+                with pytest.raises(ConnectionError):
+                    orch.mt5_client.get_positions()
                 assert "SAFETY BLOCK" in orch.mt5_client.order_send({"action": 6}).comment
         assert backend.sent_requests == []
     finally:
@@ -518,11 +531,64 @@ def test_boot_engine_reconnects_only_to_its_original_demo_account(tmp_path, monk
         orch.mt5_client.disconnect()
 
 
+def test_boot_account_switch_reuses_each_accounts_ledger_and_controls(tmp_path, monkeypatch):
+    settings = AppSettings(base_dir=tmp_path)
+    legacy = make_orchestrator(settings)
+    assert legacy.mt5_client.connect()
+    original_account = legacy.mt5_client.get_account_info()
+    assert legacy.repository.bind_ledger("DEMO", original_account)
+    legacy.repository.set_config("bot_runtime_state", {"status": BotStatus.PAUSED.value})
+    legacy.mt5_client.disconnect()
+    backend = legacy.mt5_client._backend
+    account_info = backend.account_info
+    login = original_account.login
+
+    def signed_in():
+        account = account_info()
+        if account is not None:
+            account.login = login
+        return account
+
+    monkeypatch.setattr(backend, "account_info", signed_in)
+    other_path = None
+    for selected, expected_status in [
+        (original_account.login, BotStatus.PAUSED),
+        (original_account.login + 1, BotStatus.RUNNING),
+        (original_account.login, BotStatus.PAUSED),
+        (original_account.login + 1, BotStatus.EMERGENCY_STOPPED),
+    ]:
+        login = selected
+        orch = TradingOrchestrator(
+            settings, mt5_backend=backend, boot_account=True, follow_mt5_account=True,
+            news_http_getter=lambda *_: "<rss><channel></channel></rss>",
+            calendar_http_getter=lambda *_: "[]",
+        )
+        try:
+            assert orch.start(restore_controls=True)
+            assert orch.status == expected_status
+            if login == original_account.login:
+                assert orch.repository.db_path == settings.resolved_db_path
+            else:
+                assert orch.repository.db_path != settings.resolved_db_path
+                if other_path is None:
+                    other_path = orch.repository.db_path
+                    orch.emergency_stop()
+                assert orch.repository.db_path == other_path
+        finally:
+            orch.stop(wait=True, preserve_controls=True)
+            orch.mt5_client.disconnect()
+    assert backend.sent_requests == []
+
+
 @pytest.mark.parametrize("mode", [TradingMode.DEMO, TradingMode.LIVE])
-def test_boot_cli_follows_signed_in_account_and_waits_for_stop_file(tmp_path, monkeypatch, mode):
+@pytest.mark.parametrize("account_switch", [False, True])
+def test_boot_cli_follows_signed_in_account_until_shutdown(tmp_path, monkeypatch, mode, account_switch):
     configured_mode = TradingMode.LIVE if mode == TradingMode.DEMO else TradingMode.DEMO
+    terminal_path = tmp_path / "terminal64.exe"
+    terminal_path.touch()
     settings = AppSettings(base_dir=tmp_path, trading_mode=configured_mode,
-                           mt5={"login": 123, "password": "unused", "server": "unused"})
+                           mt5={"terminal_path": str(terminal_path),
+                                "login": 123, "password": "unused", "server": "unused"})
     orch = make_orchestrator(settings)
     backend = orch.mt5_client._backend
     backend.config.trade_mode = 2 if mode == TradingMode.LIVE else 0
@@ -538,19 +604,35 @@ def test_boot_cli_follows_signed_in_account_and_waits_for_stop_file(tmp_path, mo
     monkeypatch.setenv("FX_MAESTRO_STOP_FILE", str(stop_file))
     monkeypatch.setattr(cli, "load_settings", lambda: settings)
 
-    def build_orchestrator(settings):
-        orch.mt5_client.settings = settings.mt5
-        return orch
+    engines = []
+
+    def build_orchestrator(settings, **kwargs):
+        engine = TradingOrchestrator(
+            settings, mt5_backend=backend, **kwargs,
+            news_http_getter=lambda *_: "<rss><channel></channel></rss>",
+            calendar_http_getter=lambda *_: "[]",
+        )
+        engines.append(engine)
+        return engine
+
+    def shutdown(_):
+        if account_switch:
+            changed = backend.account_info()
+            changed.login += 1
+            monkeypatch.setattr(backend, "account_info", lambda: changed)
+        else:
+            stop_file.touch()
 
     monkeypatch.setattr(cli, "TradingOrchestrator", build_orchestrator)
-    monkeypatch.setattr(cli.time, "sleep", lambda _: stop_file.touch())
+    monkeypatch.setattr(cli.time, "sleep", shutdown)
     monkeypatch.setattr(sys, "argv", ["fx-maestro", "--once"])
     assert cli.main() == 2
     monkeypatch.setattr(sys, "argv", ["fx-maestro", "--run", "--interval", "240"])
     assert cli.main() == 0
-    assert settings.trading_mode == mode
+    orch, = engines
+    assert orch.settings.trading_mode == mode
     assert orch.position_monitor.mode == mode.value
-    assert stop_file.is_file()
+    assert stop_file.is_file() != account_switch
     assert orch.next_scan_at is None
     assert not orch.mt5_client.is_connected
     assert orch.mt5_client._backend.sent_requests == []
@@ -574,7 +656,10 @@ def test_boot_engine_rejects_live_before_reconciling(tmp_path, monkeypatch):
 
 
 def test_boot_cli_explicit_demo_attaches_without_switching_saved_login(tmp_path, monkeypatch):
-    settings = AppSettings(base_dir=tmp_path, mt5={"login": 123, "password": "unused", "server": "unused"})
+    terminal_path = tmp_path / "terminal64.exe"
+    terminal_path.touch()
+    settings = AppSettings(base_dir=tmp_path, mt5={"terminal_path": str(terminal_path),
+                                                 "login": 123, "password": "unused", "server": "unused"})
     backend = MockMT5Backend(MockMT5Config(trade_mode=2))
     initialize = backend.initialize
 
@@ -582,8 +667,8 @@ def test_boot_cli_explicit_demo_attaches_without_switching_saved_login(tmp_path,
         assert not {"login", "password", "server"}.intersection(kwargs)
         return initialize(**kwargs)
 
-    def build(settings):
-        return TradingOrchestrator(settings, mt5_backend=backend)
+    def build(settings, **kwargs):
+        return TradingOrchestrator(settings, mt5_backend=backend, **kwargs)
 
     monkeypatch.setattr(backend, "initialize", attach)
     monkeypatch.setattr(cli, "load_settings", lambda: settings)

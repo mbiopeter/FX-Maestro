@@ -204,6 +204,7 @@ These are process or host settings. Internal variables are set by the launchers.
 | `FX_WINE_PYTHON` | Windows path | `C:\Python312\python.exe` | `C:\Python313\python.exe` | Windows interpreter used to create the environment |
 | `WINEDEBUG` | Wine filter string | Linux rewrites empty or `-fixme` to `fixme-all,warn-all,err-toolbar` | `+timestamp` | Wine diagnostics |
 | `FX_MAESTRO_BOOT_DASHBOARD` | 0 or 1 | 0 | 1 | Ubuntu supervisor option for the combined terminal in checkouts with boot UI support |
+| `FX_MAESTRO_BOOT_MODE` | AUTO, DEMO or LIVE | AUTO | DEMO | Ubuntu supervisor account type. AUTO uses the signed-in MT5 account and selects its ledger. |
 | `FX_MAESTRO_WINE_LINUX` | internal flag | set to 1 by Linux launcher | 1 | Linux validation and automatic mode selection |
 | `RUNTIME_DIRECTORY` | private directory | systemd supplied | `/run/fx-maestro` | Supervisor state and Xvfb log |
 | `FX_MAESTRO_STOP_FILE_UNIX` | internal path | runtime directory plus `/stop` | `/run/fx-maestro/stop` | Orderly service shutdown signal |

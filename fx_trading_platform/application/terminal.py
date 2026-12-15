@@ -13,7 +13,7 @@ BOOT_DASHBOARD_PORT = 8501
 active_orchestrator: TradingOrchestrator | None = None
 
 
-async def _run_boot_dashboard(app_path: Path, stop_file: Path) -> None:
+async def _run_boot_dashboard(app_path: Path, stop_file: Path, orch: TradingOrchestrator) -> None:
     from streamlit.web.server.server import Server
 
     server = Server(str(app_path), False)
@@ -25,6 +25,9 @@ async def _run_boot_dashboard(app_path: Path, stop_file: Path) -> None:
             done, _ = await asyncio.wait({stopped}, timeout=1)
             if done:
                 raise RuntimeError("The boot dashboard stopped unexpectedly.")
+            if orch.mt5_client.account_changed():
+                print("MT5 account changed. Restarting FX-Maestro for the signed-in account.", flush=True)
+                return
     finally:
         server.stop()
         await stopped
@@ -37,18 +40,29 @@ def launch_terminal(
     from streamlit.web import bootstrap
 
     global active_orchestrator
-    settings.ensure_directories()
-    db_path = settings.resolved_db_path
+    if stop_file is not None and stop_file.exists():
+        return 0
+    if follow_mt5_account or stop_file is not None:
+        settings = settings.model_copy(update={"mt5": settings.mt5.model_copy(update={
+            "login": None, "password": None, "server": None,
+        })})
+    orch = None
+    if stop_file is not None:
+        orch = TradingOrchestrator(
+            settings=settings, boot_account=True, follow_mt5_account=follow_mt5_account,
+        )
+    else:
+        settings.ensure_directories()
+    db_path = orch.repository.db_path if orch is not None else settings.resolved_db_path
     lease = try_lease(db_path.with_suffix(db_path.suffix + ".terminal.lock"))
     if lease is None:
+        if orch is not None:
+            orch.mt5_client.disconnect()
         raise RuntimeError("The terminal is already running for this database.")
 
     with lease:
-        if follow_mt5_account or stop_file is not None:
-            settings = settings.model_copy(update={"mt5": settings.mt5.model_copy(update={
-                "login": None, "password": None, "server": None,
-            })})
-        orch = TradingOrchestrator(settings=settings)
+        if orch is None:
+            orch = TradingOrchestrator(settings=settings)
         if service:
             orch.notifier.desktop_toasts_in_dashboard = True
         try:
@@ -88,7 +102,7 @@ def launch_terminal(
             if stop_file is None:
                 bootstrap.run(str(app_path), False, [], options)
             else:
-                asyncio.run(_run_boot_dashboard(app_path, stop_file))
+                asyncio.run(_run_boot_dashboard(app_path, stop_file, orch))
         finally:
             try:
                 if active_orchestrator is orch:

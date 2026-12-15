@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from fx_trading_platform.financial_engineering.director import FinancialAnalysis
     from fx_trading_platform.financial_engineering.reviews import PostTradeReview
     from fx_trading_platform.financial_engineering.thesis import ThesisAssessment
+    from fx_trading_platform.mt5.models import AccountInfoData
 
 
 def _utc_now_iso() -> str:
@@ -31,6 +32,39 @@ def _utc_now_iso() -> str:
 
 def _to_json(data: Any) -> str:
     return json.dumps(data, default=str, ensure_ascii=False)
+
+
+def _historical_bindings(conn: sqlite3.Connection, mode: str) -> list[list]:
+    rows = conn.execute(
+        """SELECT DISTINCT json_extract(i.entry_json, '$.account_binding')
+           FROM position_intelligence i JOIN trades t ON t.trade_id=i.trade_id WHERE t.mode=?""",
+        (mode,),
+    )
+    return [json.loads(row[0]) for row in rows if row[0]]
+
+
+def account_database_path(base: Path, mode: str, account: AccountInfoData) -> Path:
+    """Reuse an attributable legacy ledger or select a deterministic account ledger."""
+    digest = hashlib.sha256(_to_json(account.ledger_identity).encode()).hexdigest()
+    routed = base.with_name(f"{base.name}.accounts") / f"{mode.lower()}-{digest}{base.suffix}"
+    if routed.exists() or not base.exists():
+        return routed
+
+    conn = sqlite3.connect(f"{base.as_uri()}?mode=ro", uri=True)
+    try:
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "account_guard" in tables:
+            bound = conn.execute("SELECT server,login,currency,trade_mode FROM account_guard WHERE mode=?",
+                                 (mode,)).fetchone()
+            if bound is not None:
+                return base if bound == account.ledger_identity else routed
+        if {"position_intelligence", "trades"} <= tables:
+            bindings = _historical_bindings(conn, mode)
+            if bindings == [[account.login, account.server]]:
+                return base
+        return routed
+    finally:
+        conn.close()
 
 
 class TradingRepository:
@@ -60,7 +94,7 @@ class TradingRepository:
 
     def bind_ledger(self, mode, account):
         """Pin a legacy mode only if all available historical account bindings agree."""
-        identity = (account.server, account.login, account.currency, account.trade_mode)
+        identity = account.ledger_identity
         if (not account.server or not account.currency or account.login <= 0
                 or account.trade_mode not in (0, 2) or mode != ("LIVE" if account.is_real else "DEMO")):
             return False
@@ -70,12 +104,7 @@ class TradingRepository:
                                  (mode,)).fetchone()
             if bound:
                 return tuple(bound) == identity
-            previous = conn.execute(
-                """SELECT DISTINCT json_extract(i.entry_json, '$.account_binding')
-                   FROM position_intelligence i JOIN trades t ON t.trade_id=i.trade_id WHERE t.mode=?""",
-                (mode,),
-            )
-            if any(row[0] and json.loads(row[0]) != [account.login, account.server] for row in previous):
+            if any(binding != [account.login, account.server] for binding in _historical_bindings(conn, mode)):
                 return False
             conn.execute("INSERT INTO account_guard VALUES (?,?,?,?,?,'',0,0,0,0)", (mode, *identity))
             return True

@@ -25,6 +25,7 @@ from fx_trading_platform.config.logging_config import configure_logging
 from fx_trading_platform.currency_strength import CurrencyStrengthEngine
 from fx_trading_platform.currency_strength.relative_momentum import market_strength
 from fx_trading_platform.database import TradingRepository
+from fx_trading_platform.database.repository import account_database_path
 from fx_trading_platform.economic_calendar import EconomicCalendarService
 from fx_trading_platform.execution import OrderExecutor
 from fx_trading_platform.execution.order_executor import EntryBlocked
@@ -41,6 +42,7 @@ from fx_trading_platform.financial_engineering.shadow import observe, record_dis
 from fx_trading_platform.financial_engineering.allocation import aligned_correlations, priority, redundant_exposure
 from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
 from fx_trading_platform.mt5 import MT5BackendProtocol, MT5Client, SymbolMapper
+from fx_trading_platform.mt5.models import AccountInfoData
 from fx_trading_platform.news_intelligence import NewsIntelligenceService
 from fx_trading_platform.notifications import NotificationService
 from fx_trading_platform.risk_management import PortfolioRiskManager
@@ -81,19 +83,33 @@ class TradingOrchestrator:
         mt5_backend: MT5BackendProtocol | None = None,
         news_http_getter: Any = None,
         calendar_http_getter: Any = None,
+        *,
+        boot_account: bool = False,
+        follow_mt5_account: bool = False,
     ) -> None:
         self.settings = settings or load_settings()
+        self._boot_account = boot_account
+        self.mt5_client = MT5Client(
+            self.settings.mt5, backend=mt5_backend,
+            order_mode=lambda: self.settings.trading_mode,
+        )
+        boot_identity = None
+        if boot_account:
+            try:
+                boot_identity = self._select_boot_ledger(follow_mt5_account)
+            except Exception:
+                self.mt5_client.disconnect()
+                raise
         self.settings.ensure_directories()
 
         self.repository = TradingRepository(self.settings.resolved_db_path)
         self.reload_analysis_settings()
         configure_logging(self.settings.resolved_logs_dir, self.settings.log_level, self.repository)
+        if boot_identity is not None:
+            logger.info("Using signed-in MT5 account | server=%s | login=%s | mode=%s",
+                        boot_identity.server, boot_identity.login, self.settings.trading_mode.value)
 
         self.notifier = NotificationService(self.settings.notifications)
-        self.mt5_client = MT5Client(
-            self.settings.mt5, backend=mt5_backend,
-            order_mode=lambda: self.settings.trading_mode,
-        )
         self.symbol_mapper = SymbolMapper(self.mt5_client)
         self.market_data = MarketDataService(
             self.mt5_client,
@@ -177,12 +193,29 @@ class TradingOrchestrator:
         self._latest_fund_summaries: dict[str, str] = {}
         self._latest_news_headlines: list[str] = []
 
+    def _select_boot_ledger(self, follow_mt5_account: bool) -> AccountInfoData:
+        if not self.mt5_client.connect(broker_wait_seconds=20):
+            raise RuntimeError(self.mt5_client.last_error_msg or "MT5 connection failed.")
+        account = self.mt5_client.get_account_info()
+        if not account or account.login <= 0 or not account.server or not account.currency:
+            raise RuntimeError("Unable to identify the signed-in MT5 account.")
+        if account.trade_mode not in (0, 2):
+            raise RuntimeError("Sign in to an MT5 DEMO or LIVE account.")
+        mode = TradingMode.for_account(account.is_real)
+        if not follow_mt5_account and mode != self.settings.trading_mode:
+            raise RuntimeError(f"Sign in to an MT5 account matching {self.settings.trading_mode.value} mode.")
+        db_path = account_database_path(self.settings.resolved_db_path, mode.value, account)
+        self.settings = self.settings.model_copy(update={"database_path": db_path, "trading_mode": mode})
+        self.mt5_client.bind_account(account)
+        return account
+
     def initialize(
         self, *, follow_mt5_account: bool = False, persist_control_state: bool = True,
         require_account_mode: bool = False,
     ) -> bool:
         """Connect to MT5, discover broker symbols, and run startup position reconciliation."""
-        ok = self.mt5_client.connect(broker_wait_seconds=20 if require_account_mode else 0)
+        ok = ((self._boot_account and self.mt5_client.is_connected)
+              or self.mt5_client.connect(broker_wait_seconds=20 if require_account_mode else 0))
         if not ok:
             self.notifier.notify("MT5 Disconnected", self.mt5_client.last_error_msg or "Failed to connect", "ERROR")
             return False
@@ -239,7 +272,7 @@ class TradingOrchestrator:
                         state = self.repository.get_config("bot_runtime_state") or {}
                         if state.get("status") in (BotStatus.PAUSED, BotStatus.EMERGENCY_STOPPED):
                             restored_status = BotStatus(state["status"])
-                    if follow_mt5_account or not self.mt5_client.is_connected:
+                    if self._boot_account or follow_mt5_account or not self.mt5_client.is_connected:
                         if not self.initialize(
                             follow_mt5_account=follow_mt5_account, persist_control_state=not restore_controls,
                             require_account_mode=restore_controls,

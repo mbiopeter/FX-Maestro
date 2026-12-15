@@ -142,7 +142,7 @@ class MT5Client:
         self._backend: MT5BackendProtocol = backend or RealMT5Backend()
         self._order_mode = order_mode
         self._require_terminal_path = require_terminal_path or os.environ.get("FX_MAESTRO_WINE_LINUX") == "1"
-        self._bound_account: tuple[int, str] | None = None
+        self._bound_account: tuple[str, int, str, int] | None = None
         self._connected = False
         self.connection_generation = 0
         self._selected_symbols: set[str] = set()
@@ -254,19 +254,30 @@ class MT5Client:
 
     def bind_account(self, account: AccountInfoData) -> None:
         """Keep the current process on the same account until the next launch."""
-        self._bound_account = (account.login, account.server)
+        self._bound_account = account.ledger_identity
 
     def get_account_info(self) -> AccountInfoData | None:
+        account = self._read_account()
+        if account is not None and self._bound_account not in (None, account.ledger_identity):
+            return None
+        return account
+
+    def account_changed(self) -> bool:
+        """Detect a new sign-in while tolerating temporary broker disconnections."""
+        terminal = self.get_terminal_info()
+        if self._bound_account is None or terminal is None or not terminal.connected:
+            return False
+        account = self._read_account()
+        return bool(account and account.login > 0 and account.server and account.currency
+                    and account.ledger_identity != self._bound_account)
+
+    def _read_account(self) -> AccountInfoData | None:
         raw = self._backend.account_info()
         if raw is None:
             return None
-        login = int(getattr(raw, "login", 0))
-        server = str(getattr(raw, "server", ""))
-        if self._bound_account is not None and (login, server) != self._bound_account:
-            return None
         return AccountInfoData(
-            login=login,
-            server=server,
+            login=int(getattr(raw, "login", 0)),
+            server=str(getattr(raw, "server", "")),
             currency=str(getattr(raw, "currency", "")),
             balance=float(getattr(raw, "balance", 0.0)),
             equity=float(getattr(raw, "equity", 0.0)),
@@ -429,7 +440,7 @@ class MT5Client:
         kwargs: dict[str, Any] = {}
         if symbol:
             kwargs["symbol"] = symbol
-        raw = self._backend.positions_get(**kwargs)
+        raw = self._read_account_data(self._backend.positions_get, **kwargs)
         if raw is None and require_available:
             raise ConnectionError("MT5 positions are unavailable")
         if not raw:
@@ -462,7 +473,7 @@ class MT5Client:
         kwargs: dict[str, Any] = {}
         if symbol:
             kwargs["symbol"] = symbol
-        raw = self._backend.orders_get(**kwargs)
+        raw = self._read_account_data(self._backend.orders_get, **kwargs)
         if raw is None and require_available:
             raise ConnectionError("MT5 pending orders are unavailable")
         if not raw:
@@ -492,11 +503,11 @@ class MT5Client:
         position_id: int | None = None,
     ) -> list[DealInfoData]:
         if position_id is not None:
-            raw = self._backend.history_deals_get(position=position_id)
+            raw = self._read_account_data(self._backend.history_deals_get, position=position_id)
         else:
             if date_from is None or date_to is None:
                 raise ValueError("A history date range or position ID is required")
-            raw = self._backend.history_deals_get(date_from, date_to)
+            raw = self._read_account_data(self._backend.history_deals_get, date_from, date_to)
         if not raw:
             return []
         deals: list[DealInfoData] = []
@@ -526,6 +537,14 @@ class MT5Client:
                 )
             )
         return deals
+
+    def _read_account_data(self, read, *args, **kwargs):
+        if self._bound_account is not None and self.get_account_info() is None:
+            return None
+        result = read(*args, **kwargs)
+        if self._bound_account is not None and self.get_account_info() is None:
+            return None
+        return result
 
     def order_check(self, request: dict[str, Any], *, min_projected_margin_level: float | None = None) -> tuple[bool, int, str]:
         res = self._backend.order_check(request)

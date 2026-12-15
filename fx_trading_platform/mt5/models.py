@@ -34,6 +34,10 @@ class AccountInfoData:
     margin_mode: int | None = None
 
     @property
+    def ledger_identity(self) -> tuple[str, int, str, int]:
+        return self.server, self.login, self.currency, self.trade_mode
+
+    @property
     def is_demo(self) -> bool:
         return self.trade_mode == 0
 
