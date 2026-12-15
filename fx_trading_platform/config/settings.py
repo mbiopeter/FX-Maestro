@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, Annotated, Optional
 from pydantic import BaseModel, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from fx_trading_platform.config.strategy_rules import STRATEGY_NAMES, StrategyRules
+
 if TYPE_CHECKING:
     from fx_trading_platform.database.repository import TradingRepository
 
@@ -104,27 +106,19 @@ class SignalSettings(BaseModel):
     allow_countertrend: bool = True
     demo_experience_filter: bool = True
     weights: SignalWeights = Field(default_factory=SignalWeights)
-    enabled_strategies: dict[str, bool] = Field(
-        default_factory=lambda: {
-            "trend_following": True,
-            "breakout_retest": True,
-            "support_resistance": True,
-            "supply_demand": True,
-            "smc": True,
-            "reversal_trading": True,
-        }
-    )
-    strategy_periods: dict[str, Annotated[int, Field(ge=2, le=120)]] = Field(default_factory=dict)
-    timeframes: tuple[str, ...] = ("D1", "H4", "H1", "M30", "M15", "M5", "M1")
+    enabled_strategies: dict[str, bool] = Field(default_factory=lambda: dict.fromkeys(STRATEGY_NAMES, True))
+    strategy_rules: StrategyRules = Field(default_factory=StrategyRules)
+    timeframes: tuple[str, ...] = ("W1", "D1", "H4", "H1", "M30", "M15", "M5", "M1")
 
-    @field_validator("strategy_periods")
+    @field_validator("enabled_strategies")
     @classmethod
-    def check_periods(cls, periods: dict[str, int]) -> dict[str, int]:
-        if periods.get("sessionbreak", 4) > 19:
-            raise ValueError("The session opening range must end before 12:00 UTC")
-        if periods.get("emacross", 20) < 3:
-            raise ValueError("EMA Crossover needs different fast and slow lookbacks")
-        return periods
+    def current_strategies(cls, value: dict[str, bool]) -> dict[str, bool]:
+        return {name: value.get(name, True) for name in STRATEGY_NAMES}
+
+    @field_validator("timeframes")
+    @classmethod
+    def include_weekly(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(("W1", *value)))
 
 
 class TradeManagementSettings(BaseModel):
@@ -202,7 +196,7 @@ class AppSettings(BaseSettings):
     )
 
     trading_mode: TradingMode = TradingMode.DEMO
-    enable_exotic_pairs: bool = False
+    discovery_refresh_seconds: int = Field(900, ge=60, le=86400)
     stream_token: SecretStr | None = None  # Empty selects polling only.
     stream_port: int = Field(default=18754, ge=1024, le=65535)
     stream_dashboard_port: int = Field(default=18755, ge=1024, le=65535)

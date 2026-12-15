@@ -13,7 +13,7 @@ from typing import Callable
 import feedparser
 import requests
 
-from fx_trading_platform.config.instruments import ALL_CANONICAL_INSTRUMENTS
+
 from fx_trading_platform.config.settings import NewsSettings
 from fx_trading_platform.database.repository import TradingRepository
 
@@ -305,13 +305,12 @@ class NewsIntelligenceService:
     def _normalize_title(title: str) -> str:
         return re.sub(r"[^a-z0-9 ]", "", title.lower()).strip()
 
-    @staticmethod
-    def _map_currencies_to_instruments(currencies: list[str]) -> list[str]:
+    def _map_currencies_to_instruments(self, currencies: list[str]) -> list[str]:
         if not currencies:
             return []
         affected: list[str] = []
         ccy_set = set(currencies)
-        for canonical, defn in ALL_CANONICAL_INSTRUMENTS.items():
+        for canonical, defn in getattr(self, "instruments", {}).items():
             if defn.base_currency in ccy_set or defn.quote_currency in ccy_set:
                 affected.append(canonical)
         return affected

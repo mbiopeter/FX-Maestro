@@ -65,3 +65,17 @@ The sampled hold difference is a directional price difference divided by origina
 The review, outcome availability and post-exit watch are recorded transactionally. Review recovery fills missing experience fields using recorded evidence and preserves earlier reviews. Watch progress and skipped signal reasons survive restart. The application processes review backlogs in batches of 50. See [Performance analytics](performance.md) for measures based on executed trades and observed signal direction.
 
 [Documentation index](README.md)
+
+## Strategy replacement reset
+
+Run the reset explicitly against a stopped application and an already signed-in, matching MT5 account:
+
+```bash
+python -m fx_trading_platform.database.learning_reset /private/path/strategy-reset-recovery.db
+```
+
+The command uses a private complete SQLite recovery copy and checks schema version, integrity, foreign keys and row counts. The complete recovery copy includes private settings. Continue using Settings → Backup for passphrase-protected, portable exports that follow the platform's existing credential privacy rules. Keep complete recovery copies in private storage outside version control.
+
+The reset requires a verified empty broker portfolio and order book, empty active ledger and completed reconciliation. It deletes completed trade and signal history and derived learning in one transaction. Account guard, previous consecutive-loss count, equity snapshots, operational logs, risk events, stored connections and preferences survive. A database marker prevents a second reset and excludes observations and legacy history imports predating the transition.
+
+Reviewed outcomes add setup timeframe, regime, instrument, session and side to the strategy cohort. The report includes sample size, net expectancy, win rate, realised drawdown, realised R, average requested R:R and recorded commission and swap. Execution and position reviews retain slippage observations. The exact cohort starts neutral and influences ranking only when at least 30 independent decision dates support a signed expectancy interval. The existing broader experience diagnostic remains visible separately.

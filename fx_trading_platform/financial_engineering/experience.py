@@ -77,7 +77,7 @@ def policy_version(settings):
     document = {key: getattr(settings, key).model_dump(mode="json") for key in (
         "signals", "trade_management", "risk", "sessions", "news",
     )}
-    document["direction_policy"] = "intraday-v1"
+    document["direction_policy"] = "strategy-native-v1"
     document["trade_management"] = {k: v for k, v in document["trade_management"].items()
                                     if not k.startswith("runner_") and k != "review_horizon_hours"}
     return "entry-v1/" + hashlib.sha256(json.dumps(document, sort_keys=True).encode()).hexdigest()[:16]
@@ -85,11 +85,13 @@ def policy_version(settings):
 
 def decision_context(signal, mtf, policy, account, portfolio, now, analysis=None):
     """Freeze evidence before dispatch. No historical lookup or future bar is needed."""
-    frame = mtf.timeframes.get("M5")
+    setup = signal.evidence.get("strategy_setup") or {}
+    frame = mtf.timeframes.get(setup.get("confirmation_tf", "M5"))
     side = 1 if signal.direction == "BUY" else -1
     result = {
         "policy": policy, "account": [account.login, account.server], "at": now.isoformat(),
         "session": session_at(now), "direction": signal.direction, "htf": mtf.htf_bias,
+        "timeframe": signal.timeframe,
         "confirmation": "M5 reclaim" if signal.evidence.get("m5_pullback_confirmation_bar") else signal.timeframe,
         "requested_entry": signal.entry_price, "requested_rr": signal.risk_reward,
         "portfolio": [(p.symbol, p.direction) for p in portfolio],

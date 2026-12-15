@@ -43,11 +43,11 @@ def test_symbol_discovery_handles_suffixes_and_gold_priority():
     client.connect()
 
     mapper = SymbolMapper(client)
-    mapped = mapper.discover(include_exotics=False)
+    mapped = mapper.discover()
     assert "EURUSD" in mapped
     assert mapped["EURUSD"].broker_symbol == "EURUSDm"
     assert "XAUUSD" in mapped
-    # Must choose XAUUSDm over XAUUSD247m
+    # Prefer the less expensive executable gold alias
     assert mapped["XAUUSD"].broker_symbol == "XAUUSDm"
     assert mapped["XAUUSD"].spec.trade_tick_size == 0.001
     assert mapped["XAUUSD"].spec.trade_tick_value == 0.1

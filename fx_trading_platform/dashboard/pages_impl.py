@@ -18,8 +18,7 @@ import streamlit.components.v1 as components
 
 from fx_trading_platform.application.orchestrator import TradingOrchestrator
 from fx_trading_platform.config.instruments import get_instrument_definition
-from fx_trading_platform.strategies import ALL_STRATEGIES, DEFAULT_SELECTION, LEGACY_DETAILS
-from fx_trading_platform.strategies.additional import CandleStrategy
+from fx_trading_platform.strategies import ALL_STRATEGIES, DEFAULT_SELECTION
 from fx_trading_platform.dashboard.charts import (
     BUY, PRICE_HISTORY, SELL, chart_panel, historical_candles, live_candles, render_price_chart, render_tradingview_chart,
 )
@@ -386,11 +385,17 @@ def _quote_table(st: Any, quotes: pd.DataFrame, key: str, *, page_size: int = 14
 
 
 def _render_gold(st: Any, orch: TradingOrchestrator, metals: pd.DataFrame) -> None:
-    st.markdown('<div class="gold-label">XAUUSD <span>SPOT GOLD</span></div>', unsafe_allow_html=True)
-    if metals.empty or "XAUUSD" not in metals["Instrument"].values:
-        st.caption("XAUUSD is unavailable on the connected broker.")
+    available = [item for item in orch.symbol_mapper.mapped_symbols.values() if item.definition.is_gold]
+    if not available or metals.empty:
+        st.caption("Gold is unavailable on the connected broker.")
         return
-    quote = metals.loc[metals["Instrument"] == "XAUUSD"].iloc[0]
+    mapped = min(available, key=lambda item: (item.definition.quote_currency != "USD", item.definition.canonical))
+    instrument = mapped.definition.canonical
+    rows = metals.loc[metals["Instrument"] == instrument]
+    if rows.empty:
+        return
+    st.markdown(f'<div class="gold-label">{instrument} <span>SPOT GOLD</span></div>', unsafe_allow_html=True)
+    quote = rows.iloc[0]
     bid, move = quote["Bid"], quote["Move (%)"]
     price = f"${bid:,.2f}" if pd.notna(bid) else "—"
     move_text = f"{move:+.2f}%" if pd.notna(move) else "—"
@@ -401,7 +406,7 @@ def _render_gold(st: Any, orch: TradingOrchestrator, metals: pd.DataFrame) -> No
     )
     session, _ = orch.gold_engine.classify_session()
     st.caption(f'{quote["Quote"]} | {session.replace("_", " ").title()} | {quote["Latest Signal"]}')
-    bars, _ = live_candles(orch, orch.symbol_mapper.get("XAUUSD"), "H1")
+    bars, _ = live_candles(orch, mapped, "H1")
     if not bars.empty:
         recent = bars.tail(72)
         low, high = recent["close"].min(), recent["close"].max()
@@ -618,7 +623,7 @@ def _stored_details(raw: str | None) -> Any:
 def _page_market_monitor(st: Any, orch: TradingOrchestrator) -> None:
     st.subheader("Live Market Monitor")
     fx_df, metal_df = build_market_monitor_rows(orch)
-    st.markdown("#### Precious Metals (XAUUSD / XAGUSD)")
+    st.markdown("#### Precious Metals")
     _quote_table(st, metal_df, "metals")
     st.markdown("#### Forex Pairs")
     _quote_table(st, fx_df, "forex")
@@ -896,32 +901,15 @@ def _strategy_settings(st: Any, orch: TradingOrchestrator) -> None:
         st.button("Restore defaults", on_click=select, args=(DEFAULT_SELECTION,))
 
     selected = {}
-    periods = dict(signals.strategy_periods)
     columns = st.columns(3, gap="small")
     for i, cls in enumerate(ALL_STRATEGIES):
-        configurable = issubclass(cls, CandleStrategy)
-        if configurable:
-            title, abbreviation, category, conditions, body = (
-                cls.title, cls.abbreviation, cls.category,
-                ", ".join(regime.replace("_", " ").lower() for regime in cls.regimes), cls.description,
-            )
-        else:
-            title, abbreviation, category, conditions, body = LEGACY_DETAILS[cls.name]
         with columns[i % 3].container(border=True, gap="xsmall"):
-            st.markdown(f"**{title}** · {abbreviation}")
-            st.caption(f"{category} · {conditions}")
-            st.caption(body)
-            saved = signals.enabled_strategies.get(cls.name, False)
+            st.markdown(f"**{cls.title}**")
+            st.caption(cls.category)
+            st.caption(cls.description)
             key = prefix + cls.name
-            st.session_state.setdefault(key, saved)
+            st.session_state.setdefault(key, signals.enabled_strategies[cls.name])
             selected[cls.name] = st.checkbox("Enable strategy", key=key)
-            st.caption("Enabled" if selected[cls.name] else "Disabled")
-            if configurable:
-                periods[cls.name] = st.number_input(
-                    "Lookback (closed candles)", min_value=3 if cls.name == "emacross" else 2,
-                    max_value=19 if cls.name == "sessionbreak" else 120,
-                    value=periods.get(cls.name, cls.default_period), key=f"strategy_period_{cls.name}",
-                )
 
     with st.expander("Signal thresholds"):
         standard = st.number_input("Minimum signal score", 0.0, 100.0, float(signals.min_signal_score), 1.0)
@@ -931,7 +919,7 @@ def _strategy_settings(st: Any, orch: TradingOrchestrator) -> None:
                                   signals.demo_experience_filter)
     if st.button("Save strategy settings", type="primary"):
         updated = type(signals).model_validate({
-            **signals.model_dump(), "enabled_strategies": selected, "strategy_periods": periods,
+            **signals.model_dump(), "enabled_strategies": selected,
             "min_signal_score": standard, "countertrend_min_score": counter, "allow_countertrend": allow,
             "demo_experience_filter": demo_filter,
         })

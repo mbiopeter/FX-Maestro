@@ -248,27 +248,35 @@ class PositionMonitor:
         state.last_extension_bar = stored["last_extension_bar"]
         key, evidence, contiguous = "", None, True
         current = previous = None
-        bars = context.mtf.closed_candles.get("M5") if context.mtf else None
+        setup = entry.get("signal_evidence", {}).get("position_thesis") or {}
+        timeframe = setup["timeframe"] if setup.get("native") else "M5"
+        interval = pd.Timedelta(seconds=TIMEFRAME_SECONDS[timeframe])
+        bars = context.mtf.closed_candles.get(timeframe) if context.mtf else None
         if bars is None:
-            bars = self._market_data.sync_ohlcv(mapped, "M5", bars=180, closed_only=True, now_utc=now)
+            count = max(180, max(setup.get("momentum_horizons", (2,))) + 2)
+            bars = self._market_data.sync_ohlcv(mapped, timeframe, bars=count, closed_only=True, now_utc=now)
+            if setup.get("native") and len(bars) >= 21:
+                frames = dict(context.mtf.closed_candles) if context.mtf else {}
+                frames[timeframe] = bars
+                context = replace(context, mtf=self._analyzer.analyze_all(mapped.definition.canonical, frames))
         if bars is not None:
             if len(bars) >= 21:
                 last = pd.Timestamp(bars.timestamp.iloc[-1])
                 if (last >= pd.Timestamp(pos.time)
-                        and last + pd.Timedelta(minutes=5) <= now < last + pd.Timedelta(minutes=10)):
+                        and last + interval <= now < last + 2 * interval):
                     key = last.isoformat()
-                    contiguous = not state.last_bar or last - pd.Timestamp(state.last_bar) == pd.Timedelta(minutes=5)
-                    current = (context.mtf.timeframes.get("M5") if context.mtf else None)
+                    contiguous = not state.last_bar or last - pd.Timestamp(state.last_bar) == interval
+                    current = (context.mtf.timeframes.get(timeframe) if context.mtf else None)
                     if current is None:
-                        current = self._analyzer.analyze_timeframe("M5", bars)
-                    prior = self._previous_m5.get(pos.symbol)
+                        current = self._analyzer.analyze_timeframe(timeframe, bars)
+                    prior = self._previous_m5.get((pos.symbol, timeframe))
                     if prior is None or prior[0] is not bars:
-                        prior = (bars, self._analyzer.analyze_timeframe("M5", bars.iloc[:-1]))
-                        self._previous_m5[pos.symbol] = prior
+                        prior = (bars, self._analyzer.analyze_timeframe(timeframe, bars.iloc[:-1]))
+                        self._previous_m5[(pos.symbol, timeframe)] = prior
                     previous = prior[1]
                     evidence = reversal_evidence(
                         pos.direction, current, previous,
-                        approved_direction in ("BUY", "SELL") and approved_direction != pos.direction,
+                        not setup.get("native") and approved_direction in ("BUY", "SELL") and approved_direction != pos.direction,
                         fundamental_outlook == ("BEARISH" if pos.direction == "BUY" else "BULLISH"),
                     )
         cost = (max(0., -pos.swap) * snap.spec.trade_tick_size / (pos.volume * snap.spec.trade_tick_value)

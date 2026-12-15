@@ -53,6 +53,12 @@ def import_history(source: Path, destination: Path) -> tuple[int, int, Path | No
             WHERE old.status = 'CLOSED' AND NOT EXISTS (
                 SELECT 1 FROM main.trades AS current
                 WHERE current.trade_id = old.trade_id OR current.ticket = old.ticket
+            ) AND (
+                NOT EXISTS (SELECT 1 FROM main.bot_configuration WHERE key='strategy_learning_reset')
+                OR julianday(old.opened_at) >= julianday((
+                    SELECT json_extract(value_json,'$.at') FROM main.bot_configuration
+                    WHERE key='strategy_learning_reset'
+                ))
             )
             """
         )

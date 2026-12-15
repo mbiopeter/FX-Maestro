@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from fx_trading_platform.config.instruments import InstrumentDefinition, get_instrument_definition
+from fx_trading_platform.config.instruments import classify_instrument, InstrumentDefinition, get_instrument_definition
 from fx_trading_platform.config.settings import RiskSettings, SessionSettings
 from fx_trading_platform.database.repository import TradingRepository
 from fx_trading_platform.mt5.models import AccountInfoData, PositionInfoData, SymbolSpec
@@ -245,6 +245,9 @@ class PortfolioRiskManager:
                 consec_losses += 1
             else:
                 break
+        if isinstance(self._repo, TradingRepository) and consec_losses == len(recent_closed) < 20:
+            reset = self._repo.get_config("strategy_learning_reset", {})
+            consec_losses += reset.get("loss_streaks", {}).get(signal.mode, 0)
         if consec_losses >= self.risk.max_consecutive_losses:
             msg = f"Consecutive loss guard active ({consec_losses} losses in a row)"
             reasons.append(msg)
@@ -306,8 +309,12 @@ class PortfolioRiskManager:
                 continue
             pos_risk = amount * 100 / account.equity
             agg_risk_pct += pos_risk
-            p_canon = db_t["symbol"] if db_t else p.symbol[:6]
-            p_def = get_instrument_definition(p_canon)
+            p_def = get_instrument_definition(db_t["symbol"]) if db_t else None
+            if p_def is None:
+                held_spec = broker.get_symbol_spec(p.symbol, select_symbol=False)
+                if held_spec:
+                    p_def = classify_instrument(held_spec.currency_base, held_spec.currency_profit,
+                                                held_spec.trade_calc_mode)
             if not p_def:
                 reasons.append(f"Unknown currency exposure for {p.symbol}")
             else:

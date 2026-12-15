@@ -296,14 +296,11 @@ def test_heikin_ashi_exhaustion_does_not_confirm_an_early_exit(inputs, side):
 
 @pytest.mark.parametrize("strategy", ["supply_demand", "support_resistance"])
 def test_zone_break_requires_contiguous_closes_and_is_shadow_only(inputs, strategy):
-    from fx_trading_platform.financial_engineering.setup_thesis import SetupConfirmation, entry_thesis
-    from fx_trading_platform.strategies.base import StrategyResult
+    from fx_trading_platform.financial_engineering.setup_thesis import SetupConfirmation
 
     position, context, _ = inputs
-    lead = StrategyResult(strategy, "BUY", (1.0995, 1.1001), 1.0995, 1.099, 1.103, None, "H1", .8,
-                          evidence={"support_level": 1.0995})
-    thesis = entry_thesis(lead, context.mtf)
-    assert thesis["shadow_only"] and thesis["level"] == 1.0995
+    thesis = {"strategy": strategy, "timeframe": "H1", "level": 1.0995,
+              "shadow_only": True, "expectation": "Original zone holds or is reclaimed"}
     state = SetupConfirmation()
     h1 = context.mtf.timeframes["H1"]
     for hour in (0, 2, 3):

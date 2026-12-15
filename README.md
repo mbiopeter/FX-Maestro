@@ -60,3 +60,9 @@ Follow the [contribution guide](docs/development.md). Include reproducible tests
 ## Trading risk
 
 Leveraged trading can cause substantial losses. Stops can fill beyond their requested price. Historical simulations, DEMO results and calibrated estimates cannot guarantee future returns. LIVE orders require [explicit authorization](docs/security.md). Monitor broker positions independently during outages.
+
+## Trading strategies and broker coverage
+
+FX-Maestro runs eight closed-candle strategies in both DEMO and LIVE. The catalogue covers liquidity and market structure, momentum pullback scalping, London and New York opening ranges, range mean reversion, Fibonacci trend pullbacks, Donchian breakouts, time-series momentum and cross-sectional currency momentum. The connected broker supplies the forex universe, including exotics, plus supported gold and silver contracts.
+
+[Strategy rules and research](docs/trading-strategies.md) · [Discovery and execution](docs/signal-engine.md) · [Learning and one-time reset](docs/quantitative-learning.md)

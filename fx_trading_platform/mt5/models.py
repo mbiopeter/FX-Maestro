@@ -64,6 +64,13 @@ class SymbolSpec:
     description: str = ""
     trade_freeze_level: int = 0
     filling_mode: int = 0
+    trade_calc_mode: int | None = None
+    swap_mode: int | None = None
+    swap_long: float = 0.0
+    swap_short: float = 0.0
+
+    def allows(self, direction: str) -> bool:
+        return self.trade_mode in ((1, 4) if direction == "BUY" else (2, 4))
 
     @property
     def immediate_fill(self) -> int | None:

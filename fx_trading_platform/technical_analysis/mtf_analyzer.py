@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -14,7 +15,7 @@ from fx_trading_platform.technical_analysis.price_action import PriceActionSigna
 from fx_trading_platform.technical_analysis.smc import SMCAnalysis, analyze_smc
 from fx_trading_platform.technical_analysis.supply_demand import SupplyDemandAnalysis, analyze_supply_demand
 
-TIMEFRAME_HIERARCHY: tuple[str, ...] = ("D1", "H4", "H1", "M30", "M15", "M5", "M1")
+TIMEFRAME_HIERARCHY: tuple[str, ...] = ("W1", "D1", "H4", "H1", "M30", "M15", "M5", "M1")
 
 
 class MarketCondition(str, Enum):
@@ -56,8 +57,6 @@ class MTFAnalysisResult:
     countertrend_warning: bool
     closed_candles: dict[str, pd.DataFrame] = field(default_factory=dict, repr=False, compare=False)
 
-    intraday_selection: bool = False
-
     @property
     def daily_bias(self) -> str:
         """Derive directional bias from the closed D1 analysis alone."""
@@ -68,7 +67,7 @@ class MultiTimeframeAnalyzer:
     """Evaluates D1..M1 consistently using closed-candle OHLCV data."""
 
     def __init__(self):
-        self._completed = {}
+        self._completed = OrderedDict()
 
     def analyze_timeframe(self, timeframe: str, df: pd.DataFrame) -> TimeframeAnalysis:
         if df.empty or len(df) < 20:
@@ -109,6 +108,9 @@ class MultiTimeframeAnalyzer:
                 if cached is None or not cached[0].equals(df):
                     cached = (df.copy(), self.analyze_timeframe(tf, df))
                     self._completed[key] = cached
+                self._completed.move_to_end(key)
+                if len(self._completed) > 4096:
+                    self._completed.popitem(last=False)
                 results[tf] = cached[1]
 
         return self.combine(symbol, results, data_by_tf)

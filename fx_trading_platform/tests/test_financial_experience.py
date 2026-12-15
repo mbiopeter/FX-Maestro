@@ -52,7 +52,7 @@ def test_allocation_uses_supported_returns_then_concentration_and_cost():
     from fx_trading_platform.financial_engineering.allocation import priority
 
     def rank(symbol, spread, assessment):
-        return priority(Row(canonical_symbol=symbol, entry_price=2, sl_price=1),
+        return priority(Row(canonical_symbol=symbol, entry_price=2, sl_price=1, score=85, risk_reward=2),
                         Row(tick=Row(spread_price=spread)), Row(assessment=assessment, mean_daily_r=.4),
                         [Row(symbol="AUDUSDm")])
 
@@ -73,7 +73,7 @@ def test_correlation_uses_completed_contiguous_hours_and_signed_exposure():
                           "close": list(range(100, 161)) + [1]})
     other = frame.copy()
     other.loc[61, "close"] = 100000
-    signal = SimpleNamespace(canonical_symbol="EURUSD", direction="BUY")
+    signal = SimpleNamespace(canonical_symbol="EURUSD", direction="BUY", strategy_name="fibonacci_trend")
     corr = aligned_correlations({"EURUSD": frame, "GBPUSD": other}, now)
     assert redundant_exposure(signal, [("GBPUSD", "BUY")], corr)
     assert not redundant_exposure(signal, [("GBPUSD", "SELL")], corr)

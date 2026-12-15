@@ -96,3 +96,7 @@ For break-even, check a profitable trade for a structure break with a close at l
 Support/resistance and supply/demand comparisons use two consecutive setup-timeframe closes beyond the recorded boundary. These zone rules remain shadow observations. Trend and breakout invalidation can also inform the dynamic loss-exit checks. Trace [thesis evidence](../fx_trading_platform/financial_engineering/setup_thesis.py), [management decisions](../fx_trading_platform/trade_monitoring/management.py) and [requests](../fx_trading_platform/trade_monitoring/management_execution.py) separately. See [performance definitions](performance.md) and [operator controls](risk-management.md#operator-controls).
 
 [Documentation index](README.md)
+
+## Strategy timeframes
+
+New trades store their origin, original invalidation level, and setup timeframe on the immutable entry thesis. Closed-candle evidence, protective trailing and strategy exits use that timeframe. Donchian positions check the opposite channel, time-series positions check daily momentum, relative-strength positions watch currency divergence, and scalps can expire on failed M5 progress. Existing calendar, position controls, stop-tightening rules and risk limits govern all mutations.

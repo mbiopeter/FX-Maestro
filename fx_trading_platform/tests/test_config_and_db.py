@@ -8,13 +8,8 @@ from pathlib import Path
 import pandas as pd
 
 from fx_trading_platform.config import (
-    EXOTIC_FOREX_PAIRS,
-    MAJOR_FOREX_PAIRS,
-    MINOR_FOREX_PAIRS,
-    PRECIOUS_METALS,
     AppSettings,
     TradingMode,
-    get_default_instruments,
     get_instrument_definition,
 )
 from fx_trading_platform.config.settings import NotificationSettings
@@ -22,17 +17,11 @@ from fx_trading_platform.database import TradingRepository
 from fx_trading_platform.notifications import NotificationService
 
 
-def test_instrument_universe_defaults():
-    assert len(MAJOR_FOREX_PAIRS) == 7
-    assert len(MINOR_FOREX_PAIRS) == 19
-    assert "XAUUSD" in PRECIOUS_METALS
-    assert "XAGUSD" in PRECIOUS_METALS
-    defaults = {d.canonical for d in get_default_instruments(include_exotics=False)}
-    for exotic in EXOTIC_FOREX_PAIRS:
-        assert exotic not in defaults
-    assert "XAUUSD" in defaults
-    gold = get_instrument_definition("XAUUSD")
-    assert gold is not None and gold.is_gold and gold.is_metal
+def test_instrument_classification():
+    assert get_instrument_definition("NZDSEK").is_exotic
+    assert get_instrument_definition("XAUEUR").is_gold
+    assert get_instrument_definition("XAGUSD").is_metal
+    assert get_instrument_definition("BTCUSD") is None
 
 
 def test_demo_default_and_live_mode_selection(tmp_path: Path):

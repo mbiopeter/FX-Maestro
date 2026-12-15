@@ -83,9 +83,12 @@ def research_selection(regime, signal, edges, strategies):
         Regime.COMPRESSION: set(),
         Regime.EXPANSION: {"Breakout", "Continuation"},
     }.get(regime.primary, set())
-    core = {"trend_following": "Continuation", "breakout_retest": "Breakout", "reversal_trading": "Reversal",
-            "support_resistance": "Mean reversion", "supply_demand": "Mean reversion", "smc": "Reversal"}
-    categories = {s.name: core.get(s.name, getattr(s, "category", None)) for s in strategies}
+    categories = {
+        "smc_liquidity": "Reversal", "momentum_scalp": "Continuation", "opening_range": "Breakout",
+        "mean_reversion": "Mean reversion", "fibonacci_trend": "Continuation",
+        "donchian_turtle": "Breakout", "time_series_momentum": "Continuation",
+        "currency_momentum": "Continuation",
+    }
     best = {}
     for name in signal.agreeing_strategies:
         family = categories.get(name)

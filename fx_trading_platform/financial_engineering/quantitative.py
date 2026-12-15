@@ -36,6 +36,9 @@ class QuantitativeObservation:
     trade_id: str | None = None
     htf: str | None = None
     ha_follow_through: bool | None = None
+    timeframe: str | None = None
+    requested_rr: float | None = None
+    financing_and_commission: float | None = None
 
     def __post_init__(self) -> None:
         if (self.decision_at.utcoffset() is None or self.outcome_at.utcoffset() is None
@@ -65,6 +68,8 @@ class EdgeMetrics:
     total_r: float | None = None
     mean_capture: float | None = None
     decision_days: int = 0
+    average_requested_rr: float | None = None
+    average_financing_and_commission: float | None = None
 
 
 def spread_band(fraction):
@@ -122,6 +127,8 @@ class QuantitativeEdgeEngine:
             error = sqrt(days / (days - 1) * sum(x*x for x in residuals.values())) / count
             interval = (average - z * error, average + z * error)
         captures = [r.realized_r / r.mfe_r for r in ordered if r.realized_r is not None and r.mfe_r and r.mfe_r > 0]
+        requested = [row.requested_rr for row in ordered if row.requested_rr is not None]
+        fees = [row.financing_and_commission for row in ordered if row.financing_and_commission is not None]
         return EdgeMetrics(
             count, wins, rate, (max(0.0, center - margin), min(1.0, center + margin)), mean(returns),
             sum(x for x in returns if x > 0) / gross_loss if gross_loss else None,
@@ -130,6 +137,7 @@ class QuantitativeEdgeEngine:
             mean(x for x in returns if x > 0) if wins else None,
             mean(x for x in returns if x < 0) if gross_loss else None,
             sum(r_values) if len(r_values) == count else None, mean(captures) if captures else None, days,
+            mean(requested) if requested else None, mean(fees) if fees else None,
         )
 
     def cohorts(
@@ -147,6 +155,9 @@ class QuantitativeEdgeEngine:
                     grouped[(dimension, value)].append(row)
             if row.management_policy:
                 grouped[("management by setup", f"{row.strategy} · {row.regime} · {row.management_policy}")].append(row)
+            if row.timeframe and row.direction:
+                grouped[("full setup cohort", " · ".join((row.strategy, row.symbol, row.timeframe, row.regime,
+                                                         row.session, row.direction)))].append(row)
             grouped[("strategy by regime", f"{row.strategy} · {row.regime}")].append(row)
             grouped[("strategy by symbol and regime", f"{row.strategy} · {row.symbol} · {row.regime}")].append(row)
         return {key: self.metrics(values) for key, values in grouped.items()}

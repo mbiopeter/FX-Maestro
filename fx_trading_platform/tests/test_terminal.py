@@ -318,15 +318,15 @@ def test_dashboard_routes_and_live_data(tmp_path, monkeypatch):
         assert not app.exception
 
     click_setting("Select all")
-    assert app.checkbox(key="strategy_enabled_donchian").value
+    assert app.checkbox(key="strategy_enabled_donchian_turtle").value
     click_setting("Deselect all")
-    assert not app.checkbox(key="strategy_enabled_trend_following").value
+    assert not app.checkbox(key="strategy_enabled_fibonacci_trend").value
     click_setting("Restore defaults")
-    assert app.checkbox(key="strategy_enabled_trend_following").value
-    assert not app.checkbox(key="strategy_enabled_donchian").value
-    app.checkbox(key="strategy_enabled_donchian").check()
+    assert app.checkbox(key="strategy_enabled_fibonacci_trend").value
+    assert app.checkbox(key="strategy_enabled_donchian_turtle").value
+    app.checkbox(key="strategy_enabled_donchian_turtle").check()
     click_setting("Save strategy settings")
-    assert orch.repository.get_config("signal_settings")["enabled_strategies"]["donchian"]
+    assert orch.repository.get_config("signal_settings")["enabled_strategies"]["donchian_turtle"]
 
     assert not any(widget.label.endswith("(R)") for widget in app.number_input)
     next(widget for widget in app.number_input if widget.label == "Structure buffer (ATR)").set_value(1.2)

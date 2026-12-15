@@ -2,43 +2,20 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from math import isfinite
 
+from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
 from fx_trading_platform.strategies.base import StrategyResult
-from fx_trading_platform.technical_analysis.mtf_analyzer import MTFAnalysisResult, TimeframeAnalysis
+from fx_trading_platform.technical_analysis.mtf_analyzer import TimeframeAnalysis
 
 
-def entry_thesis(lead: StrategyResult, mtf: MTFAnalysisResult) -> dict | None:
-    if lead.strategy_name in ("supply_demand", "support_resistance"):
-        if lead.timeframe not in ("H1", "M30") or lead.timeframe not in mtf.timeframes:
-            return None
-        if lead.strategy_name == "supply_demand":
-            level = lead.invalidation_price
-            expectation = "The original zone boundary holds or is reclaimed on the next setup candle"
-        else:
-            level = lead.evidence.get("support_level" if lead.direction == "BUY" else "resistance_level")
-            expectation = "The original reaction level holds or is reclaimed on the next setup candle"
-        if level and isfinite(level) and level > 0:
-            return {"strategy": lead.strategy_name, "timeframe": lead.timeframe, "level": level,
-                    "expectation": expectation, "shadow_only": True}
-        return None
-    if lead.strategy_name not in ("trend_following", "breakout_retest"):
-        return None
-    frame = mtf.timeframes.get(lead.timeframe)
-    if frame is None:
-        return None
-    buy = lead.direction == "BUY"
-    if lead.strategy_name == "trend_following":
-        level = frame.structure.last_swing_low if buy else frame.structure.last_swing_high
-        timeframe = lead.timeframe
-        expectation = "Continuation while the entry-time swing holds on the setup timeframe"
-    else:
-        level = lead.evidence.get("broken_resistance" if buy else "broken_support")
-        timeframe = "M5"
-        expectation = "The breakout level holds or is reclaimed on the next closed M5 candle"
-    if level is None or not isfinite(level) or level <= 0:
-        return None
-    return {"strategy": lead.strategy_name, "timeframe": timeframe, "level": level, "expectation": expectation}
+def entry_thesis(lead: StrategyResult) -> dict:
+    fields = ("timeout_bars", "channel_exit", "momentum_horizons", "relative_horizon")
+    return {
+        "strategy": lead.strategy_name, "timeframe": lead.timeframe,
+        "level": lead.invalidation_price, "native": True,
+        "expectation": "The closed setup timeframe holds the original structure and continuation criteria",
+        **{key: lead.evidence[key] for key in fields if key in lead.evidence},
+    }
 
 
 @dataclass
@@ -51,7 +28,7 @@ class SetupConfirmation:
         if not frame.last_bar_time:
             return False
         start = datetime.fromisoformat(frame.last_bar_time)
-        interval = timedelta(minutes={"M5": 5, "M30": 30, "H1": 60}[thesis["timeframe"]])
+        interval = timedelta(seconds=TIMEFRAME_SECONDS[thesis["timeframe"]])
         if start < opened or not start + interval <= now < start + 2 * interval:
             return False
         if self.bar:

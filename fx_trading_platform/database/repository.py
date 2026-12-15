@@ -167,6 +167,14 @@ class TradingRepository:
         df = df.sort_values("timestamp").reset_index(drop=True)
         return df
 
+    def has_bar_history(self, symbol: str, timeframe: str, bars: int) -> bool:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM market_data WHERE symbol=? AND timeframe=? ORDER BY timestamp DESC LIMIT 1 OFFSET ?",
+                (symbol, timeframe, bars - 1),
+            ).fetchone()
+        return row is not None
+
     def get_latest_bar_timestamp(self, symbol: str, timeframe: str) -> str | None:
         with self.connection() as conn:
             row = conn.execute(
@@ -858,6 +866,7 @@ class TradingRepository:
         with self.connection() as conn:
             rows = conn.execute(
                 """SELECT o.*, v.available_at, json_extract(a.document_json, '$.regime.volatility') AS volatility,
+                          s.timeframe, t.commission + t.swap AS financing_and_commission,
                           json_extract(a.document_json, '$.execution.spread_as_stop_fraction') AS spread_fraction,
                           json_extract(t.metadata_json, '$.management_policy') AS policy, t.direction,
                           json_extract(s.evidence_json, '$.decision_context') AS context,
@@ -870,7 +879,10 @@ class TradingRepository:
                    JOIN financial_outcome_availability v ON v.trade_id = o.trade_id
                    JOIN financial_trade_reviews r ON r.trade_id=o.trade_id AND r.mode=o.mode
                    LEFT JOIN signals s ON s.signal_id=t.signal_id AND s.mode=t.mode
-                   WHERE o.mode = ? AND julianday(o.outcome_at) < julianday(?) AND julianday(v.available_at) < julianday(?)
+                   WHERE NOT EXISTS (
+                       SELECT 1 FROM bot_configuration c WHERE c.key='strategy_learning_reset'
+                       AND julianday(o.decision_at) < julianday(json_extract(c.value_json,'$.at'))
+                   ) AND o.mode = ? AND julianday(o.outcome_at) < julianday(?) AND julianday(v.available_at) < julianday(?)
                    ORDER BY o.outcome_at, o.trade_id""", (mode, as_of.isoformat(), as_of.isoformat()),
             ).fetchall()
         observations = []
@@ -892,7 +904,8 @@ class TradingRepository:
                 row["volatility"], spread_band(row["spread_fraction"]), row["policy"],
                 context.get("policy"), row["direction"], context.get("momentum"), context.get("structure"),
                 context.get("confirmation"), row["mfe"], row["mae"], row["trade_id"],
-                context.get("htf"), context.get("ha_follow_through"),
+                context.get("htf"), context.get("ha_follow_through"), row["timeframe"], context.get("requested_rr"),
+                row["financing_and_commission"],
             ))
         return observations
 

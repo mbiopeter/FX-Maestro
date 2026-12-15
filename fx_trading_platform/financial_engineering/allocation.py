@@ -8,7 +8,9 @@ def priority(signal, snapshot, lesson, positions):
     supported = lesson is not None and lesson.assessment == "SUPPORT"
     symbol = signal.canonical_symbol
     overlap = sum(bool({symbol[:3], symbol[3:]} & {p.symbol[:3], p.symbol[3:6]}) for p in positions)
-    return (not supported, -lesson.mean_daily_r if supported else 0., overlap, spread_r, symbol)
+    experience = min(4., max(-4., lesson.mean_daily_r * 4)) if supported else 0.
+    net_rr = min(4., signal.risk_reward or 0.)
+    return (-signal.score - experience - net_rr, overlap, spread_r, symbol)
 
 
 def aligned_correlations(frames, as_of):
@@ -30,6 +32,13 @@ def aligned_correlations(frames, as_of):
 def redundant_exposure(signal, holdings, correlations):
     """Opposite sides invert return correlation. Missing pairs never earn diversification credit."""
     symbol = signal.canonical_symbol
+    if signal.strategy_name == "currency_momentum":
+        sign = 1 if signal.direction == "BUY" else -1
+        exposure = {(symbol[:3], sign), (symbol[3:], -sign)}
+        for held, direction in holdings:
+            held_sign = 1 if direction == "BUY" else -1
+            if exposure & {(held[:3], held_sign), (held[3:], -held_sign)}:
+                return f"WAIT for lower currency concentration. Directional exposure overlaps {held}"
     if symbol in correlations:
         for held, direction in holdings:
             if held not in correlations or symbol == held:

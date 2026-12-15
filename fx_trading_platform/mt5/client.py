@@ -38,6 +38,7 @@ TIMEFRAME_MAP: dict[str, int] = {
     "H1": 16385,
     "H4": 16388,
     "D1": 16408,
+    "W1": 32769,
 }
 
 TIMEFRAME_SECONDS: dict[str, int] = {
@@ -48,6 +49,7 @@ TIMEFRAME_SECONDS: dict[str, int] = {
     "H1": 3600,
     "H4": 14400,
     "D1": 86400,
+    "W1": 604800,
 }
 
 COMMON_TERMINAL_PATHS: tuple[str, ...] = (
@@ -142,6 +144,7 @@ class MT5Client:
         self._require_terminal_path = require_terminal_path or os.environ.get("FX_MAESTRO_WINE_LINUX") == "1"
         self._bound_account: tuple[int, str] | None = None
         self._connected = False
+        self.connection_generation = 0
         self.last_error_msg: str | None = None
 
     @property
@@ -210,6 +213,7 @@ class MT5Client:
             return False
 
         self._connected = True
+        self.connection_generation += 1
         self.last_error_msg = None
         logger.info(
             "Connected to MT5 | server=%s | login=%s | mode=%s | balance=%.2f %s",
@@ -312,6 +316,10 @@ class MT5Client:
             currency_profit=str(getattr(raw, "currency_profit", "")),
             currency_margin=str(getattr(raw, "currency_margin", "")),
             description=str(getattr(raw, "description", "")),
+            trade_calc_mode=getattr(raw, "trade_calc_mode", None),
+            swap_mode=getattr(raw, "swap_mode", None),
+            swap_long=float(getattr(raw, "swap_long", 0.)),
+            swap_short=float(getattr(raw, "swap_short", 0.)),
         )
 
     def get_tick(self, broker_symbol: str) -> TickData | None:
@@ -423,11 +431,13 @@ class MT5Client:
             )
         return result
 
-    def get_pending_orders(self, symbol: str | None = None, magic: int | None = None) -> list[OrderInfoData]:
+    def get_pending_orders(self, symbol: str | None = None, magic: int | None = None, *, require_available: bool = False) -> list[OrderInfoData]:
         kwargs: dict[str, Any] = {}
         if symbol:
             kwargs["symbol"] = symbol
         raw = self._backend.orders_get(**kwargs)
+        if raw is None and require_available:
+            raise ConnectionError("MT5 pending orders are unavailable")
         if not raw:
             return []
         result: list[OrderInfoData] = []

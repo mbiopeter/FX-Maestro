@@ -45,28 +45,34 @@ E2E_CALENDAR = json.dumps(
 
 
 def _seed_bullish_gold_setup(backend: MockMT5Backend, now: datetime) -> None:
-    """Seed deterministic bullish trend & confirmed M5/M1 momentum on XAUUSDm."""
+    """Create an H4 Donchian setup, with H1 directional confirmation near the quote."""
+    generated = {}
     for idx, (tf_name, tf_code) in enumerate(TIMEFRAME_MAP.items()):
-        bars = generate_synthetic_ohlcv(
-            "XAUUSDm",
-            tf_name,
-            count=260,
-            start_price=2610.0,
-            drift=0.22,
-            volatility=1.1,
-            seed=200 + idx,
-            end_time=now,
+        generated[tf_name] = generate_synthetic_ohlcv(
+            "XAUUSDm", tf_name, count=275, start_price=2610.0, drift=0.30,
+            volatility=.65, seed=200 + idx, end_time=now,
         )
-        # Ensure latest closed candle (-2) is strong bullish confirmation & aligns with tick
-        b = bars[-2]
-        b["close"] = round(b["open"] + 2.2, 3)
-        b["high"] = round(max(b["high"], b["close"]) + 0.2, 3)
-        b["low"] = round(min(b["low"], b["open"]) - 0.1, 3)
-        backend.set_rates("XAUUSDm", tf_code, bars)
-        last_close = b["close"]
-    backend._ticks["XAUUSDm"].bid = round(last_close, 3)
-    backend._ticks["XAUUSDm"].ask = round(last_close + 0.20, 3)
-    backend._ticks["XAUUSDm"].time = int(now.timestamp())
+    channel = generated["H4"]
+    upper = max(item["high"] for item in channel[-57:-2])
+    previous = channel[-3]
+    previous["close"] = (previous["high"] + previous["low"]) / 2 - .35
+    previous["low"] = min(previous["low"], previous["close"] - .05)
+    previous["close"] = min(previous["close"], max(item["high"] for item in channel[-58:-3]) - .01)
+    previous["low"] = min(previous["low"], previous["close"] - .05)
+    bar = channel[-2]
+    price = round(upper + .4, 3)
+    bar.update(open=upper - .9, close=price, low=upper - 1.1, high=price + .15)
+    for timeframe, rows in generated.items():
+        if timeframe != "H4":
+            shift = price - rows[-2]["close"]
+            for candle in rows:
+                for field in ("open", "high", "low", "close"):
+                    candle[field] += shift
+        backend.set_rates("XAUUSDm", TIMEFRAME_MAP[timeframe], rows)
+    for tick in backend._ticks.values():
+        tick.time = int(now.timestamp())
+    backend._ticks["XAUUSDm"].bid = price
+    backend._ticks["XAUUSDm"].ask = round(price + .20, 3)
 
 
 @pytest.mark.parametrize("mode", [TradingMode.DEMO, TradingMode.LIVE])
@@ -95,28 +101,6 @@ def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path, monkeyp
     assert "GBPUSD" in orch.symbol_mapper.mapped_symbols
     assert "XAUUSD" in orch.symbol_mapper.mapped_symbols
 
-    analyze = orch.mtf_analyzer.analyze_all
-
-    def gold_with_room_to_target(symbol, frames):
-        result = analyze(symbol, frames)
-        if symbol != "XAUUSD":
-            return result
-        target = backend._ticks["XAUUSDm"].ask + 90
-        reports = dict(result.timeframes)
-        for timeframe in ("H1", "H4", "D1"):
-            report = reports[timeframe]
-            if timeframe == "D1":
-                report = replace(report, structure=replace(report.structure, trend="BULLISH"),
-                                 indicators=replace(report.indicators, trend_direction="BULLISH"))
-            reports[timeframe] = replace(
-                report, structure=replace(report.structure, last_swing_high=target,
-                                          swings=[s for s in report.structure.swings if s.price >= target or s.kind == "LOW"]),
-                liquidity=replace(report.liquidity, nearest_bsl_target=target),
-                supply_demand=replace(report.supply_demand, nearest_supply=None),
-            )
-        return replace(result, timeframes=reports)
-
-    monkeypatch.setattr(orch.mtf_analyzer, "analyze_all", gold_with_room_to_target)
     evaluate = orch.signal_engine.evaluate
 
     def marginal_signal(*args, **kwargs):
@@ -269,7 +253,7 @@ def test_real_mt5_terminal_readonly_integration(tmp_path: Path):
 
     acct = orch.mt5_client.get_account_info()
     assert acct is not None
-    mapped = orch.symbol_mapper.discover(include_exotics=False)
+    mapped = orch.symbol_mapper.discover()
     assert "EURUSD" in mapped
     assert "XAUUSD" in mapped
 

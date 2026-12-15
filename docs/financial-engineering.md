@@ -10,11 +10,11 @@
 
 ## Decision and execution paths
 
-The terminal schedules scans every 240 seconds. Market data, multi-timeframe technical analysis, news, economic calendars, fundamental context, currency strength, and Gold analysis continue to feed the original 19-strategy, 100-point SignalEngine. The original six strategies remain enabled by default. **Settings → Strategies** still controls the entire strategy catalog.
+The terminal schedules scans every 240 seconds. Market data, multi-timeframe technical analysis, news, economic calendars, fundamental context, currency strength, and Gold analysis continue to feed the eight-strategy, 100-point signal engine. All eight strategies are enabled by default. **Settings → Strategies** still controls the entire strategy catalog.
 
 The Financial Engineer Intelligence Director takes the same inputs and the authoritative signal. Its Technical, Market Structure, Macro, Quantitative, Portfolio Risk, and Execution analysts collect supporting and conflicting evidence. It records its advisory recommendation separately, including cases where it prefers to wait despite an approved signal. The signal still follows the existing portfolio risk, duplicate-order, account-mode checks, broker preflight, MT5 execution, and emergency-stop paths. The Director has no order interface or external AI dependency.
 
-The versioned regime classifier uses existing closed-candle structure, price action, ADX, and the ATR-to-baseline ratio. A directional CHoCH or breakout takes precedence over the volatility category. A range accompanied by a sweep and directional rejection or a matching supply/demand zone can be classified as accumulation or distribution. These two categories are price-action inferences. The original technical market-condition labels and strategy rules remain in use.
+The versioned regime classifier uses existing closed-candle structure, price action, ADX, and the ATR-to-baseline ratio. A directional CHoCH or breakout takes precedence over the volatility category. A range accompanied by a sweep and directional rejection or a matching supply/demand zone can be classified as accumulation or distribution. These two categories are price-action inferences. The regime informs the independent production strategy score and separate advisory research.
 
 Directional scenarios require a structural trigger, an opposing invalidation level, a qualifying closed entry-timeframe candle, and calendar clearance. The objective is a measured extension of the structural range. The neutral scenario tracks the range and its midpoint when levels are available. Confidence describes agreement across evidence. Probability estimates come from the separate calibration [model](quantitative-learning.md).
 

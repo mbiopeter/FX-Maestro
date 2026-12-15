@@ -32,7 +32,7 @@ The example file also sets 2.0 for the reward floor. The model alone uses 1.5. V
 | Field | Flat variable | Type and bounds | Default | Example | Operational effect |
 |---|---|---|---|---|---|
 | `trading_mode` | `TRADING_MODE` | DEMO / LIVE | `DEMO` | `DEMO` | Expected ledger and broker type. See [launch overrides](getting-started.md#launch-modes) |
-| `enable_exotic_pairs` | `ENABLE_EXOTIC_PAIRS` | boolean | `false` | `false` | Include exotic FX during discovery |
+| `discovery_refresh_seconds` | `DISCOVERY_REFRESH_SECONDS` | integer, 60–86400 | `900` | `300` | Refresh the connected broker catalogue |
 | `base_dir` | `BASE_DIR` | string | `package directory` | `./demo` | Resolve relative storage paths |
 | `database_path` | `DATABASE_PATH` | string | `data/trading_platform.db` | `data/trading_platform.db` | SQLite file. Changing it selects a different history and guard |
 | `screenshots_dir` | `SCREENSHOTS_DIR` | string | `data/screenshots` | `data/screenshots` | Lifecycle image output |
@@ -100,11 +100,11 @@ JSON environment key `SIGNALS`. Field names below are relative to `signals`.
 |---|---|---|---|---|---|
 | `min_signal_score` | `MIN_SIGNAL_SCORE` | number 0.0–100.0 | `75.0` | `75.0` | Ordinary approval score floor |
 | `countertrend_min_score` | — | number 50.0–100.0 | `85.0` | `85.0` | Countertrend or fundamental conflict score floor |
-| `allow_countertrend` | — | boolean | `true` | `true` | Permit qualified blended-bias conflicts subject to D1 |
+| `allow_countertrend` | — | boolean | `true` | `true` | Permit qualified countertrend setups at the stricter score floor |
 | `demo_experience_filter` | — | boolean | `true` | `true` | Defer marginal CAUTION setups in both execution modes |
-| `enabled_strategies` | — | ID → bool | `trend_following`, `breakout_retest`, `support_resistance`, `supply_demand`, `smc` and `reversal_trading` all true | `{"smc":true}` | Map registry IDs to switches. Six core IDs on by default |
-| `strategy_periods` | — | ID → int 2–120, sessionbreak ≤19, emacross ≥3 | `{}` | `{"nr7":7}` | Optional candle lookbacks by strategy ID |
-| `timeframes` | — | array of frame IDs | `["D1","H4","H1","M30","M15","M5","M1"]` | `["D1","H4","H1","M30","M15","M5","M1"]` | Ordered MT5 frames requested during analysis |
+| `enabled_strategies` | — | ID → bool | All eight strategies enabled | `{"smc_liquidity":false}` | Override registry switches by strategy ID |
+| `strategy_rules` | — | validated object | See strategy rules | `{"range_adx":22}` | Configure strategy periods, numeric thresholds, transaction-cost and conflict allowances |
+| `timeframes` | — | array of frame IDs | `["W1","D1","H4","H1","M30","M15","M5","M1"]` | `["W1","D1","H4","H1","M30","M15","M5","M1"]` | Ordered MT5 frames requested during analysis |
 
 ## Weights
 

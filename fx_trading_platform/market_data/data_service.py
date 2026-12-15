@@ -51,10 +51,12 @@ class MarketDataService:
             return None
 
         # Refresh spec spread/stops cleanly if available
-        spec = self._mt5.get_symbol_spec(mapped.broker_symbol, canonical_symbol=mapped.definition.canonical) or mapped.spec
+        spec = self._mt5.get_symbol_spec(mapped.broker_symbol, canonical_symbol=mapped.definition.canonical, select_symbol=False)
+        if spec is None or not spec.is_valid():
+            return None
         ref_now = now_utc or datetime.now(timezone.utc)
-        age = max(0.0, (ref_now - tick.time).total_seconds())
-        is_stale = age > self._max_tick_age_seconds
+        age = (ref_now - tick.time).total_seconds()
+        is_stale = not -5 <= age <= self._max_tick_age_seconds
         market_open = spec.trade_mode != 0 and not is_stale
 
         spread_price = tick.spread_price
@@ -97,8 +99,7 @@ class MarketDataService:
             elapsed_bars = int(max(0, (ref_now - latest_dt).total_seconds()) // tf_sec) + 5
             if elapsed_bars < bars:
                 # Ensure we have enough cached rows first
-                cached_df = self._repo.get_market_data(mapped.definition.canonical, tf, limit=bars + 5)
-                if len(cached_df) >= bars:
+                if self._repo.has_bar_history(mapped.definition.canonical, tf, bars):
                     fetch_count = max(5, elapsed_bars)
 
         if self._mt5.ensure_connected():

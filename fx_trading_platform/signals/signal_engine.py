@@ -2,25 +2,23 @@
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any
 
 from fx_trading_platform.config.instruments import InstrumentDefinition
-from fx_trading_platform.config.settings import SignalSettings, TradingMode
+from fx_trading_platform.config.settings import RiskSettings, SignalSettings, TradingMode
 from fx_trading_platform.financial_engineering.setup_thesis import entry_thesis
 from fx_trading_platform.fundamental_analysis.fundamental_engine import InstrumentFundamentalContext
 from fx_trading_platform.gold_analysis.gold_engine import GoldIntelligenceReport
 from fx_trading_platform.market_data.data_service import MarketSnapshot
-from fx_trading_platform.signals.intraday import choose_direction
-from fx_trading_platform.signals.entry_confirmation import (
-    EntryConfirmationResult, EntryConfirmer, confirmed_m5_pullback, pullback_still_confirmed,
-)
-from fx_trading_platform.signals.sl_tp_calculator import SLTPCalculator, SLTPPlan
-from fx_trading_platform.strategies import BaseStrategy, StrategyResult, enabled_strategies
-from fx_trading_platform.strategies.additional import CandleStrategy
+from fx_trading_platform.strategies import enabled_strategies
+from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
+from fx_trading_platform.signals.strategy_entry import executable_bracket, native_scores, strategy_prices
+from fx_trading_platform.strategies.market import StrategyContext
 from fx_trading_platform.technical_analysis.mtf_analyzer import MarketCondition, MTFAnalysisResult
 
 
@@ -56,27 +54,22 @@ class UnifiedSignal:
 
     @property
     def opportunity_key(self) -> str:
+        setup = self.evidence.get("strategy_setup")
+        if setup:
+            key = f"{self.canonical_symbol}/{self.strategy_name}/{self.direction}/{setup['setup_key']}"
+            return hashlib.sha256(key.encode()).hexdigest()[:32]
         return f"{self.canonical_symbol}:{self.created_at[:13]}"
 
 
 class SignalEngine:
     """Scores enabled strategy candidates with shared market context."""
 
-    def __init__(
-        self,
-        settings: SignalSettings,
-        strategies: list[BaseStrategy] | None = None,
-        entry_confirmer: EntryConfirmer | None = None,
-        sl_tp_calculator: SLTPCalculator | None = None,
-    ) -> None:
+    def __init__(self, settings: SignalSettings) -> None:
         self.settings = settings
-        self._overrides = strategies
-        self.entry_confirmer = entry_confirmer or EntryConfirmer()
-        self.sl_tp_calculator = sl_tp_calculator or SLTPCalculator()
 
     @property
-    def strategies(self) -> list[BaseStrategy]:
-        return enabled_strategies(self.settings, self._overrides)
+    def strategies(self):
+        return enabled_strategies(self.settings)
 
     def evaluate(
         self,
@@ -90,255 +83,100 @@ class SignalEngine:
         min_risk_reward: float = 2.0,
         mode: TradingMode = TradingMode.DEMO,
         now_utc: datetime | None = None,
+        *,
+        relative_strength: dict | None = None,
+        risk_settings: RiskSettings | None = None,
+        strategy_history: dict | None = None,
     ) -> UnifiedSignal:
         now = now_utc or datetime.now(timezone.utc)
         now_iso = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         sig_id = f"sig-{defn.canonical}-{uuid.uuid4().hex[:10]}"
-        w = self.settings.weights
+        return self._native(snapshot, mtf, fundamental_ctx, currency_strength_diff, gold_report,
+                            news_blackout, min_risk_reward, mode, now, now_iso, sig_id,
+                            relative_strength or {}, risk_settings or RiskSettings(), strategy_history or {})
 
-        daily_bias = mtf.daily_bias
-        daily_direction = {"BULLISH": "BUY", "BEARISH": "SELL"}.get(daily_bias)
-
-        context = {"daily_bias": daily_bias, "htf_bias": mtf.htf_bias, "primary_bias": mtf.primary_bias}
-        active_results: list[StrategyResult] = []
-        active_engines = self.strategies
-        new_engine_names = {strat.name for strat in active_engines if isinstance(strat, CandleStrategy)}
-        strategy_view = replace(mtf, intraday_selection=True)
-        for strat in active_engines:
-            res = strat.evaluate(strategy_view, snapshot.tick.mid)
-            if res.direction not in ("BUY", "SELL"):
+    def _native(self, snapshot, mtf, fundamental, strength, gold, blackout, floor, mode,
+                now, now_iso, sig_id, relative_strength, risk, history):
+        rules = self.settings.strategy_rules
+        floor = max(floor, gold.min_rr_required if gold else floor)
+        base = dict(signal_id=sig_id, canonical_symbol=snapshot.canonical_symbol, broker_symbol=snapshot.broker_symbol,
+                    mode=mode.value, created_at=now_iso)
+        results = []
+        for strategy in self.strategies:
+            result = strategy.evaluate(mtf, snapshot.tick.mid, StrategyContext(now, relative_strength))
+            if result.direction == "NONE":
                 continue
-            side = 1 if res.direction == "BUY" else -1
-            if res.invalidation_price is not None and side * (snapshot.tick.mid - res.invalidation_price) <= 0:
-                continue
-            active_results.append(res)
-
-        if active_results:
-            active_results, evidence, margin = choose_direction(active_results, mtf, daily_direction)
-            context["intraday"] = evidence
-            context["direction_margin"] = margin
-        if not active_results:
+            context = dict(result.evidence)
+            side = 1 if result.direction == "BUY" else -1
+            expected = "BULLISH" if side > 0 else "BEARISH"
+            context["holding_days"] = rules.overnight_cost_days if result.timeframe in ("H4", "D1", "W1") else 0
+            context["expires_at"] = (datetime.fromisoformat(context["confirmed_at"]) + timedelta(
+                seconds=TIMEFRAME_SECONDS[context["confirmation_tf"]])).isoformat()
+            sl, tp, tp2 = strategy_prices(result, snapshot.spec)
+            entry, net_rr, failure = executable_bracket(snapshot, result.direction, sl, tp, risk, rules, context, floor)
+            context.update(invalidation=result.invalidation_price, expected_net_rr=net_rr)
+            opposing = "BEARISH" if side > 0 else "BULLISH"
+            counter = (mtf.primary_bias == opposing and result.strategy_name in ("smc_liquidity", "mean_reversion"))
+            fund_conflict = fundamental.has_data and fundamental.outlook == opposing
+            threshold = self.settings.countertrend_min_score if counter or fund_conflict else self.settings.min_signal_score
+            breakdown = native_scores(result, mtf, fundamental, strength, gold, self.settings.weights, net_rr, floor)
+            score = round(min(100., sum(breakdown.values())), 2)
+            failures = [failure] if failure else []
+            quote = snapshot.tick.bid if side > 0 else snapshot.tick.ask
+            if side * (quote - result.invalidation_price) <= 0:
+                failures.append("Executable quote has breached setup invalidation")
+            if context.get("reclaim") is not None and side * (snapshot.tick.bid - context["reclaim"]) <= 0:
+                failures.append("Current bid has lost the strategy confirmation level")
+            if now >= datetime.fromisoformat(context["expires_at"]):
+                failures.append("Strategy confirmation expired")
+            if blackout[0]:
+                failures.append(blackout[1] or "Economic news blackout active")
+            ref = mtf.timeframes.get(result.timeframe)
+            if (ref and ref.condition == MarketCondition.ABNORMAL_VOLATILITY
+                    or mtf.overall_condition == MarketCondition.ABNORMAL_VOLATILITY):
+                failures.append("Abnormal volatility condition detected")
+            if counter and not self.settings.allow_countertrend:
+                failures.append("Confirmed countertrend setup disabled")
+            if gold and (not gold.session_tradable or not gold.spread_acceptable or gold.atr_regime == "ABNORMAL_SPIKE"):
+                failures.append("Gold session, spread or volatility restriction")
+            if failures:
+                decision, reason = SignalDecision.REJECT, "REJECTED: " + "; ".join(failures)
+            elif score < threshold or (gold and not gold.price_action_confirmed and not context["holding_days"]):
+                decision, reason = SignalDecision.WAIT, f"WAIT: {result.strategy_name} confirmation or score below approval threshold"
+            else:
+                decision, reason = SignalDecision(result.direction), f"APPROVED {result.direction} via {result.strategy_name}"
+            evidence = {
+                "strategy_setup": context, "lead_evidence": result.evidence, "score_breakdown": breakdown,
+                "daily_bias": mtf.daily_bias, "htf_bias": mtf.htf_bias, "entry_bias": mtf.entry_bias,
+                "entry_atr": context["entry_atr"], "market_condition": mtf.overall_condition.value,
+                "fundamental_summary": fundamental.summary, "fundamental_conflict": fund_conflict,
+                "currency_strength_diff": strength, "gold_report": gold.__dict__ if gold else None,
+                "approval_threshold": threshold, "minimum_target_rr": floor, "safety_failures": failures,
+                "position_thesis": entry_thesis(result), "structural_target_basis": result.strategy_name,
+            }
+            lesson = history.get((result.strategy_name, result.timeframe, result.direction))
+            historical_priority = max(-2., min(2., lesson or 0.))
+            rank = score + min(3., max(0., net_rr - floor)) + historical_priority
+            results.append((UnifiedSignal(
+                **base, direction=result.direction, decision=decision, score=score, confidence=score / 100.,
+                strategy_name=result.strategy_name, entry_price=entry, sl_price=sl, tp1_price=tp, tp2_price=tp2,
+                risk_reward=net_rr, timeframe=result.timeframe, score_breakdown=breakdown,
+                evidence=evidence, reason=reason, agreeing_strategies=[result.strategy_name],
+            ), rank))
+        if results:
+            actionable = [item for item in results if item[0].decision in (SignalDecision.BUY, SignalDecision.SELL)]
+            ranked = actionable or results
+            best, rank = max(ranked, key=lambda item: (item[0].decision != SignalDecision.REJECT, item[1]))
+            opposing = [(signal, other) for signal, other in actionable if signal.direction != best.direction]
+            if not opposing or rank - max(other for _, other in opposing) >= rules.direction_margin:
+                same = [signal.strategy_name for signal, _ in ranked if signal.direction == best.direction]
+                return replace(best, agreeing_strategies=same, evidence={
+                    **best.evidence, "agreeing_strategies": same,
+                    "opposing_strategies": [signal.strategy_name for signal, _ in opposing],
+                })
+            reason = "WAIT: Opposing valid strategies have materially similar evidence."
+        else:
             reason = "No strategy produced an active directional setup."
-            if "intraday" in context:
-                reason = "WAIT: Insufficient or conflicting intraday evidence for available setups."
-            return UnifiedSignal(
-                signal_id=sig_id,
-                canonical_symbol=defn.canonical,
-                broker_symbol=snapshot.broker_symbol,
-                direction="NONE",
-                decision=SignalDecision.WAIT,
-                score=0.0,
-                confidence=0.0,
-                strategy_name="none",
-                entry_price=None,
-                sl_price=None,
-                tp1_price=None,
-                tp2_price=None,
-                risk_reward=None,
-                timeframe="H1",
-                score_breakdown={},
-                evidence=context,
-                reason=reason,
-                mode=mode.value,
-                created_at=now_iso,
-            )
-
-        chosen_group = active_results
-        lead = max(chosen_group, key=lambda r: r.confidence)
-        direction = lead.direction
-        agreeing_names = [r.strategy_name for r in chosen_group]
-
-        # Mandatory safety checks before/alongside scoring
-        safety_failures: list[str] = []
-        if snapshot.is_stale or not snapshot.market_open:
-            safety_failures.append("Stale market data or market closed")
-        if news_blackout[0]:
-            safety_failures.append(news_blackout[1] or "Economic news blackout active")
-        if mtf.overall_condition == MarketCondition.ABNORMAL_VOLATILITY:
-            safety_failures.append("Abnormal volatility condition detected")
-
-        if defn.is_gold and gold_report is not None:
-            if not gold_report.session_tradable:
-                safety_failures.append(f"Gold session {gold_report.session_name} is restricted")
-            if not gold_report.spread_acceptable:
-                safety_failures.append(f"Gold spread ${gold_report.spread_dollars:.3f} exceeds limit")
-            if gold_report.atr_regime == "ABNORMAL_SPIKE":
-                safety_failures.append("Gold ATR volatility spike")
-
-        # Entry confirmation on M5/M1
-        entry_conf: EntryConfirmationResult = self.entry_confirmer.confirm(direction, defn, mtf, snapshot)
-        pullback = confirmed_m5_pullback(mtf, direction, now)
-        if not entry_conf.spread_ok:
-            safety_failures.append("; ".join(entry_conf.reasons))
-
-        # SL/TP calculation
-        instrument_floor = max(min_risk_reward, gold_report.min_rr_required if gold_report else min_risk_reward)
-        plan_inputs = dict(
-            direction=direction,
-            entry_price=entry_conf.entry_price,
-            strategy=lead,
-            mtf=mtf,
-            spec=snapshot.spec,
-            respect_invalidation=lead.strategy_name in new_engine_names,
-            gold_sl_buffer=gold_report.sl_buffer_dollars if gold_report else None,
-            fundamentals=fundamental_ctx,
-            discovery_bid=snapshot.tick.bid,
-        )
-        sl_tp: SLTPPlan = self.sl_tp_calculator.calculate(
-            **plan_inputs, min_risk_reward=instrument_floor,
-        )
-
-        confirmation_pending = "WAIT: Closed M5 pullback and reclaim pending."
-        support = evidence[direction]
-        is_countertrend = support["counter"]
-        if is_countertrend and not self.settings.allow_countertrend:
-            safety_failures.append(f"Countertrend {direction} disabled by settings")
-
-        h1 = mtf.timeframes.get("H1") or next(iter(mtf.timeframes.values()))
-        # Fundamental conflict check
-        expected_fund = "BULLISH" if direction == "BUY" else "BEARISH"
-        fund_conflicts = fundamental_ctx.has_data and fundamental_ctx.outlook in ("BULLISH", "BEARISH") and fundamental_ctx.outlook != expected_fund
-
-        # --- Explainable 100-Point Scoring ---
-        # 1. Higher-timeframe alignment (15)
-        s_htf = w.higher_timeframe_alignment * min(1., .5 + margin / 24)
-
-        # 2. Market structure (15)
-        struct_pts = .35 + .1 * len(support["structure"]) + .25 * bool(support["shifts"])
-        s_struct = w.market_structure * min(1.0, struct_pts)
-
-        # 3. Strategy confirmation (15) - capped diminishing bonus so multiple strategies don't double-count excessively
-        strat_factor = min(1.0, lead.confidence * 0.75 + min(2, len(chosen_group) - 1) * 0.12)
-        s_strat = w.strategy_confirmation * max(0.0, strat_factor)
-
-        # 4. Entry confirmation (15)
-        s_entry = w.entry_confirmation * entry_conf.score_ratio
-
-        # 5. Momentum and volatility (10)
-        mom_ok = len(support["momentum"]) >= 2
-        vol_ok = 0.6 <= h1.indicators.atr_ratio <= 2.0
-        s_mom = w.momentum_volatility * ((0.6 if mom_ok else 0.2) + (0.4 if vol_ok else 0.1))
-
-        # 6. Fundamental alignment (10)
-        if not fundamental_ctx.has_data:
-            s_fund = w.fundamental_alignment * 0.3  # Unavailable is NOT neutral-full-credit
-        elif fundamental_ctx.outlook == expected_fund:
-            s_fund = w.fundamental_alignment * (0.7 + 0.3 * abs(fundamental_ctx.bias_score))
-        elif fundamental_ctx.outlook == "NEUTRAL":
-            s_fund = w.fundamental_alignment * 0.55
-        else:
-            s_fund = w.fundamental_alignment * 0.1
-
-        # 7. News quality and impact (10)
-        if not fundamental_ctx.has_data:
-            s_news = w.news_quality_impact * 0.25
-        elif fund_conflicts:
-            s_news = w.news_quality_impact * 0.20
-        else:
-            s_news = w.news_quality_impact * max(0.4, fundamental_ctx.news_quality_score)
-
-        # 8. Currency strength / Gold macro context (5)
-        if defn.is_gold and gold_report is not None:
-            cs_align = 0.85 if gold_report.macro_bias == expected_fund else (0.5 if gold_report.macro_bias == "NEUTRAL" else 0.2)
-            s_cs = w.currency_strength * cs_align
-        else:
-            cs_aligned = (direction == "BUY" and currency_strength_diff > 0.1) or (direction == "SELL" and currency_strength_diff < -0.1)
-            s_cs = w.currency_strength * (0.9 if cs_aligned else (0.5 if abs(currency_strength_diff) <= 0.1 else 0.15))
-
-        # 9. Risk/Reward quality (5)
-        if sl_tp.valid:
-            rr_factor = min(1.0, 0.6 + max(0.0, sl_tp.risk_reward - min_risk_reward) * 0.25)
-        else:
-            rr_factor = 0.0
-        s_rr = w.risk_reward_quality * rr_factor
-
-        breakdown = {
-            "higher_timeframe_alignment": round(s_htf, 2),
-            "market_structure": round(s_struct, 2),
-            "strategy_confirmation": round(s_strat, 2),
-            "entry_confirmation": round(s_entry, 2),
-            "momentum_volatility": round(s_mom, 2),
-            "fundamental_alignment": round(s_fund, 2),
-            "news_quality_impact": round(s_news, 2),
-            "currency_strength": round(s_cs, 2),
-            "risk_reward_quality": round(s_rr, 2),
-        }
-        total_score = round(min(100.0, sum(breakdown.values())), 2)
-        threshold = self.settings.countertrend_min_score if (is_countertrend or fund_conflicts) else self.settings.min_signal_score
-        if not sl_tp.valid:
-            safety_failures.append(sl_tp.reason)
-
-        # Decision classification
-        if safety_failures:
-            decision = SignalDecision.REJECT
-            reason = "REJECTED: " + "; ".join(safety_failures)
-        elif pullback is None:
-            decision = SignalDecision.WAIT
-            reason = confirmation_pending
-        elif not pullback_still_confirmed(direction, snapshot.tick.bid, pullback.level):
-            decision = SignalDecision.WAIT
-            reason = "WAIT: Current bid has lost the M5 reclaim level."
-        elif not entry_conf.confirmed:
-            decision = SignalDecision.WAIT
-            reason = "WAIT: " + "; ".join(entry_conf.reasons)
-        elif defn.is_gold and gold_report is not None and not gold_report.price_action_confirmed:
-            decision = SignalDecision.WAIT
-            reason = "WAIT: Gold price-action confirmation pending."
-        elif total_score < threshold:
-            decision = SignalDecision.WAIT
-            reason = f"WAIT: Score {total_score:.1f}/100 below threshold {threshold:.1f} ({'countertrend/fundamental-conflict' if (is_countertrend or fund_conflicts) else 'standard'})."
-        else:
-            decision = SignalDecision.BUY if direction == "BUY" else SignalDecision.SELL
-            reason = (
-                f"APPROVED {decision.value} ({total_score:.1f}/100 >= {threshold:.1f}) via {lead.strategy_name} "
-                f"[strategies={','.join(agreeing_names)}; HTF={mtf.htf_bias}; Fund={fundamental_ctx.outlook}; R:R={sl_tp.risk_reward:.2f}]"
-            )
-
-        evidence = {
-            "agreeing_strategies": agreeing_names,
-            "opposing_strategies": [],
-            "lead_evidence": lead.evidence,
-            "original_entry_zone": lead.entry_zone,
-            "entry_atr": mtf.timeframes["M5"].indicators.atr_14 if "M5" in mtf.timeframes else None,
-            "position_thesis": entry_thesis(lead, mtf),
-            "approval_threshold": threshold,
-            "candidate_evidence": {r.strategy_name: r.evidence for r in chosen_group},
-            **context,
-            "entry_bias": mtf.entry_bias,
-            "market_condition": mtf.overall_condition.value,
-            "fundamental_summary": fundamental_ctx.summary,
-            "fundamental_conflict": fund_conflicts,
-            "currency_strength_diff": currency_strength_diff,
-            "entry_reasons": entry_conf.reasons,
-            "m5_pullback_confirmation_bar": pullback.bar_open if pullback else None,
-            "m5_pullback_reclaim_level": pullback.level if pullback else None,
-            "gold_report": gold_report.__dict__ if gold_report else None,
-            "score_breakdown": breakdown,
-            "safety_failures": safety_failures,
-            "structural_target_basis": sl_tp.target_basis,
-            "structural_bracket": sl_tp.diagnostics,
-            "minimum_target_rr": instrument_floor,
-        }
-
-        return UnifiedSignal(
-            signal_id=sig_id,
-            canonical_symbol=defn.canonical,
-            broker_symbol=snapshot.broker_symbol,
-            direction=direction,
-            decision=decision,
-            score=total_score,
-            confidence=round(total_score / 100.0, 3),
-            strategy_name=lead.strategy_name,
-            entry_price=entry_conf.entry_price,
-            sl_price=sl_tp.sl_price if sl_tp.valid else None,
-            tp1_price=sl_tp.tp1_price if sl_tp.valid else None,
-            tp2_price=sl_tp.tp2_price if sl_tp.valid else None,
-            risk_reward=sl_tp.risk_reward if sl_tp.valid else None,
-            timeframe=lead.timeframe,
-            score_breakdown=breakdown,
-            evidence=evidence,
-            reason=reason,
-            mode=mode.value,
-            created_at=now_iso,
-            agreeing_strategies=agreeing_names,
-        )
+        return UnifiedSignal(**base, direction="NONE", decision=SignalDecision.WAIT, score=0., confidence=0.,
+                             strategy_name="none", entry_price=None, sl_price=None, tp1_price=None, tp2_price=None,
+                             risk_reward=None, timeframe="H1", score_breakdown={}, evidence={}, reason=reason)

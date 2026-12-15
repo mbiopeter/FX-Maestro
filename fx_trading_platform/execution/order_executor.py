@@ -21,6 +21,7 @@ from fx_trading_platform.mt5.symbol_mapper import MappedSymbol
 from fx_trading_platform.risk_management.risk_manager import PortfolioRiskManager
 from fx_trading_platform.signals.entry_confirmation import excessive_drift, pullback_still_confirmed
 from fx_trading_platform.signals.sl_tp_calculator import entry_reward_to_risk
+from fx_trading_platform.signals.strategy_entry import executable_bracket
 from fx_trading_platform.signals.signal_engine import SignalDecision, UnifiedSignal
 
 logger = logging.getLogger("fx_trading_platform.execution")
@@ -231,6 +232,26 @@ class OrderExecutor:
             created = created.replace(tzinfo=timezone.utc)
         if now > created + timedelta(seconds=self.settings.execution.signal_max_age_seconds):
             raise EntryBlocked("SIGNAL_EXPIRED", "Signal expired before execution")
+        setup = signal.evidence.get("strategy_setup")
+        if setup:
+            observed = max(now, snapshot.tick.time) if snapshot else now
+            if observed >= datetime.fromisoformat(setup["expires_at"]):
+                raise EntryBlocked("SETUP_EXPIRED", "Strategy confirmation expired")
+            if snapshot:
+                side = 1 if signal.direction == "BUY" else -1
+                quote = snapshot.tick.bid if side > 0 else snapshot.tick.ask
+                if side * (quote - setup["invalidation"]) <= 0:
+                    raise EntryBlocked("SETUP_INVALIDATED", "Quote has breached the strategy invalidation level")
+                if setup.get("reclaim") is not None and side * (snapshot.tick.bid - setup["reclaim"]) <= 0:
+                    raise EntryBlocked("SETUP_INVALIDATED", "Current bid has lost strategy confirmation")
+                _, _, failure = executable_bracket(
+                    snapshot, signal.direction, signal.sl_price, signal.tp1_price, self.settings.risk,
+                    self.settings.signals.strategy_rules, setup,
+                    max(self.settings.risk.min_risk_reward, signal.evidence["minimum_target_rr"]),
+                )
+                if failure:
+                    raise EntryBlocked("STRATEGY_BRACKET", failure)
+            return
         reclaim = signal.evidence.get("m5_pullback_reclaim_level")
         if reclaim is None:
             return
@@ -403,7 +424,7 @@ class OrderExecutor:
                 except (ConnectionError, TimeoutError) as exc:
                     raise EntryBlocked("STRUCTURE_DATA_UNAVAILABLE", str(exc), retryable=True) from exc
                 audit["setup_revalidated"] = True
-            elif signal.evidence.get("m5_pullback_reclaim_level") is not None:
+            elif signal.evidence.get("m5_pullback_reclaim_level") is not None or signal.evidence.get("strategy_setup"):
                 raise EntryBlocked("SETUP_CONTEXT_UNAVAILABLE", "Fresh strategy validation is unavailable")
 
         intended_entry = signal.entry_price
@@ -422,7 +443,14 @@ class OrderExecutor:
             (signal.evidence.get("gold_report") or {}).get("min_rr_required") or 0.,
         )
         tp_price = spec.normalize_price(signal.tp1_price)
-        ratio = entry_reward_to_risk(side, live_entry, quote, sl_price, tp_price, spec)
+        setup = signal.evidence.get("strategy_setup")
+        if setup:
+            _, ratio, failure = executable_bracket(snapshot, signal.direction, sl_price, tp_price,
+                                                    self.settings.risk, self.settings.signals.strategy_rules, setup, minimum)
+            if failure:
+                raise EntryBlocked("INVALID_BRACKET", failure)
+        else:
+            ratio = entry_reward_to_risk(side, live_entry, quote, sl_price, tp_price, spec)
         audit.update(reward_to_risk=ratio, minimum_reward_to_risk=minimum)
         if ratio + 1e-6 < minimum:
             raise EntryBlocked("INVALID_BRACKET", "Structural bracket fails broker distance or minimum reward-to-risk at the current quote")

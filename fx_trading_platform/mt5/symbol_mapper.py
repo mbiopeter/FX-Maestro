@@ -1,23 +1,16 @@
-"""Broker symbol discovery and canonical-to-broker mapping."""
+"""Discover eligible economic instruments across the entire broker catalogue."""
 
 from __future__ import annotations
 
 import logging
-import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
 
-from fx_trading_platform.config.instruments import (
-    ALL_CANONICAL_INSTRUMENTS,
-    InstrumentDefinition,
-    get_default_instruments,
-)
+from fx_trading_platform.config.instruments import InstrumentDefinition, classify_instrument
 from fx_trading_platform.mt5.client import MT5Client
 from fx_trading_platform.mt5.models import SymbolSpec
 
-logger = logging.getLogger("fx_trading_platform.mt5.symbol_mapper")
-
-# Known common broker suffixes ordered by preference when exact match isn't present
-COMMON_SUFFIXES: tuple[str, ...] = ("", "m", ".a", ".pro", ".raw", ".ecn", "_ecn", "c", "i", ".i", "+")
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -28,83 +21,74 @@ class MappedSymbol:
 
 
 class SymbolMapper:
-    """Discovers broker symbols and resolves canonical pairs/metals to valid broker specs."""
-
     def __init__(self, mt5_client: MT5Client) -> None:
         self._client = mt5_client
         self._mapped: dict[str, MappedSymbol] = {}
-        self._broker_to_canonical: dict[str, str] = {}
+        self._aliases: dict[str, MappedSymbol] = {}
+        self._identity = None
+        self._refresh_at = None
 
     @property
     def mapped_symbols(self) -> dict[str, MappedSymbol]:
         return dict(self._mapped)
 
-    def discover(self, include_exotics: bool = False, *, select_symbols: bool = True) -> dict[str, MappedSymbol]:
-        """Discover and cache broker symbols and their specifications."""
-        broker_symbols = self._client.list_broker_symbols()
-        if not broker_symbols:
-            logger.warning("No broker symbols returned by MT5.")
-            return {}
-
-        self._mapped.clear()
-        self._broker_to_canonical.clear()
-
-        definitions = get_default_instruments(include_exotics=include_exotics)
-        for defn in definitions:
-            matched = self._match_broker_symbol(defn, broker_symbols)
-            if not matched:
-                logger.debug("Instrument %s not available on broker.", defn.canonical)
+    def discover(self, *, select_symbols=True, now=None) -> dict[str, MappedSymbol]:
+        now = now or datetime.now(timezone.utc)
+        acct = self._client.get_account_info()
+        identity = (acct.login, acct.server, self._client.connection_generation) if acct else None
+        all_symbols = self._client.list_broker_symbols()
+        if not all_symbols:
+            if identity != self._identity:
+                self._mapped, self._aliases = {}, {}
+            return self.mapped_symbols
+        primary, aliases, priorities = {}, {}, {}
+        for name in all_symbols:
+            spec = self._client.get_symbol_spec(name, select_symbol=False)
+            if spec is None:
                 continue
-            spec = self._client.get_symbol_spec(matched, canonical_symbol=defn.canonical, select_symbol=select_symbols)
-            if spec is None or not spec.is_valid():
-                logger.warning("Invalid or unavailable specification for %s (%s).", defn.canonical, matched)
+            definition = classify_instrument(spec.currency_base, spec.currency_profit, spec.trade_calc_mode)
+            if definition is None:
                 continue
-            mapped = MappedSymbol(definition=defn, broker_symbol=matched, spec=spec)
-            self._mapped[defn.canonical] = mapped
-            self._broker_to_canonical[matched] = defn.canonical
+            canonical = definition.canonical
+            if select_symbols and spec.trade_mode in (1, 2, 4):
+                if not self._client.select_symbol(name):
+                    continue
+                spec = self._client.get_symbol_spec(name, select_symbol=False) or spec
+            if not spec.is_valid():
+                continue
+            mapped = MappedSymbol(definition, name, replace(spec, canonical_symbol=canonical))
+            aliases[name.upper()] = mapped
+            if spec.trade_mode not in (1, 2, 4):
+                continue
+            tick = self._client.get_tick(name) if select_symbols else None
+            fresh = tick is not None and -5 <= (now - tick.time).total_seconds() <= 60
+            # One execution venue per economic pair, selected again at every refresh.
+            quoted_spread = tick.spread_price if fresh else spec.spread * spec.point
+            priority = (not fresh, spec.trade_mode != 4, quoted_spread, name.upper() != canonical, name)
+            if canonical not in priorities or priority < priorities[canonical]:
+                primary[canonical], priorities[canonical] = mapped, priority
+        self._mapped, self._aliases = primary, aliases
+        self._identity, self._refresh_at = identity, now
+        logger.info("Broker catalogue contains %d aliases across %d entry instruments", len(aliases), len(primary))
+        return self.mapped_symbols
 
-        logger.info(
-            "Symbol discovery complete: %d/%d configured instruments mapped (Gold=%s).",
-            len(self._mapped),
-            len(definitions),
-            self._mapped["XAUUSD"].broker_symbol if "XAUUSD" in self._mapped else "UNAVAILABLE",
-        )
-        return dict(self._mapped)
+    def refresh(self, account, now, interval_seconds):
+        identity = (account.login, account.server, self._client.connection_generation)
+        if (identity != self._identity or self._refresh_at is None or now < self._refresh_at
+                or now - self._refresh_at >= timedelta(seconds=interval_seconds)):
+            self.discover(now=now)
 
     def get(self, canonical_or_broker: str) -> MappedSymbol | None:
         key = canonical_or_broker.upper()
-        if key in self._mapped:
-            return self._mapped[key]
-        canonical = self._broker_to_canonical.get(canonical_or_broker)
-        if canonical:
-            return self._mapped.get(canonical)
-        return None
+        return self._aliases.get(key) or self._mapped.get(key)
 
     def to_canonical(self, broker_symbol: str) -> str:
-        if broker_symbol in self._broker_to_canonical:
-            return self._broker_to_canonical[broker_symbol]
-        cleaned = re.sub(r"[^A-Z]", "", broker_symbol.upper())
-        for canonical in ALL_CANONICAL_INSTRUMENTS:
-            if cleaned.startswith(canonical) or cleaned.endswith(canonical):
-                return canonical
+        mapped = self.get(broker_symbol)
+        if mapped:
+            return mapped.definition.canonical
+        spec = self._client.get_symbol_spec(broker_symbol, select_symbol=False)
+        if spec:
+            definition = classify_instrument(spec.currency_base, spec.currency_profit, spec.trade_calc_mode)
+            if definition:
+                return definition.canonical
         return broker_symbol
-
-    def _match_broker_symbol(self, defn: InstrumentDefinition, broker_symbols: list[str]) -> str | None:
-        candidates = (defn.canonical,) + defn.aliases
-        upper_lookup = {s.upper(): s for s in broker_symbols}
-
-        # 1. Exact or standard suffix match (avoids selecting XAUUSD247m over XAUUSDm)
-        for base in candidates:
-            for suffix in COMMON_SUFFIXES:
-                probe = f"{base}{suffix}".upper()
-                if probe in upper_lookup:
-                    return upper_lookup[probe]
-
-        # 2. Prefix/suffix regex fallback (e.g. mEURUSD, EURUSD.s, XAUUSD_micro)
-        for base in candidates:
-            pattern = re.compile(rf"^[A-Z]{{0,2}}{re.escape(base)}(?:[._-]?[A-Z]{{1,5}})?$", re.IGNORECASE)
-            matches = sorted((s for s in broker_symbols if pattern.match(s)), key=len)
-            if matches:
-                return matches[0]
-
-        return None

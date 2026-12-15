@@ -21,6 +21,7 @@ from fx_trading_platform.config import AppSettings, TradingMode, load_settings
 from fx_trading_platform.config.settings import apply_analysis_configuration
 from fx_trading_platform.config.logging_config import configure_logging
 from fx_trading_platform.currency_strength import CurrencyStrengthEngine
+from fx_trading_platform.currency_strength.relative_momentum import market_strength
 from fx_trading_platform.database import TradingRepository
 from fx_trading_platform.economic_calendar import EconomicCalendarService
 from fx_trading_platform.execution import OrderExecutor
@@ -29,6 +30,7 @@ from fx_trading_platform.financial_engineering.director import FinancialAnalysis
 from fx_trading_platform.financial_engineering.experience import (
     decision_context, entry_experience, learn_setups, policy_version, similar_experience,
 )
+from fx_trading_platform.financial_engineering.quantitative import session_at
 from fx_trading_platform.financial_engineering.reviews import review_trade
 from fx_trading_platform.fundamental_analysis import FundamentalAnalysisEngine
 from fx_trading_platform.gold_analysis import GoldAnalysisEngine
@@ -205,10 +207,11 @@ class TradingOrchestrator:
         if not self.repository.bind_ledger(self.settings.trading_mode.value, account):
             self.mt5_client.last_error_msg = "Ledger bound to another broker account"
             return False
-        self.symbol_mapper.discover(include_exotics=self.settings.enable_exotic_pairs)
+        self.symbol_mapper.discover()
         self.executor.reconcile_entry(account)
         self.position_monitor.reconcile(manage=False)
         self._review_closed_trades(datetime.now(timezone.utc))
+        self.news_service.instruments = {key: value.definition for key, value in self.symbol_mapper.mapped_symbols.items()}
         self.refresh_intelligence()
         if persist_control_state:
             self._persist_control_state()
@@ -512,8 +515,17 @@ class TradingOrchestrator:
             self._last_cycle = summary
             return summary
 
-        if not self.symbol_mapper.mapped_symbols:
-            self.symbol_mapper.discover(include_exotics=self.settings.enable_exotic_pairs)
+        previous_map = self.symbol_mapper.mapped_symbols
+        self.symbol_mapper.refresh(acct, ref_now, self.settings.discovery_refresh_seconds)
+        current_map = self.symbol_mapper.mapped_symbols
+        for symbol, before in previous_map.items():
+            after = current_map.get(symbol)
+            if after is None or after.broker_symbol != before.broker_symbol:
+                for cache in (self._latest_dfs, self._latest_mtf, self._latest_snapshots, self._latest_signals):
+                    cache.pop(symbol, None)
+        if self.stream:
+            self.stream.symbols = frozenset(item.broker_symbol for item in current_map.values())
+        self.news_service.instruments = {key: value.definition for key, value in current_map.items()}
 
         self.reload_analysis_settings()
         daily_dd, max_dd = self.risk_manager.update_equity_baselines(acct, ref_now)
@@ -588,10 +600,12 @@ class TradingOrchestrator:
             if mapped is None:
                 continue
             try:
-                snap = self.market_data.get_live_snapshot(mapped, now_utc=ref_now)
+                snap = self.market_data.get_live_snapshot(mapped, now_utc=datetime.now(timezone.utc) if scheduled else ref_now)
                 if snap is None:
                     continue
                 self._latest_snapshots[sym] = snap
+                if (snap.is_stale or not snap.market_open) and not any(p.symbol == mapped.broker_symbol for p in bot_pos):
+                    continue
 
                 dfs_by_tf = self._entry_frames(mapped, ref_now)
                 if "H1" not in dfs_by_tf:
@@ -631,7 +645,11 @@ class TradingOrchestrator:
         self._latest_news_headlines = [f"[{a['source']}] {a['title']}" for a in active_news[:5]]
         econ_events = self.repository.get_economic_events(limit=200)
         fund_outlooks = self.fundamental_engine.analyze_currencies(active_news, econ_events, has_news_coverage=has_news, persist=True)
-        strength_map = self.strength_engine.compute(self._latest_mtf, fund_outlooks, persist=True)
+        strength_map = self.strength_engine.compute(
+            {symbol: self._latest_mtf[symbol] for symbol in fresh_analysis}, fund_outlooks, persist=True,
+        )
+        relative = market_strength(mapped_items, {symbol: self._latest_dfs[symbol] for symbol in fresh_analysis},
+                                   ref_now, self.settings.signals.strategy_rules)
         try:
             macro_observations = self.financial_director.macro.collect(active_news, econ_events, ref_now)
         except Exception:
@@ -643,12 +661,22 @@ class TradingOrchestrator:
         mode_lessons = {}
         quantitative_rows = []
         calibration = None
+        history_by_market = {}
         try:
             quantitative_rows = self.repository.get_quantitative_observations(
                 mode, ref_now, policy=version, account=(acct.login, acct.server),
             )
             cohorts = self.financial_director.quantitative.edge.cohorts(quantitative_rows, ref_now, mode)
             mode_lessons = learn_setups(quantitative_rows, ref_now, (mode,))
+            for (dimension, label), edge in cohorts.items():
+                if dimension != "full setup cohort" or not edge.expectancy_interval_95:
+                    continue
+                strategy, symbol, timeframe, regime, session, direction = label.split(" · ")
+                lo, hi = edge.expectancy_interval_95
+                if edge.mean_r is not None and (lo > 0 or hi < 0):
+                    history_by_market.setdefault((symbol, regime, session), {})[
+                        strategy, timeframe, direction
+                    ] = max(-2., min(2., edge.mean_r * 2))
         except Exception:
             logger.exception("Could not load advisory quantitative history")
             cohorts = {}
@@ -676,7 +704,10 @@ class TradingOrchestrator:
             defn = mapped.definition
             evaluate = partial(
                 self._evaluate_entry, mapped, strength_map=strength_map, fund_outlooks=fund_outlooks,
-                active_news=active_news, has_news=has_news,
+                active_news=active_news, has_news=has_news, relative_strength=relative.get(sym, {}),
+                strategy_history=history_by_market.get((
+                    sym, self.financial_director.structure.regimes.evaluate(mtf).primary, session_at(ref_now),
+                ), {}),
             )
             sig, fund_ctx, gold_report, cs_diff, blackout = evaluate(snap, mtf, ref_now)
             self._latest_fund_summaries[sym] = fund_ctx.summary
@@ -686,7 +717,7 @@ class TradingOrchestrator:
                 and abs(fund_ctx.bias_score) >= 0.35 else None,
             )
             position_context[sym] = PositionContext(mtf, management_context[sym][1], management_context[sym][0],
-                                                    blackout[0], fund_ctx.summary)
+                                                    blackout[0], fund_ctx.summary, relative_strength=relative.get(sym, {}))
             self._latest_signals[sym] = sig
             signals_gen += 1
             try:
@@ -782,20 +813,15 @@ class TradingOrchestrator:
             )
 
         holdings = [(self.symbol_mapper.to_canonical(p.symbol), p.direction) for p in portfolio]
+        relevant = {sym for sym, _ in holdings} | {item[1] for item in candidates}
         correlations = aligned_correlations(
-            {sym: self._latest_dfs[sym]["H1"] for sym in fresh_analysis}, ref_now,
+            {sym: self._latest_dfs[sym]["H1"] for sym in relevant & fresh_analysis}, ref_now,
         ) if candidates and (holdings or len(candidates) > 1) else {}
         for rank, sym, sig, mapped, snap, evaluate in sorted(candidates, key=lambda item: item[0]):
             conflict = redundant_exposure(sig, holdings, correlations)
             if conflict:
                 if sym in financial_analyses:
                     financial_analyses[sym] = replace(financial_analyses[sym], execution_outcome=conflict)
-                continue
-            if len(candidates) > 1 and rank[0]:
-                if sym in financial_analyses:
-                    financial_analyses[sym] = replace(
-                        financial_analyses[sym], execution_outcome="WAIT for same-ledger evidence before competing for capital"
-                    )
                 continue
             self.notifier.notify(
                 f"Signal: {sig.canonical_symbol} {sig.decision.value}",
@@ -854,7 +880,7 @@ class TradingOrchestrator:
         summary = CycleSummary(
             timestamp=ref_now.strftime("%Y-%m-%dT%H:%M:%SZ"),
             mt5_connected=True,
-            instruments_scanned=len(self._latest_mtf),
+            instruments_scanned=len(fresh_analysis),
             signals_generated=signals_gen,
             actionable_signals=actionable,
             trades_executed=executed,
@@ -868,7 +894,15 @@ class TradingOrchestrator:
         frames = {}
         cached = self._latest_dfs.get(mapped.definition.canonical, {})
         for timeframe in self.settings.signals.timeframes:
-            bars = 260 if timeframe in ("D1", "H4", "H1") else 180
+            rules = self.settings.signals.strategy_rules
+            if timeframe == "W1":
+                bars = 60
+            elif timeframe == "D1":
+                bars = max(260, max(rules.momentum_horizons) + 2)
+            elif timeframe in ("H4", "H1", "M30"):
+                bars = max(220, max(rules.trend_emas) + 5)
+            else:
+                bars = max(120, max(rules.scalp_emas) + 5)
             duration = TIMEFRAME_SECONDS[timeframe]
             frame = cached.get(timeframe)
             if (frame is None or (refresh_entry and timeframe in ("M5", "M1"))
@@ -878,7 +912,7 @@ class TradingOrchestrator:
                 frames[timeframe] = frame
         return frames
 
-    def _evaluate_entry(self, mapped, snap, mtf, now, *, strength_map, fund_outlooks, active_news, has_news):
+    def _evaluate_entry(self, mapped, snap, mtf, now, *, strength_map, fund_outlooks, active_news, has_news, relative_strength=None, strategy_history=None):
         defn = mapped.definition
         gold_report = None
         if defn.is_gold:
@@ -914,13 +948,18 @@ class TradingOrchestrator:
             min_risk_reward=self.settings.risk.min_risk_reward,
             mode=self.settings.trading_mode,
             now_utc=now,
+            relative_strength=relative_strength,
+            risk_settings=self.settings.risk,
+            strategy_history=strategy_history,
         )
         return sig, fund_ctx, gold_report, cs_diff, blackout
 
     def _revalidate_entry(self, mapped, evaluate, mode_lessons, original, snapshot, now):
         frames = self._entry_frames(mapped, now, refresh_entry=True)
         initial = self._latest_mtf[mapped.definition.canonical]
-        for timeframe in ("H1", "M5", "M1"):
+        setup = original.evidence.get("strategy_setup")
+        timeframes = (original.timeframe, setup["confirmation_tf"]) if setup else ("H1", "M5", "M1")
+        for timeframe in set(timeframes):
             if timeframe not in initial.timeframes:
                 continue
             frame = frames.get(timeframe)
@@ -933,6 +972,8 @@ class TradingOrchestrator:
         refreshed, *_ = evaluate(snapshot, mtf, now)
         if refreshed.decision != original.decision or refreshed.strategy_name != original.strategy_name:
             raise EntryBlocked("SETUP_INVALIDATED", f"Original setup failed revalidation: {refreshed.reason}")
+        if setup and refreshed.opportunity_key != original.opportunity_key:
+            raise EntryBlocked("SETUP_CHANGED", "Closed candles identify a different setup")
         keys = ("m5_pullback_confirmation_bar", "m5_pullback_reclaim_level")
         if any(refreshed.evidence.get(key) != original.evidence.get(key) for key in keys):
             raise EntryBlocked("RECLAIM_CHANGED", "Closed M5 candles no longer confirm the original reclaim")
