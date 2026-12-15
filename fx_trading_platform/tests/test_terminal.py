@@ -384,17 +384,18 @@ def test_dashboard_routes_and_live_data(tmp_path, monkeypatch):
     assert orch.position_monitor.management.structure_buffer_atr == 1.2
 
 
-def test_paginated_signals_and_historical_trade_chart(tmp_path, monkeypatch):
+@pytest.mark.parametrize("archive_timeframe", ["H1", "M15", None])
+def test_paginated_signals_and_historical_trade_chart(tmp_path, monkeypatch, archive_timeframe):
     orch = make_orchestrator(AppSettings(base_dir=tmp_path))
     assert orch.initialize()
     monkeypatch.setattr(terminal, "active_orchestrator", orch)
-    now = datetime.now(timezone.utc).replace(microsecond=0)
+    now = datetime.now(timezone.utc).replace(minute=30, second=0, microsecond=0)
     for index in range(16):
         orch.repository.insert_signal({
             "signal_id": f"sig-{index}", "symbol": "EURUSD", "broker_symbol": "EURUSDm",
             "direction": "SELL", "decision": "SELL", "score": 90, "confidence": .9,
             "entry_price": 1.105, "sl_price": 1.11, "tp1_price": 1.095,
-            "strategy_name": "trend_following", "timeframe": "H1",
+            "strategy_name": "trend_following", "timeframe": archive_timeframe or "M15",
             "reason": "Recorded short setup", "created_at": (now - timedelta(minutes=index)).isoformat(),
         })
     orch.repository.insert_trade({
@@ -405,18 +406,25 @@ def test_paginated_signals_and_historical_trade_chart(tmp_path, monkeypatch):
     })
     bars = pd.DataFrame(generate_synthetic_ohlcv("EURUSDm", "H1", count=120, end_time=now + timedelta(hours=10)))
     bars["timestamp"] = pd.to_datetime(bars["time"], utc=True, unit="s")
+    orch.mt5_client._backend.set_rates("EURUSDm", TIMEFRAME_MAP["H1"], bars.to_dict("records"))
     orch.repository.upsert_market_data("EURUSD", "H1", bars)
     assert orch.repository.get_market_data("EURUSD", "H1", through=now)["timestamp"].max() <= now
-    archived = bars.loc[bars["timestamp"] < now].tail(90).to_dict("records")
-    orch.repository.insert_screenshot({
-        "signal_id": "sig-0", "trade_id": "journal-short", "symbol": "EURUSD",
-        "stage": "PRE_EXECUTION", "timeframe": "H1", "file_path": str(tmp_path / "entry.png"),
-        "metadata": {"entry_analysis": {
-            "timeframe": "H1", "candles": archived,
-            "levels": [{"title": "Resistance", "price": 1.109, "color": "#888888"}],
-            "zones": [{"bottom": 1.105, "top": 1.109, "fill": "rgba(255,0,0,.1)"}],
-        }},
-    })
+    intraday = pd.DataFrame(generate_synthetic_ohlcv("EURUSDm", "M15", count=120, end_time=now))
+    intraday["timestamp"] = pd.to_datetime(intraday["time"], utc=True, unit="s")
+    orch.repository.upsert_market_data("EURUSD", "M15", intraday)
+    if archive_timeframe:
+        source = bars if archive_timeframe == "H1" else intraday
+        interval = timedelta(hours=1) if archive_timeframe == "H1" else timedelta(minutes=15)
+        archived = source.loc[source["timestamp"] <= now - interval].tail(90).to_dict("records")
+        orch.repository.insert_screenshot({
+            "signal_id": "sig-0", "trade_id": "journal-short", "symbol": "EURUSD",
+            "stage": "PRE_EXECUTION", "timeframe": archive_timeframe, "file_path": str(tmp_path / "entry.png"),
+            "metadata": {"entry_analysis": {
+                "timeframe": archive_timeframe, "candles": archived,
+                "levels": [{"title": "Resistance", "price": 1.109, "color": "#888888"}],
+                "zones": [{"bottom": 1.105, "top": 1.109, "fill": "rgba(255,0,0,.1)"}],
+            }},
+        })
 
     app = AppTest.from_file(
         Path(__file__).resolve().parents[1] / "dashboard" / "app.py", default_timeout=30,
@@ -437,9 +445,17 @@ def test_paginated_signals_and_historical_trade_chart(tmp_path, monkeypatch):
     figure = json.loads(charts[0].proto.json)
     assert figure["markers"][0]["text"] == "SHORT / SELL"
     assert any(item["title"] == "Planned stop" for item in figure["levels"])
-    assert any(item["title"] == "Resistance" for item in figure["levels"])
-    assert len(figure["candles"]) > 90 and len(figure["emas"]) == 3 and figure["zones"]
-    assert all(len(ema["points"]) == 90 for ema in figure["emas"])
+    assert [candle["time"] for candle in figure["candles"]] == bars.loc[
+        bars["timestamp"] <= now - timedelta(hours=1), "time"
+    ].tolist()
+    if archive_timeframe:
+        assert any(item["title"] == "Resistance" for item in figure["levels"])
+        assert len(figure["emas"]) == 3 and figure["zones"]
+        assert figure["zoneStart"] in {candle["time"] for candle in figure["candles"]}
+        if archive_timeframe == "H1":
+            assert all(len(ema["points"]) == 90 for ema in figure["emas"])
+    else:
+        assert not figure["emas"] and not figure["zones"]
     assert figure["showLayers"] and figure["position"]["entry"] == 1.105
     assert any("Recorded short setup" in item.value for item in app.markdown)
 
@@ -449,7 +465,6 @@ def test_paginated_signals_and_historical_trade_chart(tmp_path, monkeypatch):
         "entry_price": 1.105, "sl_price": 1.106, "tp_price": 1.095, "strategy_name": "trend_following",
         "opened_at": now.isoformat(), "status": "OPEN",
     })
-    orch.mt5_client._backend.set_rates("EURUSDm", TIMEFRAME_MAP["H1"], bars.to_dict("records"))
     app.segmented_control(key="terminal_navigation").set_value("Positions").run()
     assert not app.exception
     position_chart = json.loads(app.get("bidi_component")[0].proto.json)

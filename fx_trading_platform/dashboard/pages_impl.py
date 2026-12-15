@@ -1142,52 +1142,55 @@ def _journal_chart(st: Any, orch: TradingOrchestrator, trade: dict) -> None:
     review_order = {"SIGNAL_DETECTION": 0, "PRE_EXECUTION": 1, "POST_EXECUTION": 2, "POSITION_CLOSURE": 3}
     shots.sort(key=lambda shot: review_order.get(shot["stage"], 4))
     entry_shots = [shot for shot in shots if review_order.get(shot["stage"], 4) <= 2]
-    entry_shot = entry_shots[0] if entry_shots else None
     recorded = None
     for shot in entry_shots:
         archive = _stored_details(shot.get("metadata_json"))
         if isinstance(archive, dict) and archive.get("entry_analysis", {}).get("candles"):
             recorded = archive["entry_analysis"]
             break
-    shot_file = next((shot for shot in shots if Path(shot["file_path"]).is_file()), None)
     anchor_time = pd.to_datetime(trade.get("opened_at"), utc=True, errors="coerce")
-    timeframe = (recorded or entry_shot or signal or {}).get("timeframe", "H1")
+    timeframe = "H1"
+    archived = pd.DataFrame(recorded["candles"] if recorded else [])
+    first_archived = pd.NaT
+    if not archived.empty:
+        archived["timestamp"] = pd.to_datetime(archived["timestamp"], utc=True)
+        first_archived = archived["timestamp"].min()
+        if pd.isna(anchor_time):
+            anchor_time = archived["timestamp"].max()
+
+    bars = pd.DataFrame()
+    if pd.notna(anchor_time):
+        symbol = trade["symbol"]
+        bars = historical_candles(orch, orch.symbol_mapper.get(symbol), symbol, timeframe, anchor_time)
+        bars = orch.market_data.drop_unclosed_bar(bars, timeframe, now_utc=anchor_time.to_pydatetime())
+        if recorded and recorded.get("timeframe") == timeframe:
+            earlier = bars.loc[bars["timestamp"] < first_archived]
+            archived = archived.loc[archived["timestamp"].between(anchor_time - PRICE_HISTORY, anchor_time)]
+            bars = pd.concat([earlier, archived], ignore_index=True)
 
     st.subheader(f'{trade["symbol"]} | Entry Analysis')
-    if recorded and recorded.get("candles"):
-        bars = pd.DataFrame(recorded["candles"])
-        bars["timestamp"] = pd.to_datetime(bars["timestamp"], utc=True)
-        first = bars["timestamp"].min()
-        end = anchor_time if pd.notna(anchor_time) else bars["timestamp"].max()
-        context = historical_candles(orch, orch.symbol_mapper.get(trade["symbol"]), trade["symbol"], timeframe, end)
-        earlier = context.loc[context["timestamp"] < first]
-        if not earlier.empty:
-            bars = pd.concat([earlier, bars], ignore_index=True)
-        bars = bars.loc[bars["timestamp"].between(end - PRICE_HISTORY, end)]
-        st.caption(f"Recorded {timeframe} analysis | Up to 90 days before entry")
+    if not bars.empty:
+        analysis = None
+        if recorded:
+            # Anchor archived overlays to an actual H1 candle.
+            earlier = bars.loc[bars["timestamp"] <= first_archived, "timestamp"]
+            start = earlier.max() if not earlier.empty else bars["timestamp"].min()
+            analysis = {**recorded, "first_timestamp": start}
+        st.caption("H1 candles | Up to 90 days before entry")
         render_price_chart(
-            bars, key=f'journal:{trade["trade_id"]}', height=475,
-            trade=trade, plan=signal or {}, analysis={**recorded, "first_timestamp": first}, show_layers=True,
+            bars, key=f'journal:{trade["trade_id"]}:{timeframe}', height=475,
+            trade=trade, plan=signal or {}, analysis=analysis, show_layers=True,
         )
-    elif shot_file:
-        # Older trades may have only the original image. Prefer it to recreating missing analysis.
-        with chart_panel(st, f'journal_image_{trade["trade_id"]}'):
-            st.image(shot_file["file_path"], caption=f'{shot_file["stage"]} | {_nairobi_time(shot_file["created_at"])}', width="stretch")
-    elif timeframe in TIMEFRAME_SECONDS and pd.notna(anchor_time):
-        bars = historical_candles(
-            orch, orch.symbol_mapper.get(trade["symbol"]), trade["symbol"], timeframe, anchor_time,
-        )
-        bars = orch.market_data.drop_unclosed_bar(bars, timeframe, now_utc=anchor_time.to_pydatetime())
-        if bars.empty:
-            st.caption("No archived chart or historical candles are available for this trade.")
-        else:
-            st.caption("Historical candles and recorded levels | Original analysis overlays unavailable")
-            render_price_chart(
-                bars, key=f'journal:{trade["trade_id"]}', height=475,
-                trade=trade, plan=signal or {}, show_layers=True,
-            )
     else:
-        st.caption("No recorded chart is available for this trade.")
+        st.caption("No H1 candles are available for this trade.")
+        shot_file = next((shot for shot in shots if Path(shot["file_path"]).is_file()), None)
+        if shot_file:
+            with chart_panel(st, f'journal_image_{trade["trade_id"]}'):
+                st.image(
+                    shot_file["file_path"],
+                    caption=f'Original screenshot | {shot_file["stage"]} | {_nairobi_time(shot_file["created_at"])}',
+                    width="stretch",
+                )
 
     _journal_rationale(st, trade, signal, recorded.get("observations") if recorded else None)
 
