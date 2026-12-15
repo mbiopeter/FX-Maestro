@@ -64,7 +64,7 @@ Set the `EXECUTION` JSON object to configure entry refreshes in DEMO and LIVE. T
 | `signal_max_age_seconds` | 1–300 | 300 | Maximum age since approval. The original M5 confirmation can expire sooner |
 | `retry_delay_seconds` | 0–1 | 0.15 | Delay before retrying a temporary failure. A quote refresh starts immediately |
 | `forex_deviation_ticks` | 0–100 | 10 | Maximum movement of either bid or ask from the analyzed quote for FX |
-| `metal_deviation_ticks` | 0–100 | 20 | Maximum movement of either bid or ask from the analyzed quote for metals |
+| `metal_deviation_ticks` | 0–100 | 40 | Maximum movement of either bid or ask from the analyzed quote for metals |
 | `instrument_deviation_ticks` | Canonical symbol → integer 0–100 | `{}` | Per-symbol override in broker trade ticks |
 
 The original M5 ATR can tighten these limits. The existing adverse drift check also applies to the planned entry. A tolerance of zero requires the analyzed quote to hold. See [broker execution](order-execution.md) for preflight and retry behavior.

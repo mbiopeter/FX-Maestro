@@ -46,7 +46,7 @@ class ExecutionSettings(BaseModel):
     signal_max_age_seconds: int = Field(default=300, ge=1, le=300)
     retry_delay_seconds: float = Field(default=0.15, ge=0, le=1)
     forex_deviation_ticks: int = Field(default=10, ge=0, le=100)
-    metal_deviation_ticks: int = Field(default=20, ge=0, le=100)
+    metal_deviation_ticks: int = Field(default=40, ge=0, le=100)
     instrument_deviation_ticks: dict[str, Annotated[int, Field(ge=0, le=100)]] = Field(default_factory=dict)
 
 
