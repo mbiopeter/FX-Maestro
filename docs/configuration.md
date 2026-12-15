@@ -63,7 +63,7 @@ Set the `EXECUTION` JSON object to configure entry refreshes in DEMO and LIVE. T
 | `max_attempts` | 1–5 | 3 | Total attempts per dispatch, including the initial attempt |
 | `signal_max_age_seconds` | 1–300 | 300 | Maximum age since approval. The original M5 confirmation can expire sooner |
 | `retry_delay_seconds` | 0–1 | 0.15 | Delay before retrying a temporary failure. A quote refresh starts immediately |
-| `forex_deviation_ticks` | 0–100 | 10 | Maximum movement of either bid or ask from the analyzed quote for FX |
+| `forex_deviation_ticks` | 0–100 | 40 | Maximum movement of either bid or ask from the analyzed quote for FX |
 | `metal_deviation_ticks` | 0–100 | 40 | Maximum movement of either bid or ask from the analyzed quote for metals |
 | `instrument_deviation_ticks` | Canonical symbol → integer 0–100 | `{}` | Per-symbol override in broker trade ticks |
 

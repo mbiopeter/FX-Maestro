@@ -63,6 +63,7 @@ def attempts(entry):
 
 def test_minor_quote_move_reprices_and_preflights_the_original_setup(entry, monkeypatch):
     orch, broker, mapped, signal = entry
+    signal.evidence["entry_atr"] = .05
     tick = broker._ticks[mapped.broker_symbol]
     checks = []
     sized = []
@@ -94,8 +95,9 @@ def test_minor_quote_move_reprices_and_preflights_the_original_setup(entry, monk
     assert sized[1].risk_reward < sized[0].risk_reward
     assert broker.sent_requests == [checks[1]]
     assert (checks[1]["sl"], checks[1]["tp"]) == (signal.sl_price, signal.tp1_price)
-    assert [request["deviation"] for request in checks] == [10, 9]
+    assert [request["deviation"] for request in checks] == [20, 20]
     first, second = attempts(entry)
+    assert first["preflight_deviation"]["limit_ticks"] == 40
     assert first["reason"] == "QUOTE_REFRESH_REQUIRED"
     assert first["preflight_deviation"]["ask_ticks"] == pytest.approx(1)
     assert second["setup_revalidated"] and second["status"] == "EXECUTED"
