@@ -39,7 +39,7 @@ from fx_trading_platform.fundamental_analysis import FundamentalAnalysisEngine
 from fx_trading_platform.gold_analysis import GoldAnalysisEngine
 from fx_trading_platform.market_data import MarketDataService, MarketSnapshot
 from fx_trading_platform.financial_engineering.shadow import observe, record_dispositions
-from fx_trading_platform.financial_engineering.allocation import aligned_correlations, priority, redundant_exposure
+from fx_trading_platform.financial_engineering.allocation import aligned_correlations, redundant_exposure
 from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
 from fx_trading_platform.mt5 import MT5BackendProtocol, MT5Client, SymbolMapper
 from fx_trading_platform.mt5.models import AccountInfoData
@@ -734,7 +734,7 @@ class TradingOrchestrator:
                 logger.exception("Could not refresh trade score calibration")
         enabled_strategies = tuple(strategy.name for strategy in self.signal_engine.strategies)
 
-        candidates = []
+        holdings = [(self.symbol_mapper.to_canonical(p.symbol), p.direction) for p in portfolio]
         # Unified Signal Generation & Execution
         signals_gen = 0
         actionable = 0
@@ -868,36 +868,19 @@ class TradingOrchestrator:
                         financial_analyses[sym] = replace(financial_analyses[sym], execution_outcome=reason)
                     continue
                 actionable += 1
-                candidates.append((priority(sig, snap, matched, portfolio), sym, sig, mapped, snap, evaluate))
+            else:
+                continue
 
-        management_time = datetime.now(timezone.utc) if scheduled else ref_now
-        if scheduled and int(management_time.timestamp()) // 300 != int(ref_now.timestamp()) // 300:
-            managed = self._poll_positions(management_time)
-        else:
-            managed = self.position_monitor.reconcile(
-                now_utc=management_time, manage=self.status != BotStatus.EMERGENCY_STOPPED, context=management_context,
-                intelligence_context=position_context,
-            )
-
-        holdings = [(self.symbol_mapper.to_canonical(p.symbol), p.direction) for p in portfolio]
-        relevant = {sym for sym, _ in holdings} | {item[1] for item in candidates}
-        correlations = aligned_correlations(
-            {sym: self._latest_dfs[sym]["H1"] for sym in relevant & fresh_analysis}, ref_now,
-        ) if candidates and (holdings or len(candidates) > 1) else {}
-        for rank, sym, sig, mapped, snap, evaluate in sorted(candidates, key=lambda item: item[0]):
+            relevant = {held for held, _ in holdings} | {sym}
+            correlations = aligned_correlations(
+                {name: self._latest_dfs[name]["H1"] for name in relevant & fresh_analysis}, ref_now,
+            ) if holdings else {}
             conflict = redundant_exposure(sig, holdings, correlations)
             if conflict:
                 entry_outcomes["correlated exposure"] += 1
                 if sym in financial_analyses:
                     financial_analyses[sym] = replace(financial_analyses[sym], execution_outcome=conflict)
                 continue
-            self.notifier.notify(
-                f"Signal: {sig.canonical_symbol} {sig.decision.value}",
-                f"Score {sig.score:.1f}/100 | {sig.strategy_name} | Entry {sig.entry_price} | R:R 1:{sig.risk_reward}",
-                "INFO",
-            )
-            self._capture_lifecycle_chart(sig, None, "SIGNAL_DETECTION")
-
             if self.status in (BotStatus.PAUSED, BotStatus.EMERGENCY_STOPPED) or (
                 scheduled and self.status == BotStatus.STOPPED
             ):
@@ -916,6 +899,13 @@ class TradingOrchestrator:
                 revalidate_setup=partial(self._revalidate_entry, mapped, evaluate, mode_lessons),
                 execution_allowed=lambda: not scheduled or self.status == BotStatus.RUNNING,
             )
+            self.notifier.notify(
+                f"Signal: {sig.canonical_symbol} {sig.decision.value}",
+                f"Score {sig.score:.1f}/100 | {sig.strategy_name} | Entry {sig.entry_price} | R:R 1:{sig.risk_reward}",
+                "INFO",
+            )
+            self._capture_lifecycle_chart(sig, None, "SIGNAL_DETECTION")
+
             entry_outcomes["executed" if outcome.executed else outcome.message] += 1
             if outcome.executed:
                 with self.repository.connection() as conn:
@@ -941,6 +931,15 @@ class TradingOrchestrator:
                 )
             else:
                 logger.info("Signal %s not executed: %s", sig.signal_id, outcome.message)
+
+        management_time = datetime.now(timezone.utc) if scheduled else ref_now
+        if scheduled and int(management_time.timestamp()) // 300 != int(ref_now.timestamp()) // 300:
+            managed = self._poll_positions(management_time)
+        else:
+            managed = self.position_monitor.reconcile(
+                now_utc=management_time, manage=self.status != BotStatus.EMERGENCY_STOPPED, context=management_context,
+                intelligence_context=position_context,
+            )
 
         self.latest_financial_analyses = financial_analyses
         try:
