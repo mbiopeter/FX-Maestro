@@ -85,17 +85,23 @@ class MarketDataService:
         bars: int = 300,
         closed_only: bool = True,
         now_utc: datetime | None = None,
+        reuse_closed_cache: bool = False,
     ) -> pd.DataFrame:
         """Fetch incremental OHLCV bars from MT5, cache in SQLite, and return clean DataFrame."""
         tf = timeframe.upper()
         tf_sec = TIMEFRAME_SECONDS[tf]
         latest_cached_iso = self._repo.get_latest_bar_timestamp(mapped.definition.canonical, tf)
+        ref_now = now_utc or datetime.now(timezone.utc)
+        if reuse_closed_cache and closed_only and latest_cached_iso:
+            through = ref_now - timedelta(seconds=tf_sec)
+            cached = self._repo.get_market_data(mapped.definition.canonical, tf, limit=bars, through=through)
+            if len(cached) == bars and timedelta(seconds=tf_sec) <= ref_now - cached.timestamp.iloc[-1] < 2 * timedelta(seconds=tf_sec):
+                return cached
 
         # Determine incremental pull count (at least 5 bars to update latest forming/closed bar, or full `bars`)
         fetch_count = bars + int(closed_only)
         if latest_cached_iso:
             latest_dt = datetime.fromisoformat(latest_cached_iso.replace("Z", "+00:00"))
-            ref_now = now_utc or datetime.now(timezone.utc)
             elapsed_bars = int(max(0, (ref_now - latest_dt).total_seconds()) // tf_sec) + 5
             if elapsed_bars < bars:
                 # Ensure we have enough cached rows first

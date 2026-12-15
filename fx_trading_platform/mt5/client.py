@@ -145,6 +145,7 @@ class MT5Client:
         self._bound_account: tuple[int, str] | None = None
         self._connected = False
         self.connection_generation = 0
+        self._selected_symbols: set[str] = set()
         self.last_error_msg: str | None = None
 
     @property
@@ -214,6 +215,7 @@ class MT5Client:
 
         self._connected = True
         self.connection_generation += 1
+        self._selected_symbols.clear()
         self.last_error_msg = None
         logger.info(
             "Connected to MT5 | server=%s | login=%s | mode=%s | balance=%.2f %s",
@@ -279,13 +281,31 @@ class MT5Client:
         )
 
     def list_broker_symbols(self) -> list[str]:
-        raw_syms = self._backend.symbols_get()
-        if not raw_syms:
-            return []
-        return [str(getattr(s, "name", "")) for s in raw_syms if getattr(s, "name", None)]
+        raw_symbols = self._backend.symbols_get() or ()
+        return [str(raw.name) for raw in raw_symbols if getattr(raw, "name", None)]
+
+    def get_symbol_catalogue(self) -> list[SymbolSpec]:
+        """Read catalogue metadata in one call before selecting entry candidates."""
+        catalogue = []
+        for raw in self._backend.symbols_get() or ():
+            name = getattr(raw, "name", None)
+            if not name:
+                continue
+            if hasattr(raw, "currency_base") and hasattr(raw, "currency_profit"):
+                spec = self._symbol_spec(name, name, raw)
+            else:
+                spec = self.get_symbol_spec(name, select_symbol=False)
+            if spec:
+                catalogue.append(spec)
+        return catalogue
 
     def select_symbol(self, broker_symbol: str) -> bool:
-        return self._backend.symbol_select(broker_symbol, True)
+        selected = self._backend.symbol_select(broker_symbol, True)
+        if selected:
+            self._selected_symbols.add(broker_symbol)
+        else:
+            self._selected_symbols.discard(broker_symbol)
+        return selected
 
     def get_symbol_spec(
         self, broker_symbol: str, canonical_symbol: str | None = None, *, select_symbol: bool = True,
@@ -295,9 +315,13 @@ class MT5Client:
         raw = self._backend.symbol_info(broker_symbol)
         if raw is None:
             return None
+        return self._symbol_spec(broker_symbol, canonical_symbol or broker_symbol, raw)
+
+    @staticmethod
+    def _symbol_spec(broker_symbol: str, canonical_symbol: str, raw: Any) -> SymbolSpec:
         return SymbolSpec(
             broker_symbol=broker_symbol,
-            canonical_symbol=canonical_symbol or broker_symbol,
+            canonical_symbol=canonical_symbol,
             digits=int(getattr(raw, "digits", 5)),
             point=float(getattr(raw, "point", 0.00001)),
             trade_tick_size=float(getattr(raw, "trade_tick_size", getattr(raw, "point", 0.00001))),
@@ -346,8 +370,11 @@ class MT5Client:
         tf_code = TIMEFRAME_MAP.get(timeframe.upper())
         if tf_code is None:
             raise ValueError(f"Unsupported timeframe: {timeframe}")
-        self._backend.symbol_select(broker_symbol, True)
+        if broker_symbol not in self._selected_symbols:
+            self.select_symbol(broker_symbol)
         rates = self._backend.copy_rates_from_pos(broker_symbol, tf_code, start_pos, count)
+        if rates is None:
+            self._selected_symbols.discard(broker_symbol)
         return self._rates_frame(rates)
 
     def get_rates_range(self, broker_symbol: str, timeframe: str, start: datetime, end: datetime) -> pd.DataFrame:

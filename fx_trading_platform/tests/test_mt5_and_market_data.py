@@ -137,3 +137,43 @@ def test_immediate_fill_flags_are_not_order_enums():
     assert client.connect()
     spec = client.get_symbol_spec("EURUSDm")
     assert [replace(spec, filling_mode=flags).immediate_fill for flags in (0, 1, 2, 3)] == [None, 0, 1, 1]
+
+
+def test_discovery_retries_contract_that_is_still_loading():
+    backend = MockMT5Backend()
+    spec = backend._specs["EURUSDm"]
+    tick_value = spec.trade_tick_value
+    spec.trade_tick_value = 0
+    client = MT5Client(MT5Settings(), backend=backend)
+    assert client.connect()
+    mapper = SymbolMapper(client)
+    assert "EURUSD" not in mapper.discover(now=backend._now)
+    assert mapper.last_discovery["excluded"]["contract specification unavailable or invalid"] == 1
+    spec.trade_tick_value = tick_value
+    mapper.refresh(client.get_account_info(), backend._now + timedelta(seconds=30), interval_seconds=900)
+    assert "EURUSD" in mapper.mapped_symbols
+
+
+def test_daily_restart_cache_reuse_requires_current_complete_closed_history(tmp_path, monkeypatch):
+    backend = MockMT5Backend()
+    client = MT5Client(MT5Settings(), backend=backend)
+    assert client.connect()
+    mapped = SymbolMapper(client).discover()["EURUSD"]
+    repo = TradingRepository(tmp_path / "daily.db")
+    data = MarketDataService(client, repo)
+    initial = data.sync_ohlcv(mapped, "D1", bars=30, now_utc=backend._now)
+    assert len(initial) == 30
+    calls = []
+    read = client.get_rates
+
+    def count(*args, **kwargs):
+        calls.append(args[1])
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(client, "get_rates", count)
+    warm = data.sync_ohlcv(mapped, "D1", bars=30, now_utc=backend._now, reuse_closed_cache=True)
+    assert warm.equals(initial)
+    assert calls == []
+    data.sync_ohlcv(mapped, "D1", bars=31, now_utc=backend._now, reuse_closed_cache=True)
+    data.sync_ohlcv(mapped, "D1", bars=30, now_utc=backend._now + timedelta(days=2), reuse_closed_cache=True)
+    assert calls == ["D1", "D1"]

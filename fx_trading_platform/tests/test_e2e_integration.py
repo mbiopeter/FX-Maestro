@@ -139,6 +139,9 @@ def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path, monkeyp
     cycle1 = orch.run_cycle(now_utc=now, instruments_limit=["EURUSD", "GBPUSD", "XAUUSD"])
     assert cycle1.mt5_connected is True
     assert cycle1.instruments_scanned == 3
+    by_strategy = cycle1.diagnostics["strategies"]
+    assert len(by_strategy) == 8
+    assert all(sum(dispositions.values()) == cycle1.signals_generated for dispositions in by_strategy.values())
     assert cycle1.actionable_signals >= 1
     assert cycle1.trades_executed >= 1
 

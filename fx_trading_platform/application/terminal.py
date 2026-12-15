@@ -1,5 +1,6 @@
-"""Own the shared engine and Streamlit server for the Windows terminal launcher."""
+"""Own the shared engine and Streamlit server for the terminal launcher."""
 
+import asyncio
 from pathlib import Path
 
 from fx_trading_platform.application.lease import try_lease
@@ -8,10 +9,31 @@ from fx_trading_platform.config import AppSettings
 from fx_trading_platform.dashboard.theme import streamlit_theme
 
 SCAN_INTERVAL_SECONDS = 240
+BOOT_DASHBOARD_PORT = 8501
 active_orchestrator: TradingOrchestrator | None = None
 
 
-def launch_terminal(settings: AppSettings, *, service: bool = False, follow_mt5_account: bool = False) -> int:
+async def _run_boot_dashboard(app_path: Path, stop_file: Path) -> None:
+    from streamlit.web.server.server import Server
+
+    server = Server(str(app_path), False)
+    await server.start()
+    print(f"FX-Maestro dashboard listening on http://127.0.0.1:{BOOT_DASHBOARD_PORT}", flush=True)
+    stopped = asyncio.ensure_future(server.stopped)
+    try:
+        while not stop_file.exists():
+            done, _ = await asyncio.wait({stopped}, timeout=1)
+            if done:
+                raise RuntimeError("The boot dashboard stopped unexpectedly.")
+    finally:
+        server.stop()
+        await stopped
+
+
+def launch_terminal(
+    settings: AppSettings, *, service: bool = False, follow_mt5_account: bool = False,
+    stop_file: Path | None = None,
+) -> int:
     from streamlit.web import bootstrap
 
     global active_orchestrator
@@ -22,7 +44,7 @@ def launch_terminal(settings: AppSettings, *, service: bool = False, follow_mt5_
         raise RuntimeError("The terminal is already running for this database.")
 
     with lease:
-        if follow_mt5_account:
+        if follow_mt5_account or stop_file is not None:
             settings = settings.model_copy(update={"mt5": settings.mt5.model_copy(update={
                 "login": None, "password": None, "server": None,
             })})
@@ -32,7 +54,13 @@ def launch_terminal(settings: AppSettings, *, service: bool = False, follow_mt5_
         try:
             if not orch.repository.health_check()["ok"]:
                 raise RuntimeError(f"SQLite integrity check failed for {db_path}.")
-            if not orch.start(interval_seconds=SCAN_INTERVAL_SECONDS, follow_mt5_account=follow_mt5_account):
+            if stop_file is not None and stop_file.exists():
+                return 0
+            if not orch.start(
+                interval_seconds=SCAN_INTERVAL_SECONDS,
+                follow_mt5_account=follow_mt5_account,
+                restore_controls=stop_file is not None,
+            ):
                 raise RuntimeError(orch.start_error or "The trading engine failed to start.")
             active_orchestrator = orch
             print(
@@ -54,12 +82,17 @@ def launch_terminal(settings: AppSettings, *, service: bool = False, follow_mt5_
                     server_port=18753,
                     server_baseUrlPath="fx-maestro",
                 )
+            if stop_file is not None:
+                options.update(server_headless=True, server_port=BOOT_DASHBOARD_PORT, server_baseUrlPath="")
             bootstrap.load_config_options(flag_options=options)
-            bootstrap.run(str(app_path), False, [], options)
+            if stop_file is None:
+                bootstrap.run(str(app_path), False, [], options)
+            else:
+                asyncio.run(_run_boot_dashboard(app_path, stop_file))
         finally:
             try:
                 if active_orchestrator is orch:
-                    orch.stop(wait=True)
+                    orch.stop(wait=True, preserve_controls=stop_file is not None)
             finally:
                 active_orchestrator = None
                 orch.mt5_client.disconnect()

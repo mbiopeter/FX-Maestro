@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import logging
 import json
+from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from functools import partial
 from concurrent.futures import ThreadPoolExecutor
 from threading import BoundedSemaphore, Lock
+from time import perf_counter
 from typing import Any
 
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -67,6 +69,7 @@ class CycleSummary:
     trades_executed: int
     closed_trades_detected: int
     errors: list[str] = field(default_factory=list)
+    diagnostics: dict[str, Any] = field(default_factory=dict)
 
 
 class TradingOrchestrator:
@@ -500,6 +503,7 @@ class TradingOrchestrator:
         execution_time: datetime | None = None,
     ) -> CycleSummary:
         errors: list[str] = []
+        started = perf_counter()
 
         if not self.mt5_client.ensure_connected():
             self.notifier.notify("MT5 Disconnected", "Halting new entries; preserving open positions", "CRITICAL")
@@ -515,6 +519,11 @@ class TradingOrchestrator:
             self._last_cycle = summary
             return summary
 
+        self.reload_analysis_settings()
+        daily_dd, max_dd = self.risk_manager.update_equity_baselines(acct, ref_now)
+        self.executor.reconcile_entry(acct)
+        rec = self.position_monitor.reconcile(now_utc=ref_now, manage=False)
+
         previous_map = self.symbol_mapper.mapped_symbols
         self.symbol_mapper.refresh(acct, ref_now, self.settings.discovery_refresh_seconds)
         current_map = self.symbol_mapper.mapped_symbols
@@ -527,10 +536,6 @@ class TradingOrchestrator:
             self.stream.symbols = frozenset(item.broker_symbol for item in current_map.values())
         self.news_service.instruments = {key: value.definition for key, value in current_map.items()}
 
-        self.reload_analysis_settings()
-        daily_dd, max_dd = self.risk_manager.update_equity_baselines(acct, ref_now)
-        self.executor.reconcile_entry(acct)
-        rec = self.position_monitor.reconcile(now_utc=ref_now, manage=False)
 
         # Refresh news & economic calendar periodically
         if (
@@ -593,7 +598,11 @@ class TradingOrchestrator:
 
         # Sync market data & MTF analysis across mapped instruments
         mapped_items = self.symbol_mapper.mapped_symbols
-        target_symbols = instruments_limit or list(mapped_items.keys())
+        target_symbols = instruments_limit or list(mapped_items)
+        data_skips = Counter()
+        frame_coverage = Counter()
+        tick_ages = []
+        held_symbols = {p.symbol for p in bot_pos}
         for sym in target_symbols:
             service_positions()
             mapped = mapped_items.get(sym)
@@ -602,14 +611,19 @@ class TradingOrchestrator:
             try:
                 snap = self.market_data.get_live_snapshot(mapped, now_utc=datetime.now(timezone.utc) if scheduled else ref_now)
                 if snap is None:
+                    data_skips["quote or symbol specification unavailable"] += 1
                     continue
                 self._latest_snapshots[sym] = snap
-                if (snap.is_stale or not snap.market_open) and not any(p.symbol == mapped.broker_symbol for p in bot_pos):
+                if (snap.is_stale or not snap.market_open) and mapped.broker_symbol not in held_symbols:
+                    data_skips["stale quote" if snap.is_stale else "market closed"] += 1
                     continue
+                tick_ages.append(snap.tick_age_seconds)
 
-                dfs_by_tf = self._entry_frames(mapped, ref_now)
+                dfs_by_tf = self._entry_frames(mapped, ref_now, service_positions=service_positions)
                 if "H1" not in dfs_by_tf:
+                    data_skips["insufficient H1 candles"] += 1
                     continue
+                frame_coverage.update(dfs_by_tf.keys())
                 self._latest_dfs[sym] = dfs_by_tf
                 mtf = self.mtf_analyzer.analyze_all(sym, dfs_by_tf)
                 self._latest_mtf[sym] = mtf
@@ -692,6 +706,8 @@ class TradingOrchestrator:
         signals_gen = 0
         actionable = 0
         executed = 0
+        evaluations = defaultdict(Counter)
+        entry_outcomes = Counter()
 
         for sym in target_symbols:
             service_positions()
@@ -701,15 +717,32 @@ class TradingOrchestrator:
             if not (mapped and snap and mtf and sym in fresh_analysis):
                 continue
 
+            decision_at = datetime.now(timezone.utc) if scheduled else ref_now
+            if scheduled and int(decision_at.timestamp()) // 60 != int(ref_now.timestamp()) // 60:
+                snap = self.market_data.get_live_snapshot(mapped, now_utc=decision_at)
+                if snap is None or snap.is_stale or not snap.market_open:
+                    data_skips["current quote unavailable at evaluation"] += 1
+                    continue
+                self._latest_snapshots[sym] = snap
+                frames = self._entry_frames(mapped, decision_at, service_positions=service_positions)
+                if "H1" not in frames:
+                    data_skips["current H1 history unavailable at evaluation"] += 1
+                    continue
+                self._latest_dfs[sym] = frames
+                mtf = self.mtf_analyzer.analyze_all(sym, frames)
+                self._latest_mtf[sym] = mtf
+
             defn = mapped.definition
             evaluate = partial(
                 self._evaluate_entry, mapped, strength_map=strength_map, fund_outlooks=fund_outlooks,
                 active_news=active_news, has_news=has_news, relative_strength=relative.get(sym, {}),
                 strategy_history=history_by_market.get((
-                    sym, self.financial_director.structure.regimes.evaluate(mtf).primary, session_at(ref_now),
+                    sym, self.financial_director.structure.regimes.evaluate(mtf).primary, session_at(decision_at),
                 ), {}),
             )
-            sig, fund_ctx, gold_report, cs_diff, blackout = evaluate(snap, mtf, ref_now)
+            sig, fund_ctx, gold_report, cs_diff, blackout = evaluate(snap, mtf, decision_at)
+            for strategy, disposition in sig.evidence.get("strategy_dispositions", {}).items():
+                evaluations[strategy][disposition] += 1
             self._latest_fund_summaries[sym] = fund_ctx.summary
             management_context[sym] = (
                 sig.decision.value if sig.decision in (SignalDecision.BUY, SignalDecision.SELL) else None,
@@ -722,14 +755,14 @@ class TradingOrchestrator:
             signals_gen += 1
             try:
                 financial_analyses[sym] = self.financial_director.evaluate(
-                    defn, snap, mtf, sig, fund_ctx, cs_diff, gold_report, blackout, ref_now, macro_observations,
+                    defn, snap, mtf, sig, fund_ctx, cs_diff, gold_report, blackout, decision_at, macro_observations,
                     cohorts=cohorts, enabled_strategies=enabled_strategies,
                 )
             except Exception:
                 logger.exception("Advisory financial analysis failed for %s", sym)
             if sig.direction in ("BUY", "SELL"):
                 sig = replace(sig, evidence={**sig.evidence, "decision_context": decision_context(
-                    sig, mtf, version, acct, portfolio, ref_now, financial_analyses.get(sym))})
+                    sig, mtf, version, acct, portfolio, decision_at, financial_analyses.get(sym))})
                 self._latest_signals[sym] = sig
             analysis_for_position = financial_analyses.get(sym)
             learning = matched = None
@@ -796,6 +829,7 @@ class TradingOrchestrator:
                 health = self.calendar_service.health(ref_now)
                 if health != "AVAILABLE":
                     reason = f"Entry deferred by calendar health ({health})"
+                    entry_outcomes[reason] += 1
                     errors.append(f"{sym} {reason}")
                     if sym in financial_analyses:
                         financial_analyses[sym] = replace(financial_analyses[sym], execution_outcome=reason)
@@ -820,6 +854,7 @@ class TradingOrchestrator:
         for rank, sym, sig, mapped, snap, evaluate in sorted(candidates, key=lambda item: item[0]):
             conflict = redundant_exposure(sig, holdings, correlations)
             if conflict:
+                entry_outcomes["correlated exposure"] += 1
                 if sym in financial_analyses:
                     financial_analyses[sym] = replace(financial_analyses[sym], execution_outcome=conflict)
                 continue
@@ -844,6 +879,7 @@ class TradingOrchestrator:
                 revalidate_setup=partial(self._revalidate_entry, mapped, evaluate, mode_lessons),
                 execution_allowed=lambda: not scheduled or self.status == BotStatus.RUNNING,
             )
+            entry_outcomes["executed" if outcome.executed else outcome.message] += 1
             if outcome.executed:
                 with self.repository.connection() as conn:
                     conn.execute("UPDATE shadow_setups SET state='EXECUTED' WHERE mode=? AND setup=?",
@@ -877,6 +913,16 @@ class TradingOrchestrator:
             logger.exception("Could not persist advisory financial analysis")
         self._submit_report(self._review_closed_trades, ref_now, mode)
 
+        diagnostics = {
+            "elapsed_seconds": round(perf_counter() - started, 3),
+            "catalogue_targets": len(target_symbols),
+            "max_sampled_quote_age_seconds": round(max(tick_ages), 3) if tick_ages else None,
+            "data_skips": dict(data_skips),
+            "frame_coverage": dict(frame_coverage),
+            "strategies": {name: dict(evaluations[name]) for name in enabled_strategies},
+            "entries": dict(entry_outcomes),
+        }
+        logger.info("Scan diagnostics %s", json.dumps(diagnostics, sort_keys=True))
         summary = CycleSummary(
             timestamp=ref_now.strftime("%Y-%m-%dT%H:%M:%SZ"),
             mt5_connected=True,
@@ -886,14 +932,17 @@ class TradingOrchestrator:
             trades_executed=executed,
             closed_trades_detected=rec.closed_detected + managed.closed_detected + polled_closures,
             errors=errors,
+            diagnostics=diagnostics,
         )
         self._last_cycle = summary
         return summary
 
-    def _entry_frames(self, mapped, now, *, refresh_entry=False):
+    def _entry_frames(self, mapped, now, *, refresh_entry=False, service_positions=None):
         frames = {}
         cached = self._latest_dfs.get(mapped.definition.canonical, {})
         for timeframe in self.settings.signals.timeframes:
+            if service_positions:
+                service_positions()
             rules = self.settings.signals.strategy_rules
             if timeframe == "W1":
                 bars = 60
@@ -907,7 +956,10 @@ class TradingOrchestrator:
             frame = cached.get(timeframe)
             if (frame is None or (refresh_entry and timeframe in ("M5", "M1"))
                     or not duration <= now.timestamp() - frame.timestamp.iloc[-1].timestamp() < 2 * duration):
-                frame = self.market_data.sync_ohlcv(mapped, timeframe, bars=bars, closed_only=True, now_utc=now)
+                frame = self.market_data.sync_ohlcv(
+                    mapped, timeframe, bars=bars, closed_only=True, now_utc=now,
+                    reuse_closed_cache=not refresh_entry and timeframe in ("W1", "D1"),
+                )
             if len(frame) >= 25:
                 frames[timeframe] = frame
         return frames
@@ -1122,6 +1174,7 @@ class TradingOrchestrator:
             "mt5_account_mode": ("DEMO" if acct.is_demo else "REAL") if acct else None,
             "terminal_trade_allowed": term.trade_allowed if term else False,
             "mapped_instruments": len(self.symbol_mapper.mapped_symbols),
+            "broker_discovery": self.symbol_mapper.last_discovery,
             "news_coverage": bool(self.news_service.last_fetch_summary and self.news_service.last_fetch_summary.has_coverage),
             "calendar_ok": self.calendar_service.health(datetime.now(timezone.utc)) == "AVAILABLE",
             "calendar_health": self.calendar_service.health(datetime.now(timezone.utc)),

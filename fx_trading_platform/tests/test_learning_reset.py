@@ -2,6 +2,8 @@
 
 from contextlib import closing
 import json
+from pathlib import Path
+import runpy
 import sqlite3
 from types import SimpleNamespace
 
@@ -25,8 +27,8 @@ def ledger(tmp_path):
         conn.execute("UPDATE account_guard SET daily_locked=1")
         conn.execute("""
             INSERT INTO trades(trade_id,magic_number,symbol,broker_symbol,direction,volume,entry_price,sl_price,
-                               tp_price,status,strategy_name,closed_at,profit)
-            VALUES('archived',5,'EURUSD','EURUSDm','BUY',0.1,1.1,1.0,1.2,'CLOSED','legacy','2026-04-01',-1)
+                               tp_price,status,strategy_name,opened_at,closed_at,profit)
+            VALUES('archived',5,'EURUSD','EURUSDm','BUY',0.1,1.1,1.0,1.2,'CLOSED','legacy','2026-03-31','2026-04-01',-1)
         """)
     return repository, backend, client
 
@@ -45,8 +47,14 @@ def test_reset_backup_and_one_time_marker(tmp_path):
     with closing(sqlite3.connect(backup.as_uri() + "?mode=ro", uri=True)) as restored:
         assert restored.execute("SELECT trade_id FROM trades").fetchall() == [("archived",)]
         assert json.loads(restored.execute("SELECT value_json FROM bot_configuration WHERE key='preferences'").fetchone()[0])
+    restarted = TradingRepository(repository.db_path)
+    assert restarted.get_config(RESET_KEY) == state
+    importer = Path(__file__).resolve().parents[2] / "packaging/windows/import_trade_history.py"
+    import_history = runpy.run_path(str(importer))["import_history"]
+    assert import_history(backup, restarted.db_path) == (0, 1, None)
+    assert restarted.get_trades() == []
     with pytest.raises(RuntimeError, match="already"):
-        reset_learning(repository.db_path, tmp_path / "duplicate.db", client)
+        reset_learning(restarted.db_path, tmp_path / "duplicate.db", client)
     assert not backend.sent_requests
 
 

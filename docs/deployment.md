@@ -21,7 +21,7 @@ sudo sh service.sh logs -n 100 --no-pager
 
 The health check reports the signed-in account mode, dependencies and database health without scheduling a scan or sending an order. Sign in to the account you want in MT5 and save the sign-in in this Wine prefix. Automatic account selection uses the saved MT5 account. Explicit `--mode DEMO` and `--mode LIVE` still check the requested account mode.
 
-Close the interactive FX-Maestro and desktop MT5 before starting the service. In polling mode the service scans every four minutes using the existing risk checks, locks, and position reconciliation. It selects the account at startup and logs whether it is in DEMO or LIVE mode. LIVE mutations require separate process authorization. To change accounts stop the engine, select a separate database and repeat the DEMO checks. Stop the service before running `sh run.sh` interactively in the same prefix.
+Close interactive FX-Maestro and desktop MT5 before starting the service. In polling mode the service scans every four minutes using the existing risk checks, locks, and position reconciliation. Unattended startup uses the saved MT5 sign-in and defaults to DEMO. An existing intentional LIVE deployment can set `FX_MAESTRO_BOOT_MODE=LIVE` in a systemd drop-in and still requires separate LIVE authorization. Stop the service before using `sh run.sh` in the same Wine prefix.
 
 | Action | Command |
 | --- | --- |
@@ -37,7 +37,7 @@ Close the interactive FX-Maestro and desktop MT5 before starting the service. In
 
 ### Start the dashboard at boot
 
-This optional workflow requires boot dashboard support in [the supervisor](../packaging/linux/start-service.sh) and [terminal](../fx_trading_platform/application/terminal.py). Verify that `FX_MAESTRO_BOOT_DASHBOARD` appears in your supervisor before adding the override. The base headless service ignores it.
+The [supervisor](../packaging/linux/start-service.sh) can start the [terminal dashboard](../fx_trading_platform/application/terminal.py) on the private Xvfb display and serve it on loopback.
 
 The service starts in engine-only mode by default. To run the dashboard and engine together before desktop login, install the unit as shown above and run `sudo systemctl edit fx-maestro.service`. Add these lines to the drop-in and save it.
 
@@ -78,7 +78,8 @@ rmdir "$runtime_dir"
 
 - **Missing prefix or Python**. Confirm `$HOME/.mt5/system.reg` and `$HOME/.mt5/drive_c/Python312/python.exe` exist under the service user's home. The launcher checks for x64 Windows Python and creates or repairs the Wine virtual environment's dependencies as needed. Bootstrap can require internet access.
 - **Missing MT5 executable**. The launcher checks the standard MetaTrader 5 paths in the prefix. For a broker-branded installation, set `MT5_TERMINAL_PATH` to the Windows path of its `terminal64.exe` in the project `.env`.
-- **Wrong account or no broker connection**. Check the retained health output and sign in to the intended account in the same prefix. If networking is slow at boot, check that the wait-online unit for your network manager is active.
+- **Account does not match the ledger**. The health check rejects startup when the saved MT5 login and the ledger's account guard disagree, even if both accounts are DEMO accounts on the same server. Restore the ledger's saved account in MT5 or explicitly configure a separate `DATABASE_PATH` for the new account. Confirm the old account's positions and pending orders before resetting its ledger.
+- **Incomplete broker catalogue after startup**. Watch the `Broker discovery` and `Scan diagnostics` journal lines. MT5 may load trade tick values asynchronously after selection. A missing contract specification is retried at the next eligible scan while order checks still require the complete current specification. The diagnostics report elapsed wall time, frame coverage, quote age, and setup dispositions. Cold daily and weekly histories can be slow on a fresh ledger. A restart can reuse a complete, current set of closed daily or weekly candles already stored in SQLite. Due position work is serviced between timeframe requests.
 - **Custom Wine settings**. The service ignores shell startup files. Use `sudo systemctl edit fx-maestro.service` to set non-secret overrides such as `Environment="WINEPREFIX=/absolute/path"` or `Environment="FX_WINE=/absolute/path/to/wine"` under `[Service]`. For a Windows Python path in a unit file, double each backslash, for example `Environment="FX_WINE_PYTHON=C:\\Python312\\python.exe"`. Restart the service after editing. Override `WINEDEBUG` there when you need additional Wine diagnostics.
 
 ### Update a source deployment

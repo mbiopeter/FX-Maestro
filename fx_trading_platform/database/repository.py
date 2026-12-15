@@ -100,27 +100,15 @@ class TradingRepository:
         """Persist OHLCV bars idempotently using UNIQUE(symbol, timeframe, timestamp)."""
         if df.empty:
             return 0
+        timestamps = df["timestamp"] if "timestamp" in df else df.index
+        prices = df[["open", "high", "low", "close"]].itertuples(index=False, name=None)
+        optional = (df[name] if name in df else (0 for _ in range(len(df)))
+                    for name in ("tick_volume", "spread", "real_volume"))
         rows = []
-        for idx, rec in df.iterrows():
-            ts = rec.get("timestamp", idx)
-            if hasattr(ts, "isoformat"):
-                ts_str = ts.strftime("%Y-%m-%dT%H:%M:%SZ") if getattr(ts, "tzinfo", None) else f"{ts.strftime('%Y-%m-%dT%H:%M:%S')}Z"
-            else:
-                ts_str = str(ts)
-            rows.append(
-                (
-                    symbol,
-                    timeframe,
-                    ts_str,
-                    float(rec["open"]),
-                    float(rec["high"]),
-                    float(rec["low"]),
-                    float(rec["close"]),
-                    int(rec.get("tick_volume", 0)),
-                    int(rec.get("spread", 0)),
-                    int(rec.get("real_volume", 0)),
-                )
-            )
+        for timestamp, (open_price, high, low, close), volume, spread, real_volume in zip(timestamps, prices, *optional):
+            stamp = timestamp.strftime("%Y-%m-%dT%H:%M:%SZ") if hasattr(timestamp, "strftime") else str(timestamp)
+            rows.append((symbol, timeframe, stamp, float(open_price), float(high), float(low), float(close),
+                         int(volume), int(spread), int(real_volume)))
         with self.connection() as conn:
             conn.executemany(
                 """

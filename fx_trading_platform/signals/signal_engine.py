@@ -102,9 +102,11 @@ class SignalEngine:
         base = dict(signal_id=sig_id, canonical_symbol=snapshot.canonical_symbol, broker_symbol=snapshot.broker_symbol,
                     mode=mode.value, created_at=now_iso)
         results = []
+        dispositions = {}
         for strategy in self.strategies:
             result = strategy.evaluate(mtf, snapshot.tick.mid, StrategyContext(now, relative_strength))
             if result.direction == "NONE":
+                dispositions[strategy.name] = result.evidence.get("reason", "No confirmed directional setup")
                 continue
             context = dict(result.evidence)
             side = 1 if result.direction == "BUY" else -1
@@ -141,10 +143,13 @@ class SignalEngine:
                 failures.append("Gold session, spread or volatility restriction")
             if failures:
                 decision, reason = SignalDecision.REJECT, "REJECTED: " + "; ".join(failures)
-            elif score < threshold or (gold and not gold.price_action_confirmed and not context["holding_days"]):
-                decision, reason = SignalDecision.WAIT, f"WAIT: {result.strategy_name} confirmation or score below approval threshold"
+            elif score < threshold:
+                decision, reason = SignalDecision.WAIT, f"WAIT: Score {score:.2f} below minimum {threshold:.2f}"
+            elif gold and not gold.price_action_confirmed and not context["holding_days"]:
+                decision, reason = SignalDecision.WAIT, "WAIT: Gold price-action confirmation pending"
             else:
                 decision, reason = SignalDecision(result.direction), f"APPROVED {result.direction} via {result.strategy_name}"
+            dispositions[strategy.name] = decision.value if decision in (SignalDecision.BUY, SignalDecision.SELL) else reason
             evidence = {
                 "strategy_setup": context, "lead_evidence": result.evidence, "score_breakdown": breakdown,
                 "daily_bias": mtf.daily_bias, "htf_bias": mtf.htf_bias, "entry_bias": mtf.entry_bias,
@@ -171,7 +176,7 @@ class SignalEngine:
             if not opposing or rank - max(other for _, other in opposing) >= rules.direction_margin:
                 same = [signal.strategy_name for signal, _ in ranked if signal.direction == best.direction]
                 return replace(best, agreeing_strategies=same, evidence={
-                    **best.evidence, "agreeing_strategies": same,
+                    **best.evidence, "agreeing_strategies": same, "strategy_dispositions": dispositions,
                     "opposing_strategies": [signal.strategy_name for signal, _ in opposing],
                 })
             reason = "WAIT: Opposing valid strategies have materially similar evidence."
@@ -179,4 +184,5 @@ class SignalEngine:
             reason = "No strategy produced an active directional setup."
         return UnifiedSignal(**base, direction="NONE", decision=SignalDecision.WAIT, score=0., confidence=0.,
                              strategy_name="none", entry_price=None, sl_price=None, tp1_price=None, tp2_price=None,
-                             risk_reward=None, timeframe="H1", score_breakdown={}, evidence={}, reason=reason)
+                             risk_reward=None, timeframe="H1", score_breakdown={},
+                             evidence={"strategy_dispositions": dispositions}, reason=reason)
