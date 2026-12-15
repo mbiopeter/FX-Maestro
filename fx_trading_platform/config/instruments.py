@@ -56,9 +56,7 @@ def classify_instrument(base: str, quote: str, calc_mode: int | None = None) -> 
     if base in SUPPORTED_METALS:
         return InstrumentDefinition(base + quote, base, quote, InstrumentCategory.PRECIOUS_METAL,
                                     max_spread_pips_or_points=SUPPORTED_METALS[base])
-    if calc_mode not in (None, 0, 5) or not re.fullmatch(r"[A-Z]{3}", base):
-        return None
-    if base not in FIAT and calc_mode not in (0, 5):
+    if calc_mode not in (None, 0, 5) or base not in FIAT:
         return None
     if {base, quote} <= LIQUID_CURRENCIES:
         category = InstrumentCategory.MAJOR_FOREX if "USD" in (base, quote) else InstrumentCategory.MINOR_FOREX

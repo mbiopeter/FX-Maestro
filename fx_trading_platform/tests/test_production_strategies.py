@@ -179,8 +179,8 @@ def test_donchian_production_signal_and_quote_gate(mode):
 def test_entire_catalogue_classifies_exotic_and_excludes_unrelated_assets():
     backend = MockMT5Backend()
     base = vars(backend._specs["EURUSDm"])
-    for name, ccy, mode in (("prefixNZDSEK.x", "NZD", 0), ("NZDSEK-index", "NZD", 4), ("crypto.BTCUSD", "BTC", 2)):
-        quote = "USD" if ccy == "BTC" else "SEK"
+    for name, ccy, mode in (("prefixNZDSEK.x", "NZD", 0), ("NZDSEK-index", "NZD", 4), ("crypto.BTCUSD", "BTC", 2), ("metal.XALUSD", "XAL", 0)):
+        quote = "USD" if ccy in ("BTC", "XAL") else "SEK"
         backend._specs[name] = SimpleNamespace(**{**base, "name": name, "currency_base": ccy,
                                                 "currency_profit": quote, "trade_calc_mode": mode, "visible": False})
     client = MT5Client(MT5Settings(), backend)
@@ -190,6 +190,7 @@ def test_entire_catalogue_classifies_exotic_and_excludes_unrelated_assets():
     assert mapped["NZDSEK"].broker_symbol == "prefixNZDSEK.x"
     assert mapped["NZDSEK"].definition.is_exotic
     assert "BTCUSD" not in mapped
+    assert "XALUSD" not in mapped
     assert mapper.get("NZDSEK-index") is None
 
 

@@ -822,9 +822,9 @@ class TradingOrchestrator:
 
             if sig.decision in (SignalDecision.BUY, SignalDecision.SELL):
                 if learning and learning["defer"]:
-                    financial_analyses[sym] = replace(
-                        financial_analyses[sym], execution_outcome="Entry deferred by recent setup experience."
-                    )
+                    reason = "Entry deferred by recent setup experience."
+                    entry_outcomes[reason] += 1
+                    financial_analyses[sym] = replace(financial_analyses[sym], execution_outcome=reason)
                     continue
                 health = self.calendar_service.health(ref_now)
                 if health != "AVAILABLE":
@@ -868,6 +868,10 @@ class TradingOrchestrator:
             if self.status in (BotStatus.PAUSED, BotStatus.EMERGENCY_STOPPED) or (
                 scheduled and self.status == BotStatus.STOPPED
             ):
+                reason = f"Entries disabled by operator state {self.status.value}"
+                entry_outcomes[reason] += 1
+                if sym in financial_analyses:
+                    financial_analyses[sym] = replace(financial_analyses[sym], execution_outcome=reason)
                 continue
 
             outcome = self.executor.execute_signal(
