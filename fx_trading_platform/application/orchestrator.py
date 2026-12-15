@@ -20,6 +20,7 @@ from fx_trading_platform.application.lease import try_lease
 
 from fx_trading_platform.charting import ChartScreenshotGenerator
 from fx_trading_platform.config import AppSettings, TradingMode, load_settings
+from fx_trading_platform.config.instruments import InstrumentCategory
 from fx_trading_platform.config.settings import apply_analysis_configuration
 from fx_trading_platform.config.logging_config import configure_logging
 from fx_trading_platform.currency_strength import CurrencyStrengthEngine
@@ -631,7 +632,10 @@ class TradingOrchestrator:
 
         # Sync market data & MTF analysis across mapped instruments
         mapped_items = self.symbol_mapper.mapped_symbols
-        target_symbols = instruments_limit or list(mapped_items)
+        target_symbols = sorted(
+            (sym for sym in (instruments_limit or mapped_items) if sym in mapped_items),
+            key=lambda sym: mapped_items[sym].definition.category != InstrumentCategory.MAJOR_FOREX,
+        )
         data_skips = Counter()
         frame_coverage = Counter()
         tick_ages = []
