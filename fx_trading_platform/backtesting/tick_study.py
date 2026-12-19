@@ -16,7 +16,44 @@ from fx_trading_platform.technical_analysis import MultiTimeframeAnalyzer
 from types import SimpleNamespace
 
 
-def price(signal, ticks, at, spec, stress):
+def managed_exit(stamp, quotes, start, sign, entry, stop, target, minimum, cost, policy):
+    """Counterfactuals on executable quotes. Change protection only after closed five-minute bars."""
+    if policy not in ("fixed", "swing", "atr", "momentum"):
+        raise ValueError(policy)
+    bars = []
+    boundaries = np.searchsorted(stamp, start + np.arange(1, 48)*300000)
+    first = 0
+    extensions = 0
+    for end in [*boundaries, len(stamp)]:
+        block = quotes[first:end]
+        if not len(block):
+            continue
+        hits = np.flatnonzero((sign*(block-stop) <= 0) | (sign*(block-target) >= 0))
+        if len(hits):
+            return first+hits[0], target, extensions
+        first = end
+        if policy == "fixed" or end == len(stamp):
+            continue
+        bars.append((min(sign*block), max(sign*block), sign*block[-1]))
+        if len(bars) < 6:
+            continue
+        low, high, close = np.array(bars[-15:]).T
+        volatility = np.mean(np.maximum(high[1:], close[:-1])-np.minimum(low[1:], close[:-1]))
+        if volatility <= 0:
+            continue
+        swing = min(low[-4:])-.25*volatility
+        candidate = max(high)-2.5*volatility if policy == "atr" else swing
+        if not max(sign*stop, sign*entry+cost) < candidate < close[-1]-minimum:
+            continue
+        stop = sign*candidate
+        if (policy == "momentum" and sign*target-close[-1] < 1.5*volatility
+                and close[-1] > max(high[-5:-1]) and close[-1]-close[-4] > volatility):
+            target += sign*2*volatility
+            extensions += 1
+    return len(stamp)-1, target, extensions
+
+
+def price(signal, ticks, at, spec, stress, policy="fixed"):
     stamp, bid, ask = ticks.T
     start = at.timestamp()*1000
     if (not np.isfinite(ticks).all() or (ask < bid).any() or (bid <= 0).any()
@@ -42,12 +79,13 @@ def price(signal, ticks, at, spec, stress):
     lots = min(spec["volume_max"], np.floor(50/(loss*contract*step))*step)
     if lots < spec["volume_min"] or lots*entry*contract/spec["leverage"] > 5000:
         return None
-    hits = np.flatnonzero((sign*(exit_quotes-stop) <= 0) | (sign*(exit_quotes-target) >= 0))
-    idx = hits[0] if len(hits) else -1
+    idx, target, extensions = managed_exit(stamp, exit_quotes, start, sign, entry, stop, target,
+                                          minimum, cost+slip, policy)
     quote = exit_quotes[idx]
     fill = target if sign*(quote-target) >= 0 else quote-sign*slip
     pnl = sign*(fill-entry)-cost
-    return dict(r=float(pnl/loss), net=float(pnl*lots*contract), exit_ms=int(stamp[idx]))
+    return dict(r=float(pnl/loss), net=float(pnl*lots*contract), exit_ms=int(stamp[idx]),
+                extensions=extensions, mfe_r=float((max(sign*(exit_quotes[:idx+1]-entry))-cost)/loss))
 
 
 def study(folder, signals, ticks):
@@ -79,7 +117,11 @@ def study(folder, signals, ticks):
         quotes = np.load(file, allow_pickle=False)
         spec = dict(specs[sym], leverage=manifest["leverage"])
         base, stress = [price(signal, quotes, at, spec, scale) for scale in (1., 1.5)]
-        yield dict(row, status="priced" if base else "excluded", baseline=base, stress=stress)
+        policies = {}
+        if base and row["strategy"] not in ("rsi_reversion", "mean_reversion"):
+            for policy in ("atr", "swing", "momentum"):
+                policies[policy] = [price(signal, quotes, at, spec, scale, policy) for scale in (1., 1.5)]
+        yield dict(row, policies=policies, status="priced" if base else "excluded", baseline=base, stress=stress)
 
 
 if __name__ == "__main__":

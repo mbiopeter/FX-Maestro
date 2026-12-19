@@ -38,3 +38,16 @@ def test_census_uses_each_close_without_requiring_a_future_bar():
     data = {"A": {"M5": bars}, "B": {"M5": bars.iloc[1:]}}
     assert list(decisions(data, start, start + pd.Timedelta(minutes=16), "M5")) == list(
         bars.index + pd.Timedelta(minutes=5))
+
+
+def test_trailing_policy_respects_prior_bracket_and_symmetry():
+    from fx_trading_platform.backtesting.tick_study import managed_exit
+    stamp = np.arange(11)*300000
+    for side in (-1, 1):
+        path = 100 + side*np.array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0])
+        fixed = managed_exit(stamp, path, 0, side, 100, 100-side, 100+side*7, 0, 0, "fixed")
+        assert fixed[0] == 6 and fixed[2] == 0
+        extended = managed_exit(stamp, path, 0, side, 100, 100-side, 100+side*7, 0, 0, "momentum")
+        assert extended[0] == 10 and extended[2] > 0
+        path[2] = 100-2*side
+        assert managed_exit(stamp, path, 0, side, 100, 100-side, 100+side*7, 0, 0, "momentum")[0] == 2
