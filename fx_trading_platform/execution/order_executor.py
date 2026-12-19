@@ -106,8 +106,37 @@ class OrderExecutor:
                  result.comment if result else None, trade_id),
             )
 
+    def _closed_fill(self, req, signal, account):
+        """Adopt only a fully matched round trip. Ambiguous fills keep the reservation."""
+        from fx_trading_platform.mt5.models import PositionInfoData
+
+        if self._mt5.get_pending_orders(symbol=req["symbol"], require_available=True):
+            return None
+        start = datetime.fromisoformat(signal["created_at"].replace("Z", "+00:00"))
+        deals = self._mt5.get_history_deals(start - timedelta(minutes=5), datetime.now(timezone.utc), strict=True)
+        entries = [d for d in deals if d.comment == req["comment"] and d.magic == req["magic"]
+                   and d.symbol == req["symbol"] and d.entry == 0 and d.type == req["type"]]
+        if len(entries) != 1:
+            return None
+        fill = entries[0]
+        if not fill.position_id or fill.volume != req["volume"]:
+            return None
+        legs = [d for d in deals if d.position_id == fill.position_id and d.type in (0, 1)]
+        if len(legs) != 2:
+            return None
+        exit_deal = next((d for d in legs if d.entry == 1 and d.type != fill.type), None)
+        if (not exit_deal or exit_deal.volume != fill.volume or exit_deal.time < fill.time
+                or exit_deal.symbol != fill.symbol or self._mt5.get_positions(symbol=fill.symbol)):
+            return None
+        latest = self._mt5.get_account_info()
+        if not latest or latest.ledger_identity != account.ledger_identity:
+            return None
+        # Rebuild the opening record for normal deal-based closure reconciliation.
+        return PositionInfoData(fill.position_id, fill.symbol, fill.type, fill.volume, fill.price, exit_deal.price,
+                                req["sl"], req["tp"], exit_deal.profit, exit_deal.swap, fill.magic, fill.time, fill.comment)
+
     def reconcile_entry(self, account):
-        """Only recover one uniquely tagged open fill with its original protection intact."""
+        """Recover uniquely tagged open fills or fully settled round trips."""
         mode = TradingMode.for_account(account.is_real).value
         with self._repo.connection() as conn:
             intent = conn.execute(
@@ -124,9 +153,17 @@ class OrderExecutor:
             return
         matches = [p for p in self._mt5.get_positions(symbol=req["symbol"], magic=req["magic"])
                    if p.comment == req["comment"] and p.type == req["type"]]
-        if len(matches) != 1:
+        if len(matches) > 1:
             return
-        pos = matches[0]
+        if matches:
+            pos = matches[0]
+        else:
+            try:
+                pos = self._closed_fill(req, signal, account)
+            except (ConnectionError, ValueError, TimeoutError):
+                return
+            if pos is None:
+                return
         if (not 0 < pos.volume <= req["volume"] or pos.price_open <= 0
                 or (pos.sl, pos.tp) != (req["sl"], req["tp"])
                 or (recorded and recorded["ticket"] != pos.ticket)):

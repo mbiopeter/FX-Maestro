@@ -279,3 +279,23 @@ def test_new_strategies_require_explicit_demo_authorization(entry):
     result = orch.executor.execute_signal(signal, mapped, now_utc=broker._now)
     assert not result.executed and not broker.sent_requests
     assert "authorized DEMO" in result.message
+
+
+def test_lost_acknowledgement_already_closed(entry, monkeypatch):
+    orch, broker, _, _ = entry
+    send = broker.order_send
+
+    def lost(request):
+        send(request)
+        raise TimeoutError("lost acknowledgement")
+
+    monkeypatch.setattr(broker, "order_send", lost)
+    assert not run_entry(entry).executed
+    position, = broker._positions
+    broker.simulate_position_close(position.ticket, position.tp)
+    for _ in range(2):
+        orch.executor.reconcile_entry(orch.mt5_client.get_account_info())
+    with orch.repository.connection() as conn:
+        assert conn.execute("SELECT state FROM entry_intents").fetchone()[0] == "RECOVERED"
+        assert conn.execute("SELECT count(*) FROM trades").fetchone()[0] == 1
+    assert not run_entry(entry).executed and len(broker.sent_requests) == 1
