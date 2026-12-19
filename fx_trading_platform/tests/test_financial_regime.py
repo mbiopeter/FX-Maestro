@@ -67,3 +67,9 @@ def test_research_selector_needs_positive_regime_support():
     assert research_selection(regime, signal, edges, ALL_STRATEGIES) == "fibonacci_trend"
     regime.primary = Regime.COMPRESSION
     assert research_selection(regime, signal, edges, ALL_STRATEGIES) == "WAIT"
+
+
+def test_flat_candles_override_stale_directional_indicators(market):
+    import pandas as pd
+    candles = pd.DataFrame(dict(high=[1.] * 21, low=[1.] * 21, close=[1.] * 21))
+    assert MarketRegimeEngine().evaluate(replace(market, closed_candles={"H1": candles})).primary == Regime.INACTIVE

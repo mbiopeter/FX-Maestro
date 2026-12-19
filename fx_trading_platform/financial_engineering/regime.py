@@ -15,6 +15,7 @@ class Regime(StrEnum):
     DISTRIBUTION = "DISTRIBUTION"
     COMPRESSION = "COMPRESSION"
     EXPANSION = "EXPANSION"
+    INACTIVE = "INACTIVE"
     UNAVAILABLE = "UNAVAILABLE"
 
 
@@ -50,6 +51,17 @@ class MarketRegimeEngine:
 
         def result(regime: Regime, direction: str, reason: str) -> RegimeAssessment:
             return RegimeAssessment(regime, direction, volatility, ref.timeframe, (*evidence, reason))
+
+        candles = mtf.closed_candles.get(ref.timeframe)
+        if candles is not None and len(candles) >= 21:
+            recent = candles.tail(21)
+            changes = recent.close.diff().dropna()
+            travel = changes.abs().sum()
+            efficiency = abs(changes.sum()) / travel if travel else 0.
+            realized = recent.close.pct_change().std()
+            evidence += (f"Efficiency {efficiency:.3f}, realized volatility {realized:.6f}",)
+            if not travel and not (recent.high - recent.low).sum():
+                return result(Regime.INACTIVE, "NEUTRAL", "No price movement across 21 completed candles")
 
         if structure.choch_bullish != structure.choch_bearish:
             direction = "BULLISH" if structure.choch_bullish else "BEARISH"

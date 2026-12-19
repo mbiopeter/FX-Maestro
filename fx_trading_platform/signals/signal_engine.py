@@ -56,7 +56,8 @@ class UnifiedSignal:
     def opportunity_key(self) -> str:
         setup = self.evidence.get("strategy_setup")
         if setup:
-            key = f"{self.canonical_symbol}/{self.strategy_name}/{self.direction}/{setup['setup_key']}"
+            direction = "session" if self.strategy_name == "opening_range" else self.direction
+            key = f"{self.canonical_symbol}/{self.strategy_name}/{direction}/{setup['setup_key']}"
             return hashlib.sha256(key.encode()).hexdigest()[:32]
         return f"{self.canonical_symbol}:{self.created_at[:13]}"
 
