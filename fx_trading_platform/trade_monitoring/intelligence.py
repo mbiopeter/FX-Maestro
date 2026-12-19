@@ -397,7 +397,15 @@ class TradeManagementIntelligenceEngine:
                 and side * (position.quote - structural_stop) > distance_min):
             stop = structural_stop
 
-        if (dynamic and settings.dynamic_tp_enabled and healthy and position.target and continuation
+        setup = position.setup_thesis or {}
+        native = setup.get("native")
+        extension_allowed = not native or (
+            setup.get("family") in {"breakout", "trend", "relative"}
+            and context.fundamental_outlook == ("BULLISH" if side > 0 else "BEARISH")
+            and stop is not None and settings.progressive_stop_enabled
+            and side * (stop - position.entry) > position.cost_distance
+        )
+        if (extension_allowed and dynamic and settings.dynamic_tp_enabled and healthy and position.target and continuation
                 and bar_key != state.last_extension_bar
                 and state.continuation_bars >= settings.confirmation_bars
                 and distance_min < side * (position.target - position.quote) <= settings.expansion_approach_atr * atr
@@ -430,7 +438,7 @@ class TradeManagementIntelligenceEngine:
             protected = side * (position.current_sl - position.entry) >= -1e-10
             if side * (candidate - position.quote) > max(distance_min, buffer):
                 step = max(.5 * atr, spec.trade_tick_size)
-                if (not (dynamic and settings.dynamic_tp_enabled) and shift >= step - 1e-10
+                if (not native and not (dynamic and settings.dynamic_tp_enabled) and shift >= step - 1e-10
                         and protected and state.supportive_bars >= settings.confirmation_bars):
                     return replace(hold, action="ADJUST_TARGET", target=candidate,
                                    reason="Confirmed continuation supports the next liquidity objective"), refs
@@ -537,6 +545,14 @@ def _strategy_exit(setup, context, position, bar, now, side, interval, current_r
         strength = context.relative_strength.get(setup["relative_horizon"])
         if strength and side * strength["gap"] <= .05:
             return "Original relative currency divergence has dissipated"
+    age = now - position.opened_at
+    if setup.get("strategy") == "opening_range" and setup.get("technical", {}).get("session"):
+        opened = datetime.fromisoformat(setup["technical"]["setup_key"].split("/", 1)[1])
+        if now >= opened + timedelta(hours=3) and side * bar.indicators.macd_hist <= 0:
+            return "Opening impulse faded after the session opportunity window"
+    if setup.get("family") == "reversion" and age >= setup["expected_bars"] * interval:
+        if current_r <= 0 and side * bar.indicators.macd_hist <= 0:
+            return "Range equilibrium recovery failed within the development window"
     if "timeout_bars" in setup and now - position.opened_at >= setup["timeout_bars"] * interval:
         if current_r < .5 and side * bar.indicators.macd_hist <= 0:
             return "Scalping momentum expired without sufficient price progress"
