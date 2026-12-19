@@ -43,3 +43,7 @@ The streak check examines up to 20 recent closed trades in reverse closure order
 Pause entries to keep monitoring and management active. Emergency stop also suppresses discretionary management. Explicit emergency closure is a separate confirmed operation. Stopping the engine leaves positions at the broker. During disconnection verify protection directly in MT5. Before restart verify the [account binding and LIVE authorization](security.md) and reconcile [pending requests](order-execution.md#restart-recovery).
 
 [Documentation index](README.md)
+
+The optional gross currency margin limit sums standalone broker margin estimates for each contract involving the currency, charging both legs without offsets. Divide by equity and multiply by 100. Zero disables this extra limit for manual configurations. Profile previews set 15% for conservative, 80% for aggressive USD capital below 100 and 25% otherwise. A USD 10 aggressive example with equal free capital and equity allows USD 8 gross margin per currency. The separate 250% minimum margin level caps total used margin at USD 4 and 1% stop risk allows USD 0.10. All limits apply together. Size down to the volume step after setting structural protection. Reject a minimum lot that exceeds any limit.
+
+Legacy reconciliation checks the original breach against observed equity and the verified settlement prefix even for checkpointed accounts. A zero-value archive marker has no performance contribution. A small current drawdown alone cannot clear a historical breach.

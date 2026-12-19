@@ -12,7 +12,7 @@ FX-Maestro is a Python workstation for analyzing foreign exchange and Gold, mana
 
 [Hybrid MT5 streaming](docs/market-stream.md) covers the optional EA, WebSocket updates, service startup, polling fallback and benchmark.
 
-**Evaluation release.** All nine rules can generate analysis. Their orders are blocked on LIVE. DEMO orders require explicit authorization in strategy settings and all ordinary execution checks. See the [implementation and validation report](docs/engine-upgrade.md) before using the new rules or planning a historical reset.
+**Evaluation release.** The December 2026 broker tick study had 11 priced holdout observations across all strategies. No strategy qualified for LIVE use. All nine rules can generate analysis. Their orders are blocked on LIVE. DEMO orders require explicit authorization in strategy settings and all ordinary execution checks. See the [implementation and validation report](docs/engine-upgrade.md) before using the new rules or planning a historical reset.
 
 ## How a decision becomes a trade
 
