@@ -67,8 +67,9 @@ def native_scores(result, mtf, fundamental, strength, gold, weights, net_rr, flo
     context = mtf.htf_bias if horizon else mtf.primary_bias
     condition = mtf.overall_condition.value
     preferences = {
-        "smc_liquidity": {"POTENTIAL_REVERSAL", "BREAKING_OUT"},
-        "momentum_scalp": {"STRONGLY_BULLISH", "STRONGLY_BEARISH", "BREAKING_OUT"},
+        "compression": {"BREAKING_OUT"},
+        "rsi_reversion": {"SIDEWAYS", "CONSOLIDATING"},
+        "ma_trend": {"STRONGLY_BULLISH", "STRONGLY_BEARISH", "BREAKING_OUT"},
         "opening_range": {"BREAKING_OUT"},
         "mean_reversion": {"SIDEWAYS", "CONSOLIDATING"},
         "fibonacci_trend": {"BULLISH", "BEARISH", "STRONGLY_BULLISH", "STRONGLY_BEARISH"},
@@ -77,12 +78,12 @@ def native_scores(result, mtf, fundamental, strength, gold, weights, net_rr, flo
         "currency_momentum": {"BULLISH", "BEARISH", "STRONGLY_BULLISH", "STRONGLY_BEARISH"},
     }
     preferred = condition in preferences[result.strategy_name]
-    reversal = result.strategy_name in ("smc_liquidity", "mean_reversion")
+    reversal = result.strategy_name in ("rsi_reversion", "mean_reversion")
     regime_fit = 1. if preferred else .9
     alignment = 1. if context == expected or preferred else (.92 if reversal or context == "NEUTRAL" else .8)
     structure = 1. if ref and ref.structure.trend == expected else .9
     if not fundamental.has_data:
-        fund, news = .30, .25
+        fund, news = 0., 0.
     elif fundamental.outlook == expected:
         fund, news = .7 + .3 * abs(fundamental.bias_score), max(.4, fundamental.news_quality_score)
     elif fundamental.outlook == "NEUTRAL":

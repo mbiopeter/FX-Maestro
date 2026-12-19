@@ -5,7 +5,7 @@ from typing import Annotated
 from pydantic import BaseModel, Field, model_validator
 
 STRATEGY_NAMES = (
-    "smc_liquidity", "momentum_scalp", "opening_range", "mean_reversion",
+    "compression", "rsi_reversion", "ma_trend", "opening_range", "mean_reversion",
     "fibonacci_trend", "donchian_turtle", "time_series_momentum", "currency_momentum",
 )
 Period = Annotated[int, Field(ge=2, le=252)]

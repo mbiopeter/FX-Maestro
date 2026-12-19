@@ -270,3 +270,12 @@ def test_expiration_prevents_any_order_check(entry):
     record, = attempts(entry)
     assert record["reason"] == "SIGNAL_EXPIRED"
     assert "order_check" not in record
+
+
+def test_new_strategies_require_explicit_demo_authorization(entry):
+    orch, broker, mapped, signal = entry
+    signal = replace(signal, strategy_name="compression")
+    orch.settings.signals.demo_strategy_orders = signal.mode == "LIVE"
+    result = orch.executor.execute_signal(signal, mapped, now_utc=broker._now)
+    assert not result.executed and not broker.sent_requests
+    assert "authorized DEMO" in result.message

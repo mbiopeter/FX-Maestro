@@ -54,23 +54,22 @@ def setup(name):
     relative = {}
     condition = MarketCondition.STRONGLY_BULLISH
     if name == "donchian_turtle":
-        daily = bars("D1", 65)
+        daily = bars("M15", 65)
         candles(daily, -1, (100., 101.2, 99.9, 101.))
-        return {"D1": daily, "H4": momentum_close("H4", 60, 101)}, 101., condition, relative
-    if name == "time_series_momentum":
-        daily = momentum_close("D1", 260, 102)
-        return {"W1": momentum_close("W1", 60, 102), "D1": daily, "H4": momentum_close("H4", 65, 102),
-                "H1": trigger("H1", 102)}, 102., condition, relative
+        return {"M15": daily, "M5": momentum_close("M5", 60, 101), "H1": bars("H1", 65)}, 101., condition, relative
+    if name in ("time_series_momentum", "ma_trend"):
+        h = bars("H1", np.linspace(88, 101, 220))
+        m = bars("M15", np.linspace(97, 100.7, 65), .3)
+        candles(m, -1, (100.65, 101.3, 100.6, 101.2))
+        return {"H1": h, "M15": m, "M5": trigger("M5", 101.2)}, 101.2, condition, relative
+    if name == "compression":
+        m = bars("M15", 65, 1.)
+        m.loc[40:, ["high", "low"]] = [100.5, 99.5]
+        candles(m, -1, (100., 101.8, 99.9, 101.6))
+        return {"M15": m, "M5": trigger("M5", 101.6)}, 101.6, MarketCondition.BREAKING_OUT, relative
     if name == "currency_momentum":
         relative = {"intraday": {"gap": .7, "previous_gap": .65, "direction": 1}}
         return {"H4": momentum_close("H4", 65, 101.2), "M15": trigger("M15", 101.2)}, 101.2, condition, relative
-    if name == "momentum_scalp":
-        m5 = bars("M5", np.linspace(98.5, 101.4, 65), .18)
-        for i, close in zip((-4, -3, -2), (101.08, 101.06, 101.10)):
-            candles(m5, i, (close + .02, close + .08, close - .09, close))
-        candles(m5, -1, (101.10, 101.31, 101.04, 101.26))
-        m1 = trigger("M1", 101.26)
-        return {"M15": momentum_close("M15", 65, 101.8), "M5": m5, "M1": m1}, 101.26, condition, relative
     if name == "opening_range":
         m15, m5 = bars("M15", 65, .35), bars("M5", 65, .25)
         # London opens at 07:00 UTC in April.
@@ -81,7 +80,7 @@ def setup(name):
         candles(m5, -1, (101.07, 101.28, 101.05, 101.25))
         h1 = bars("H1", 65)
         return {"H1": h1, "M15": m15, "M5": m5}, 101.25, MarketCondition.BREAKING_OUT, relative
-    if name == "mean_reversion":
+    if name in ("mean_reversion", "rsi_reversion"):
         h1 = bars("H1", 65)
         for i in (-16, -8):
             candles(h1, i, (100.8, 102.2, 100.6, 101.9))
@@ -105,24 +104,6 @@ def setup(name):
         }.items():
             candles(h1, i, vals)
         return {"H1": h1, "M5": trigger("M5", 108.6)}, 108.6, condition, relative
-    if name == "smc_liquidity":
-        m15 = bars("M15", 65, .25)
-        for i, vals in {
-            -17: (100.4, 104.0, 100.2, 101.0),
-            -13: (100., 100.2, 99., 99.5),
-            -9: (100., 101., 99.7, 100.5),
-            -6: (100., 100.3, 98.99, 99.5),
-            -4: (99.45, 99.6, 98.65, 99.10),
-            -3: (99.18, 101.8, 99.1, 101.65),
-            -2: (101.65, 101.8, 100.45, 100.8),
-            -1: (100.8, 101., 100.45, 100.75),
-        }.items():
-            candles(m15, i, vals)
-        m5 = bars("M5", 65, .08)
-        m5.loc[m5.timestamp >= m15.timestamp.iloc[-2], ["open", "high", "low", "close"]] = (100.19, 100.27, 100.08, 100.18)
-        candles(m5, -2, (100.18, 100.19, 99.48, 99.66))
-        candles(m5, -1, (99.66, 100.3, 99.61, 100.23))
-        return {"M15": m15, "M5": m5}, 100.23, MarketCondition.POTENTIAL_REVERSAL, relative
     raise AssertionError(name)
 
 
@@ -137,7 +118,7 @@ def market(name, side):
         relative = {name: {key: -val for key, val in values.items()} for name, values in relative.items()}
         if condition == MarketCondition.STRONGLY_BULLISH:
             condition = MarketCondition.STRONGLY_BEARISH
-    adx = 17 if name == "mean_reversion" else 29
+    adx = 17 if name in ("mean_reversion", "rsi_reversion") else 29
     indicators = SimpleNamespace(adx_14=adx, macd_hist=side * .05, atr_14=.6,
                                  trend_direction=trend, trend_strength=.9)
     analysis = SimpleNamespace(condition=condition, indicators=indicators, structure=SimpleNamespace(trend=trend))
@@ -169,7 +150,7 @@ def test_donchian_production_signal_and_quote_gate(mode):
     signal = engine.evaluate(*data, now_utc=NOW, mode=mode, relative_strength=relative, risk_settings=RiskSettings())
     assert signal.decision == SignalDecision.BUY, signal.reason
     assert signal.strategy_name == "donchian_turtle"
-    assert signal.evidence["position_thesis"]["timeframe"] == "D1"
+    assert signal.evidence["position_thesis"]["timeframe"] == "M15"
     assert signal.opportunity_key == engine.evaluate(*data, now_utc=NOW, mode=mode).opportunity_key
     blocked = engine.evaluate(*data, now_utc=NOW, mode=mode, news_blackout=(True, "Event blackout"))
     assert blocked.decision == SignalDecision.REJECT

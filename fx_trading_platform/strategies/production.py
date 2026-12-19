@@ -1,4 +1,4 @@
-"""Eight independent rule sets evaluated against the same closed market data."""
+"""Nine independent rule sets evaluated against the same closed market data."""
 
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -50,128 +50,6 @@ class RuleStrategy(BaseStrategy):
     def trend(self, mtf, tf, side):
         item = mtf.timeframes.get(tf)
         return bool(item and item.structure.trend == ("BULLISH" if side > 0 else "BEARISH"))
-
-
-class SmartMoney(RuleStrategy):
-    name, title, category = "smc_liquidity", "Smart Money Concepts", "Intraday and swing"
-    description = "Confirmed liquidity sweep, displacement, structural shift and zone retest."
-
-    def setup(self, mtf, price, side, ctx):
-        lower = self.frame(mtf, "M5", ctx)
-        micro = self.frame(mtf, "M1", ctx)
-        if lower is None or not (confirmation(lower, side) or (micro is not None and confirmation(micro, side))):
-            return None
-        entry, entry_tf = (lower, "M5") if confirmation(lower, side) else (micro, "M1")
-        for tf in ("H4", "H1", "M15"):
-            frame = self.frame(mtf, tf, ctx)
-            if frame is None:
-                continue
-            setup = self.sweep_zone(frame, entry, price, side, tf)
-            if setup:
-                level, stop, target, vol, key, details = setup
-                return self.result(side, tf, frame, price, stop, vol, target, confirmation_frame=entry,
-                                   confirmation_tf=entry_tf, key=key, reclaim=float(level), **details)
-        return None
-
-    def sweep_zone(self, frame, entry, price, side, timeframe):
-        frame = frame.tail(self.rules.swing_lookback).reset_index(drop=True)
-        width = self.rules.pivot_width
-        peaks, troughs = pivots(frame, width)
-        opposing, swept = (peaks, troughs) if side > 0 else (troughs, peaks)
-        highs, lows = extremes(frame, side)
-        vol_series = atr(frame).shift()
-        for i in range(len(frame) - 2, max(20, len(frame) - self.rules.smc_zone_bars) - 1, -1):
-            vol = vol_series.iloc[i]
-            old = [p for j, p in swept if j + width < i]
-            breaks = [p for j, p in opposing if j + width < i]
-            if not old or not breaks or not vol > 0:
-                continue
-            pool, shift = old[-1], breaks[-1]
-            if not (side * (lows.iloc[i] - pool) < -.05 * vol < 0 < side * (frame.close.iloc[i] - pool)):
-                continue
-            for j in range(i, min(i + 4, len(frame))):
-                candle = frame.iloc[j]
-                if side * (candle.close - candle.open) < self.rules.displacement_atr * vol:
-                    continue
-                if side * (candle.close - shift) < .05 * vol:
-                    continue
-                zones = []
-                if j >= 2 and side * (lows.iloc[j] - highs.iloc[j - 2]) >= .1 * vol:
-                    zones.append(("FVG", sorted((lows.iloc[j], highs.iloc[j - 2]))))
-                prior = frame.iloc[max(0, i - 3):j]
-                prior = prior[side * (prior.close - prior.open) < 0]
-                if len(prior):
-                    block = prior.iloc[-1]
-                    zones.append(("order block", (block.low, block.high)))
-                confirmed = candle.timestamp + timedelta(seconds=TIMEFRAME_SECONDS[timeframe])
-                after = entry.loc[entry.timestamp >= confirmed]
-                stop = lows.iloc[i]
-                target = min(
-                    (p for index, p in opposing if index + width < i and side * (p - price) > 0
-                     and (side * (highs.iloc[index + width + 1:] - p) < 0).all()),
-                    key=lambda p: abs(p - price), default=None,
-                )
-                if target is None or len(after) < 2:
-                    continue
-                midpoint = (shift + stop) / 2
-                for kind, (bottom, top) in zones:
-                    edge = top if side > 0 else bottom
-                    far = bottom if side > 0 else top
-                    if side * ((bottom + top) / 2 - midpoint) > .35 * vol:
-                        continue
-                    touching = (after.low <= top) & (after.high >= bottom)
-                    visits = (touching & ~touching.shift(fill_value=False)).sum()
-                    if not touching.iloc[-3:].any() or visits != 1 or (side * (after.close - far) < 0).any():
-                        continue
-                    if side * (price - edge) < 0 or side * (price - edge) > vol:
-                        continue
-                    return edge, stop, target, vol, candle.timestamp, {
-                        "zone": [float(bottom), float(top)], "zone_type": kind, "sweep_level": pool,
-                        "equal_level_pool": any(abs(p - pool) <= self.rules.equal_level_atr * vol for p in old[:-1]),
-                        "structural_shift": shift, "premium_discount_midpoint": float(midpoint),
-                        "shift_type": "BOS" if len(breaks) > 1 and side * (breaks[-1] - breaks[-2]) > 0 else "CHoCH",
-                    }
-        return None
-
-
-class MomentumScalp(RuleStrategy):
-    name, title, category = "momentum_scalp", "Momentum Pullback Scalping", "Scalping"
-    description = "Aligned EMAs, RSI, a controlled pullback and a closed M1 rejection break."
-
-    def setup(self, mtf, price, side, ctx):
-        m15, m5, m1 = (self.frame(mtf, tf, ctx, max(self.rules.scalp_emas)) for tf in ("M15", "M5", "M1"))
-        if m15 is None or m5 is None or m1 is None or not confirmation(m1, side):
-            return None
-        fast, medium, slow = (ema(m5.close, n) for n in self.rules.scalp_emas)
-        vol = atr(m5).iloc[-2]
-        if not min(side * (fast.iloc[-1] - medium.iloc[-1]), side * (medium.iloc[-1] - slow.iloc[-1]),
-                   side * (m15.close.iloc[-1] - ema(m15.close, self.rules.scalp_emas[1]).iloc[-1])) > 0:
-            return None
-        if side * (rsi(m5.close).iloc[-1] - 50) < self.rules.scalp_rsi - 50:
-            return None
-        pull = m5.iloc[-4:-1]
-        edge = extremes(pull, side)[1]
-        if not ((side * (edge - fast.loc[pull.index]) <= .15 * vol).any()
-                and (side * (pull.close - medium.loc[pull.index]) >= -.4 * vol).all()):
-            return None
-        if not 0 < side * (price - medium.iloc[-1]) <= self.rules.scalp_max_extension_atr * vol:
-            return None
-        pull_break = (pull.high.max() if side > 0 else pull.low.min())
-        if side * (m1.close.iloc[-1] - pull_break) <= 0 or side * (price - pull_break) <= 0:
-            return None
-        if "tick_volume" in m1 and (baseline := m1.tick_volume.iloc[-21:-1].median()) > 0:
-            if m1.tick_volume.iloc[-1] < baseline * self.rules.scalp_min_volume_ratio:
-                return None
-        stop = edge.min() if side > 0 else edge.max()
-        risk = side * (price - stop) + self.rules.stop_buffer_atr * vol
-        target = price + side * risk * self.rules.scalp_target_r
-        peaks, troughs = pivots(m15.tail(45), self.rules.pivot_width)
-        obstacles = [p for _, p in (peaks if side > 0 else troughs) if 0 < side * (p - price) < risk * self.rules.scalp_target_r]
-        if obstacles:
-            target = min(obstacles, key=lambda p: abs(p - price))
-        return self.result(side, "M5", m5, price, stop, vol, target, confirmation_frame=m1, confirmation_tf="M1",
-                           key=pull.timestamp.iloc[-1], reclaim=float(pull_break),
-                           timeout_bars=self.rules.scalp_timeout_bars)
 
 
 class OpeningRange(RuleStrategy):
@@ -252,7 +130,7 @@ class OpeningRange(RuleStrategy):
 
 
 class MeanReversion(RuleStrategy):
-    name, title, category = "mean_reversion", "Mean Reversion and Range Trading", "Scalping and intraday"
+    name, title, category = "mean_reversion", "Bollinger Band Mean Reversion", "Scalping and intraday"
     description = "Established horizontal boundary, Bollinger excursion, RSI extreme and re-entry."
 
     def setup(self, mtf, price, side, ctx):
@@ -278,11 +156,16 @@ class MeanReversion(RuleStrategy):
         band = mean - side * 2 * m15.close.rolling(20).std(ddof=0)
         extreme = extremes(m15, side)[1].iloc[-2]
         boundary = bottom if side > 0 else top
-        if abs(extreme - boundary) > .6 * vol or side * (extreme - band.iloc[-2]) >= 0:
+        if abs(extreme - boundary) > .6 * vol or (self.name == "mean_reversion" and side * (extreme - band.iloc[-2]) >= 0):
             return None
         if side * (rsi(m15.close).iloc[-2] - 50) > self.rules.range_rsi - 50:
             return None
-        if not side * (m15.close.iloc[-1] - band.iloc[-1]) > 0 or not side * (m15.close.iloc[-1] - m15.open.iloc[-1]) > 0:
+        if self.name == "rsi_reversion":
+            if side * (rsi(m15.close).iloc[-1] - 50) <= self.rules.range_rsi - 50:
+                return None
+        elif side * (m15.close.iloc[-1] - band.iloc[-1]) <= 0:
+            return None
+        if side * (m15.close.iloc[-1] - m15.open.iloc[-1]) <= 0:
             return None
         stop = min((boundary, extreme), key=lambda p: side * p)
         return self.result(side, "M15", m15, price, stop, vol, (top + bottom) / 2,
@@ -290,8 +173,13 @@ class MeanReversion(RuleStrategy):
                            second_target=float(top if side > 0 else bottom), range_adx=reference.indicators.adx_14)
 
 
+class RSIReversion(MeanReversion):
+    name, title = "rsi_reversion", "RSI Mean Reversion"
+    description = "Recovery through the RSI threshold at a tested range boundary with M5 confirmation."
+
+
 class FibonacciTrend(RuleStrategy):
-    name, title, category = "fibonacci_trend", "Trend Following and Fibonacci Pullback", "Intraday and swing"
+    name, title, category = "fibonacci_trend", "Momentum Pullback Continuation", "Intraday and swing"
     description = "Established trend, confirmed impulse retracement, confluence and renewed momentum."
 
     def setup(self, mtf, price, side, ctx):
@@ -346,10 +234,12 @@ class FibonacciTrend(RuleStrategy):
 
 class DonchianTurtle(RuleStrategy):
     name, title, category = "donchian_turtle", "Donchian Channel Breakout", "Swing and position"
-    description = "Closed 20/55-bar breakout, volatility stop and paired 10/20-bar channel exit."
+    description = "M15 channel breakout, H1 context, M5 follow-through and shorter exit channel."
 
     def setup(self, mtf, price, side, ctx):
-        for tf, lower_tf in (("D1", "H4"), ("H4", "H1")):
+        if not self.trend(mtf, "H1", side):
+            return None
+        for tf, lower_tf in (("M15", "M5"),):
             frame = self.frame(mtf, tf, ctx, max(self.rules.donchian_entries) + 2)
             lower = self.frame(mtf, lower_tf, ctx)
             if frame is None or lower is None:
@@ -365,7 +255,7 @@ class DonchianTurtle(RuleStrategy):
                     and last.high - last.low >= self.rules.opening_min_expansion * vol
                     and side * (lower.close.iloc[-1] - ema(lower.close, 20).iloc[-1]) > 0):
                 continue
-            for horizon, exit_period in reversed(tuple(zip(self.rules.donchian_entries, self.rules.donchian_exits))):
+            for horizon, exit_period in zip(self.rules.donchian_entries[:1], self.rules.donchian_exits[:1]):
                 boundary = extreme(highs.iloc[-horizon - 1:-1])
                 previous = extreme(highs.iloc[-horizon - 2:-2])
                 if side * (frame.close.iloc[-2] - previous) > 0 or side * (last.close - boundary) <= 0:
@@ -380,36 +270,78 @@ class DonchianTurtle(RuleStrategy):
         return None
 
 
-class TimeSeriesMomentum(RuleStrategy):
-    name, title, category = "time_series_momentum", "Multi-Timeframe Time-Series Momentum", "Swing and position"
-    description = "Volatility-normalised multi-horizon daily returns with weekly structure and timed entry."
+
+class MovingAverageTrend(RuleStrategy):
+    name, title, category = "ma_trend", "Moving-Average Trend Following", "Trend"
+    description = "Aligned H1 averages and structure, M15 pullback and M5 renewal."
+    momentum = False
 
     def setup(self, mtf, price, side, ctx):
-        daily = self.frame(mtf, "D1", ctx, max(self.rules.momentum_horizons) + 1)
-        weekly = self.frame(mtf, "W1", ctx)
-        h4, h1 = (self.frame(mtf, tf, ctx) for tf in ("H4", "H1"))
-        if any(frame is None for frame in (daily, weekly, h4, h1)):
+        h = self.frame(mtf, "H1", ctx, max(self.rules.trend_emas))
+        m = self.frame(mtf, "M15", ctx, 40)
+        lower = self.frame(mtf, "M5", ctx)
+        if h is None or m is None or lower is None or not confirmation(lower, side):
             return None
-        scores = momentum_scores(daily.close, self.rules.momentum_horizons)
-        if scores is None:
+        fast, medium, slow = [ema(h.close, n).iloc[-1] for n in self.rules.trend_emas]
+        if not (self.trend(mtf, "H1", side) and side*(medium-slow) > 0
+                and mtf.timeframes["H1"].indicators.adx_14 >= self.rules.trend_min_adx):
             return None
-        signed = side * np.asarray(scores)
-        score = float(signed.mean())
-        if score < self.rules.momentum_min_score or (signed > 0).sum() < 3:
+        vol = atr(m).iloc[-2]
+        line = ema(m.close, 20).iloc[-1]
+        high, low = extremes(m, side)
+        if not (0 < side*(price-line) < 2.8*vol and confirmation(m, side)):
             return None
-        vol = atr(daily).iloc[-2]
-        if not self.trend(mtf, "W1", side) or atr(daily).iloc[-1] > 1.8 * atr(daily).iloc[-30:].median():
+        move = side*(m.close.iloc[-1]-m.close.iloc[-13])
+        path = m.close.diff().abs().tail(12).sum()
+        boundary = max(high.iloc[-9:-1], key=lambda x: side*x)
+        if self.momentum:
+            if not (move > vol and move > .35*path and side*(m.close.iloc[-1]-boundary) > .1*vol
+                    and 0 < side*(price-boundary) < vol):
+                return None
+        elif not (side*(fast-medium) > 0 and side*(price-fast) > 0
+                  and min(abs(low.iloc[-5:-1]-line)) <= .6*vol):
             return None
-        if not confirmation(h1, side) or side * (h4.close.iloc[-1] - ema(h4.close, 20).iloc[-1]) <= 0:
+        stop = min(low.tail(6), key=lambda x: side*x)
+        risk = side*(price-stop) + self.rules.stop_buffer_atr*vol
+        return self.result(side, "M15", m, price, stop, vol, price+side*3*risk,
+                           confirmation_frame=lower, confirmation_tf="M5",
+                           reclaim=float(boundary if self.momentum else line),
+                           roc_12=float(m.close.iloc[-1]/m.close.iloc[-13]-1))
+
+
+class TimeSeriesMomentum(MovingAverageTrend):
+    name, title = "time_series_momentum", "Time-Series Momentum"
+    description = "H1 EMA 50/200, ADX, efficient M15 displacement and M5 confirmation."
+    momentum = True
+
+
+class CompressionBreakout(RuleStrategy):
+    name, title, category = "compression", "Volatility Compression Breakout", "Breakout"
+    description = "Bollinger squeeze inside Keltner channels, ATR expansion and range break."
+
+    def setup(self, mtf, price, side, ctx):
+        m = self.frame(mtf, "M15", ctx, 60)
+        lower = self.frame(mtf, "M5", ctx)
+        if m is None or lower is None or not confirmation(lower, side):
             return None
-        if not -.5 * vol <= side * (price - ema(daily.close, 20).iloc[-1]) <= 3 * vol:
+        a = atr(m)
+        vol = a.iloc[-2]
+        mid = ema(m.close, 20)
+        mean = m.close.rolling(20).mean()
+        width = m.close.rolling(20).std(ddof=0)*2
+        squeeze = (mean-mid).abs()+width < 1.5*a
+        if not (squeeze.iloc[-5:-1].all() and 0 < vol < .85*a.iloc[-40:-15].median()
+                and a.iloc[-1] > vol and side*(m.close.iloc[-1]-m.open.iloc[-1]) > vol):
             return None
-        edge = extremes(h4.iloc[-8:], side)[1]
-        stop = float(min(edge) if side > 0 else max(edge))
-        risk = side * (price - stop) + self.rules.stop_buffer_atr * vol
-        return self.result(side, "D1", daily, price, stop, vol, price + side * 4 * risk,
-                           confirmation_frame=h1, confirmation_tf="H1", conviction=.82 + .16 * score,
-                           momentum=score, momentum_horizons=self.rules.momentum_horizons)
+        high, low = extremes(m.iloc[-13:-1], side)
+        level = max(high, key=lambda x: side*x)
+        stop = min(low, key=lambda x: side*x)
+        if not (side*(m.close.iloc[-1]-level) > .15*vol and 0 < side*(price-level) < 2*vol
+                and side*(level-stop) >= .7*vol):
+            return None
+        risk = side*(price-stop)+self.rules.stop_buffer_atr*vol
+        return self.result(side, "M15", m, price, stop, vol, price+side*3*risk,
+                           confirmation_frame=lower, confirmation_tf="M5", reclaim=float(level))
 
 
 class CurrencyMomentum(RuleStrategy):

@@ -118,7 +118,7 @@ class SignalEngine:
             entry, net_rr, failure = executable_bracket(snapshot, result.direction, sl, tp, risk, rules, context, floor)
             context.update(invalidation=result.invalidation_price, expected_net_rr=net_rr)
             opposing = "BEARISH" if side > 0 else "BULLISH"
-            counter = (mtf.primary_bias == opposing and result.strategy_name in ("smc_liquidity", "mean_reversion"))
+            counter = (mtf.primary_bias == opposing and result.strategy_name in ("rsi_reversion", "mean_reversion"))
             fund_conflict = fundamental.has_data and fundamental.outlook == opposing
             threshold = self.settings.countertrend_min_score if counter or fund_conflict else self.settings.min_signal_score
             breakdown = native_scores(result, mtf, fundamental, strength, gold, self.settings.weights, net_rr, floor)
@@ -131,6 +131,8 @@ class SignalEngine:
                 failures.append("Current bid has lost the strategy confirmation level")
             if now >= datetime.fromisoformat(context["expires_at"]):
                 failures.append("Strategy confirmation expired")
+            if not fundamental.has_data or fundamental.news_quality_score <= 0:
+                failures.append("Insufficient fundamental or news coverage")
             if blackout[0]:
                 failures.append(blackout[1] or "Economic news blackout active")
             ref = mtf.timeframes.get(result.timeframe)

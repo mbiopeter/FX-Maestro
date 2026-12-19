@@ -87,7 +87,8 @@ def research_selection(regime, signal, edges, strategies):
         "smc_liquidity": "Reversal", "momentum_scalp": "Continuation", "opening_range": "Breakout",
         "mean_reversion": "Mean reversion", "fibonacci_trend": "Continuation",
         "donchian_turtle": "Breakout", "time_series_momentum": "Continuation",
-        "currency_momentum": "Continuation",
+        "currency_momentum": "Continuation", "compression": "Breakout",
+        "rsi_reversion": "Mean reversion", "ma_trend": "Continuation",
     }
     best = {}
     for name in signal.agreeing_strategies:

@@ -104,6 +104,7 @@ class SignalSettings(BaseModel):
     min_signal_score: float = Field(default=75.0, ge=0.0, le=100.0)
     countertrend_min_score: float = Field(default=85.0, ge=50.0, le=100.0)
     allow_countertrend: bool = True
+    demo_strategy_orders: bool = False
     demo_experience_filter: bool = True
     weights: SignalWeights = Field(default_factory=SignalWeights)
     enabled_strategies: dict[str, bool] = Field(default_factory=lambda: dict.fromkeys(STRATEGY_NAMES, True))

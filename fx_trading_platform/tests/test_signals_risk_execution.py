@@ -43,7 +43,7 @@ def _build_bullish_mtf(symbol: str, start_price: float, drift: float, vol: float
     return data, last_bars
 
 
-def test_eight_registered_strategies_and_signal_engine(tmp_path: Path):
+def test_nine_registered_strategies_and_signal_engine(tmp_path: Path):
     backend = MockMT5Backend()
     client = MT5Client(AppSettings(base_dir=tmp_path).mt5, backend=backend)
     client.connect()
@@ -92,7 +92,7 @@ def test_eight_registered_strategies_and_signal_engine(tmp_path: Path):
         assert replace(live, signal_id=demo.signal_id, mode=demo.mode) == demo
         return demo
 
-    assert len(ALL_STRATEGIES) == 8
+    assert len(ALL_STRATEGIES) == 9
     signal = compare_modes((False, None))
     assert 0 <= signal.score <= 100
 

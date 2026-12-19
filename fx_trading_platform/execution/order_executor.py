@@ -165,6 +165,8 @@ class OrderExecutor:
         execution_allowed: Callable[[], bool] | None = None,
     ) -> ExecutionOutcome:
         """Rebuild and preflight an entry on each retry, keeping the original thesis."""
+        from fx_trading_platform.config.strategy_rules import STRATEGY_NAMES
+
         policy = self.settings.execution
         reference = EntryReference(quote=signal_snapshot)
         run_id = uuid.uuid4().hex[:12]
@@ -178,6 +180,11 @@ class OrderExecutor:
                 "mode": signal.mode, "started_at": (now_utc or datetime.now(timezone.utc)).isoformat(),
             }
             try:
+                if signal.strategy_name in STRATEGY_NAMES and (
+                    signal.mode != "DEMO" or self.settings.trading_mode.value != "DEMO"
+                    or not self.settings.signals.demo_strategy_orders
+                ):
+                    raise EntryBlocked("UNVALIDATED_STRATEGY", "Strategy requires authorized DEMO evaluation")
                 outcome = self._execute_attempt(
                     signal, mapped, allowed, now_utc, reference, revalidate_setup, audit,
                 )

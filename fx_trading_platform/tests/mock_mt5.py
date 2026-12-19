@@ -383,7 +383,7 @@ class MockMT5Backend:
                         self._positions.pop(idx)
                     else:
                         p.volume = round(p.volume - vol, 2)
-                    self.config.balance += profit
+                    self.config.balance += self._deals[-1].profit + self._deals[-1].commission
                     self._next_ticket += 1
                     return SimpleNamespace(retcode=10009, deal=deal_id, order=self._next_ticket, volume=vol, price=close_px, comment="Request executed")
 
@@ -425,6 +425,7 @@ class MockMT5Backend:
                 comment=pos.comment,
             )
         )
+        self.config.balance += self._deals[-1].commission
         return SimpleNamespace(retcode=10009, deal=deal_id, order=ticket, volume=vol, price=fill_price, comment="Request executed")
 
     def simulate_position_close(self, ticket: int, close_price: float, reason: str = "TP") -> None:
@@ -454,5 +455,5 @@ class MockMT5Backend:
                     )
                 )
                 self._positions.pop(idx)
-                self.config.balance += profit
+                self.config.balance += self._deals[-1].profit + self._deals[-1].commission
                 return
