@@ -29,3 +29,12 @@ def test_stop_first_and_cost_stress():
     assert price(signal, ticks[10:], at, spec, 1.) is None
     assert price(signal, ticks, at, dict(spec, volume_min=5.), 1.) is None
     assert summarize([])["baseline/holdout/strategy/compression"]["trades"] == 0
+
+
+def test_census_uses_each_close_without_requiring_a_future_bar():
+    from fx_trading_platform.backtesting.grid import decisions
+    start = pd.Timestamp("2026-09-15T08:00Z")
+    bars = pd.DataFrame(index=pd.date_range(start, periods=3, freq="5min"))
+    data = {"A": {"M5": bars}, "B": {"M5": bars.iloc[1:]}}
+    assert list(decisions(data, start, start + pd.Timedelta(minutes=16), "M5")) == list(
+        bars.index + pd.Timedelta(minutes=5))
