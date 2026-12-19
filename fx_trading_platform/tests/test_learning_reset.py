@@ -78,3 +78,20 @@ def test_reset_inventory_is_read_only_and_excludes_guards(tmp_path):
     assert counts["trades"] == 1 and "market_data" in counts
     assert "account_guard" not in counts and "drawdown_checkpoint" not in counts
     assert len(repository.get_trades()) == 1 and repository.get_config(RESET_KEY) is None
+
+
+def test_operational_baseline_preserves_guard_and_rejects_incomplete_history(tmp_path):
+    from datetime import datetime, timezone
+    from fx_trading_platform.database.learning_reset import operational_baseline
+    repo, backend, client = ledger(tmp_path)
+    account = client.get_account_info()
+    now = datetime.now(timezone.utc)
+    with repo.connection() as conn:
+        with pytest.raises(RuntimeError, match="Missing broker"):
+            operational_baseline(conn, client, now)
+        backend._deals.append(SimpleNamespace(ticket=998, type=2, profit=account.balance,
+                                              position_id=0, time=int(now.timestamp())-1))
+        conn.execute("UPDATE account_guard SET day=?", (now.date().isoformat(),))
+        baseline = operational_baseline(conn, client, now)
+        assert baseline["equity"] == account.equity
+        assert conn.execute("SELECT daily_locked FROM account_guard").fetchone()[0] == 1

@@ -23,12 +23,16 @@ CLEAR_TABLES = (
 )
 
 
-def inventory(db_path):
+def inventory(db_path, *, operational=False):
     """Count affected rows without invoking schema upgrades or connecting to MT5."""
     with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
         conn.execute("BEGIN")
         check_integrity(conn)
-        return {table: conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in CLEAR_TABLES}
+        counts = {table: conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in CLEAR_TABLES}
+        if operational:
+            counts["account_snapshots"] = conn.execute("SELECT count(*) FROM account_snapshots").fetchone()[0]
+            counts["risk_events"] = conn.execute("SELECT count(*) FROM risk_events WHERE event_type <> 'DRAWDOWN_ACTIVATED'").fetchone()[0]
+        return counts
 
 
 def check_integrity(connection):
@@ -91,7 +95,40 @@ def validate_broker(connection, client):
         raise RuntimeError("Reset deferred because the MT5 account changed or became unavailable")
 
 
-def reset_learning(db_path: Path, backup_path: Path, client: MT5Client):
+def operational_baseline(connection, client, stamp):
+    """Retain financial safety history but start performance measurement at verified equity."""
+    from fx_trading_platform.config.settings import RiskSettings
+    from fx_trading_platform.risk_management.drawdown import reconcile
+
+    account = client.get_account_info()
+    if not account or account.equity <= 0:
+        raise RuntimeError("Broker valuation unavailable")
+    mode = "LIVE" if account.is_real else "DEMO"
+    saved = connection.execute("SELECT value_json FROM bot_configuration WHERE key='risk_settings'").fetchone()
+    risk = RiskSettings.model_validate_json(saved[0]) if saved else RiskSettings()
+    connection.row_factory = sqlite3.Row
+    try:
+        guard = connection.execute("SELECT * FROM account_guard WHERE mode=?", (mode,)).fetchone()
+        if not guard or tuple(guard)[1:5] != account.ledger_identity:
+            raise RuntimeError("Account identity or currency mismatch")
+        history = client.get_history_deals(datetime(1970, 1, 1, tzinfo=timezone.utc), stamp, strict=True)
+        if not history:
+            raise RuntimeError("Missing broker history")
+        levels, losses = reconcile(connection, mode, guard, account, history, stamp.date().isoformat(), risk)
+        if abs(levels.settlements["net_external"] + levels.settlements["net_realized"]
+               - account.balance - account.credit) > .005:
+            raise RuntimeError("Incomplete broker history")
+        if levels.drawdown_locked and levels.breach.startswith("legacy"):
+            raise RuntimeError("Unverified legacy risk hold needs review before reset")
+        if client.get_account_info() != account:
+            raise RuntimeError("Broker valuation changed during reset")
+        return {"equity": account.equity, "balance": account.balance, "currency": account.currency,
+                "guard_drawdown": losses[1], "guard_daily": losses[0], "deals": len(history)}
+    finally:
+        connection.row_factory = None
+
+
+def reset_learning(db_path: Path, backup_path: Path, client: MT5Client, *, encrypted_export=None):
     """Requires stopped FX-Maestro workers and a read-only check of the signed-in account."""
     with ExitStack() as stack:
         for purpose in ("terminal", "engine", "cycle"):
@@ -104,7 +141,11 @@ def reset_learning(db_path: Path, backup_path: Path, client: MT5Client):
         if connection.execute("SELECT 1 FROM bot_configuration WHERE key=?", (RESET_KEY,)).fetchone():
             raise RuntimeError("This ledger already has a strategy learning reset timestamp")
         validate_empty_ledger(connection)
+        if encrypted_export:
+            validate_broker(connection, client)
         version = connection.execute("PRAGMA data_version").fetchone()
+        if encrypted_export:
+            encrypted_export()
         recovery_copy(connection, backup_path)
         validate_broker(connection, client)
         connection.execute("BEGIN IMMEDIATE")
@@ -115,20 +156,23 @@ def reset_learning(db_path: Path, backup_path: Path, client: MT5Client):
         stamp = datetime.now(timezone.utc).isoformat()
         state = {"at": stamp, "loss_streaks": {mode: recent_loss_streak(connection, mode) for mode in ("DEMO", "LIVE")}}
         counts = {}
+        if encrypted_export:
+            state["baseline"] = operational_baseline(connection, client, datetime.fromisoformat(stamp))
+            counts["account_snapshots"] = connection.execute("DELETE FROM account_snapshots").rowcount
+            counts["risk_events"] = connection.execute(
+                "DELETE FROM risk_events WHERE event_type <> 'DRAWDOWN_ACTIVATED'").rowcount
         for table in CLEAR_TABLES:
             counts[table] = connection.execute(f"DELETE FROM {table}").rowcount
-        row = connection.execute("SELECT value_json FROM bot_configuration WHERE key='signal_settings'").fetchone()
-        if row:
-            from fx_trading_platform.config.settings import SignalSettings
-
-            config = SignalSettings.model_validate_json(row[0])
-            connection.execute("UPDATE bot_configuration SET value_json=? WHERE key='signal_settings'",
-                               (config.model_dump_json(),))
         connection.execute(
             "INSERT INTO bot_configuration(key,value_json,updated_at,updated_by) VALUES(?,?,?,?)",
             (RESET_KEY, json.dumps(state), stamp, "learning-reset"),
         )
         check_integrity(connection)
+        validate_broker(connection, client)
+        if encrypted_export:
+            latest = client.get_account_info()
+            if not latest or latest.balance != state["baseline"]["balance"] or latest.equity != state["baseline"]["equity"]:
+                raise RuntimeError("Broker capital changed before reset commit")
         connection.commit()
         return stamp, counts
 
@@ -151,7 +195,7 @@ def main():
         from fx_trading_platform.database.repository import TradingRepository
 
         ledger = args.ledger.resolve(strict=True)
-        print(json.dumps({"removal_inventory": inventory(ledger)}))
+        print(json.dumps({"removal_inventory": inventory(ledger, operational=True)}))
         if not args.confirm_reset:
             return 0
         settings = load_settings()
@@ -162,17 +206,18 @@ def main():
         if password != getpass("Repeat passphrase: "):
             raise RuntimeError("Passphrases differ")
         backups = DatabaseBackups(TradingRepository(ledger))
-        export = backups.export(password)
-        destination = args.recovery_db.resolve().with_suffix(".fxbackup")
-        with destination.open("xb") as output:
-            output.write(export.data)
-            output.flush()
-            os.fsync(output.fileno())
-        preview = backups.preview(destination.read_bytes(), password, export.source_fingerprint)
-        if preview.issues or preview.conflicts or preview.new:
-            raise RuntimeError("Encrypted recovery verification failed")
-        print(json.dumps({"encrypted_backup": str(destination), "fingerprint": export.source_fingerprint}))
-        stamp, counts = reset_learning(ledger, args.recovery_db.resolve(), client)
+        def export_and_verify():
+            export = backups.export(password)
+            destination = args.recovery_db.resolve().with_suffix(".fxbackup")
+            with destination.open("xb") as output:
+                output.write(export.data)
+                output.flush()
+                os.fsync(output.fileno())
+            preview = backups.preview(destination.read_bytes(), password, export.source_fingerprint)
+            if preview.issues or preview.conflicts or preview.new:
+                raise RuntimeError("Encrypted recovery verification failed")
+            print(json.dumps({"encrypted_backup": str(destination), "fingerprint": export.source_fingerprint}))
+        stamp, counts = reset_learning(ledger, args.recovery_db.resolve(), client, encrypted_export=export_and_verify)
         print(json.dumps({"reset_at": stamp, "recovery_copy": str(args.recovery_db.resolve()), "deleted": counts}))
         return 0
     except (RuntimeError, OSError, ImportError, sqlite3.Error) as exc:
