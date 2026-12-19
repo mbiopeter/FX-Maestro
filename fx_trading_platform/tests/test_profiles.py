@@ -38,3 +38,11 @@ def test_structural_sizing_across_balances(capital):
         assert lots == 0 and "minimum" in reason
     else:
         assert lots >= .01 and loss <= budget and lots*210 <= budget
+
+
+def test_small_account_gross_margin_is_not_cash_at_risk():
+    account = replace(ACCOUNT, balance=10, equity=10, margin_free=10)
+    risk = propose(account, "Small Account / Aggressive", RiskSettings())
+    assert account.equity*risk.max_currency_margin_pct/100 == 8
+    assert account.equity*risk.risk_per_trade_pct/100 == .10
+    assert account.equity*100/risk.min_margin_level_pct == 4

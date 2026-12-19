@@ -1010,6 +1010,7 @@ def _risk_settings(st: Any, orch: TradingOrchestrator) -> None:
         ("max_aggregate_open_risk_pct", "Max Aggregate Open Risk (%)", 0.25, 20.0, 0.25),
         ("max_currency_exposure_pct", "Max Currency Exposure (%)", 0.5, 10.0, 0.1),
         ("max_gold_exposure_pct", "Max Gold Exposure (%)", 0.25, 10.0, 0.25),
+        ("max_currency_margin_pct", "Gross margin per currency (% equity, 0 disables)", 0., 100., 1.),
         ("min_margin_level_pct", "Minimum Margin Level (%)", 100.0, 5000.0, 10.0),
         ("daily_loss_limit_pct", "Daily Loss Limit (%)", 0.5, 25.0, 0.5),
         ("max_drawdown_pct", "Max Drawdown Limit (%)", 1.0, 50.0, 0.5),

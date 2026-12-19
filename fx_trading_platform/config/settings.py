@@ -65,6 +65,7 @@ class RiskSettings(BaseModel):
     max_consecutive_losses: int = Field(default=4, ge=1, le=20)
     max_currency_exposure_pct: float = Field(default=1.5, ge=0.5, le=10.0)
     max_gold_exposure_pct: float = Field(default=1.0, ge=0.25, le=10.0)
+    max_currency_margin_pct: float = Field(default=0., ge=0., le=100., allow_inf_nan=False)
     min_margin_level_pct: float = Field(default=200.0, ge=100.0, le=5000.0)
     partial_tp_enabled: bool = True
     partial_tp_close_ratio: float = Field(default=0.5, ge=0.1, le=0.9)

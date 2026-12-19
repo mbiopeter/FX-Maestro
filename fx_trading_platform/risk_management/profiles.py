@@ -29,6 +29,8 @@ def propose(account, profile, current):
     return type(current).model_validate(dict(
         current.model_dump(), risk_per_trade_pct=pct, fixed_lot_size=0.,
         max_simultaneous_positions=count, min_margin_level_pct=margin,
+        max_currency_margin_pct=80. if "Aggressive" in profile and account.currency == "USD" and capital < 100
+        else (15. if "Conservative" in profile else 25.),
         max_aggregate_open_risk_pct=aggregate, max_currency_exposure_pct=max(.5, min(aggregate, 2*pct)),
         max_gold_exposure_pct=max(.25, pct), daily_loss_limit_pct=daily, max_drawdown_pct=drawdown,
     ))
@@ -60,7 +62,12 @@ def sizing_examples(orch, account, proposal):
             continue
         lots, loss, reason = manager.calculate_position_size(
             account.equity, quote, stop, spec, mapped.definition, stressed_per_lot=stressed/spec.volume_min)
-        yield dict(symbol=symbol, stop=stop, lots=lots, estimated_loss=loss, broker_minimum=spec.volume_min,
+        try:
+            margin = orch.mt5_client.standalone_margin(mapped.broker_symbol, int(sell), lots or spec.volume_min, quote)
+        except ValueError:
+            margin = None
+        yield dict(symbol=symbol, stop=stop, lots=lots, estimated_loss=loss, standalone_margin=margin,
+                   broker_minimum=spec.volume_min,
                    volume_step=spec.volume_step, contract_size=spec.trade_contract_size, sizing=reason)
 
 
@@ -88,7 +95,10 @@ def preview(st, orch):
     st.write(f"Estimated stop budget {proposal.risk_per_trade_pct*account.equity/100:.4f} per trade · "
              f"Portfolio {proposal.max_aggregate_open_risk_pct*account.equity/100:.4f} · "
              f"Used margin ceiling {10000/proposal.min_margin_level_pct:.1f}% of equity")
-    st.caption("Currency limits count stop risk on each leg. Actual losses can exceed estimates. "
+    st.write(f"Gross standalone margin allowance per currency "
+             f"{proposal.max_currency_margin_pct*account.equity/100:.2f} {account.currency}. "
+             "The account-wide margin ceiling and free margin also apply.")
+    st.caption("Currency exposure counts estimated stop loss on each leg. Actual losses can exceed estimates. "
                "Instrument minimum volume and margin may prevent all entries.")
     changes = {k: v for k, v in proposal.model_dump().items() if v != getattr(orch.settings.risk, k)}
     st.json(changes)

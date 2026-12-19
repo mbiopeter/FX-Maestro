@@ -105,6 +105,9 @@ class RealMT5Backend:
     def copy_ticks_from(self, symbol: str, date_from: datetime, count: int, flags: int) -> Any:
         return self._mt5.copy_ticks_from(symbol, date_from, count, flags)
 
+    def order_calc_margin(self, *args):
+        return self._mt5.order_calc_margin(*args)
+
     def order_calc_profit(self, *args):
         return self._mt5.order_calc_profit(*args)
 
@@ -419,6 +422,15 @@ class MT5Client:
             if col not in df.columns:
                 df[col] = 0
         return df[["timestamp", "bid", "ask", "last", "volume"]]
+
+    def standalone_margin(self, symbol, side, volume, price):
+        """Unhedged initial margin, in account currency, for one position."""
+        import math
+        calculate = getattr(self._backend, "order_calc_margin", None)
+        value = self._read_account_data(calculate, side, symbol, volume, price) if calculate else None
+        if value is None or not math.isfinite(value) or value <= 0:
+            raise ValueError(f"Cannot verify standalone margin for {symbol}")
+        return value
 
     def stop_loss_amount(self, symbol, side, volume, price, stop, risk):
         """Positive remaining downside in deposit currency, including cost reserves."""

@@ -334,6 +334,22 @@ class PortfolioRiskManager:
         currency_exposure: dict[str, float] = {}
         gold_risk_pct = 0.0
 
+        currency_margin = {}
+        margin_limit = self.risk.max_currency_margin_pct * account.equity / 100
+
+        def add_margin(instrument, symbol, side, volume, price):
+            if not margin_limit:
+                return
+            try:
+                required = broker.standalone_margin(symbol, side, volume, price)
+            except (ValueError, AttributeError, ConnectionError):
+                reasons.append(f"Cannot verify standalone margin for {symbol}")
+                return
+            for leg in (instrument.base_currency, instrument.quote_currency):
+                currency_margin[leg] = currency_margin.get(leg, 0.) + required
+
+        if lots > 0:
+            add_margin(defn, signal.broker_symbol, int(signal.direction == "SELL"), lots, signal.entry_price)
         signed = {}
         for p in open_positions:
             db_t = open_trades_db.get(p.ticket)
@@ -356,6 +372,7 @@ class PortfolioRiskManager:
             if not p_def:
                 reasons.append(f"Unknown currency exposure for {p.symbol}")
             else:
+                add_margin(p_def, p.symbol, p.type, p.volume, p.price_current)
                 direction = 1 if p.direction == "BUY" else -1
                 for leg, sign in ((p_def.base_currency, direction), (p_def.quote_currency, -direction)):
                     signed[leg] = signed.get(leg, 0.) + sign * pos_risk
@@ -364,7 +381,10 @@ class PortfolioRiskManager:
                 currency_exposure[p_def.base_currency] = currency_exposure.get(p_def.base_currency, 0.0) + pos_risk
                 currency_exposure[p_def.quote_currency] = currency_exposure.get(p_def.quote_currency, 0.0) + pos_risk
 
-        self.last_exposure = {"signed_stop_risk_pct": signed, "gross_stop_risk_pct": agg_risk_pct,
+        for leg in (defn.base_currency, defn.quote_currency):
+            if currency_margin.get(leg, 0.) > margin_limit + 1e-8:
+                reasons.append(f"Gross {leg} standalone margin exceeds {margin_limit:.2f} {account.currency}")
+        self.last_exposure = {"currency_margin": currency_margin, "signed_stop_risk_pct": signed, "gross_stop_risk_pct": agg_risk_pct,
                               "double_loss_stress_pct": 2 * (agg_risk_pct + new_risk_pct)}
         if agg_risk_pct + new_risk_pct > self.risk.max_aggregate_open_risk_pct + 1e-6:
             reasons.append(
