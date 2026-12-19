@@ -642,6 +642,10 @@ class TradingOrchestrator:
         data_skips = Counter()
         frame_coverage = Counter()
         tick_ages = []
+        from fx_trading_platform.market_data.eligibility import activity
+
+        candidates = {}
+        screening = {}
         held_symbols = {p.symbol for p in bot_pos}
         for sym in target_symbols:
             service_positions()
@@ -659,6 +663,29 @@ class TradingOrchestrator:
                     continue
                 tick_ages.append(snap.tick_age_seconds)
 
+                if mapped.broker_symbol in held_symbols:
+                    candidates[sym] = 10.
+                    screening[sym] = "position monitoring"
+                    continue
+                bars = self.market_data.sync_ohlcv(mapped, "M15", bars=120, closed_only=True,
+                                                   now_utc=ref_now, reuse_closed_cache=True)
+                quality, reason = activity(bars, snap.spread_price, self.settings.signals.strategy_rules.spread_atr_fraction)
+                if quality and not 900 <= (ref_now - bars.timestamp.iloc[-1]).total_seconds() < 1800:
+                    quality, reason = 0., "stale M15 history"
+                screening[sym] = reason
+                if not quality:
+                    data_skips[reason] += 1
+                    continue
+                self._latest_dfs.setdefault(sym, {})["M15"] = bars
+                candidates[sym] = quality
+            except Exception as exc:
+                errors.append(f"{sym} screening failed: {exc}")
+
+        ranked = sorted(candidates, key=candidates.get, reverse=True)
+        for sym in ranked:
+            service_positions()
+            mapped = mapped_items[sym]
+            try:
                 dfs_by_tf = self._entry_frames(mapped, ref_now, service_positions=service_positions)
                 if "H1" not in dfs_by_tf:
                     data_skips["insufficient H1 candles"] += 1
@@ -749,7 +776,7 @@ class TradingOrchestrator:
         evaluations = defaultdict(Counter)
         entry_outcomes = Counter()
 
-        for sym in target_symbols:
+        for sym in ranked:
             service_positions()
             mapped = mapped_items.get(sym)
             snap = self._latest_snapshots.get(sym)
@@ -959,6 +986,9 @@ class TradingOrchestrator:
         diagnostics = {
             "elapsed_seconds": round(perf_counter() - started, 3),
             "catalogue_targets": len(target_symbols),
+            "eligible": sum(reason == "eligible" for reason in screening.values()),
+            "analyzed": len(fresh_analysis),
+            "screening": screening,
             "max_sampled_quote_age_seconds": round(max(tick_ages), 3) if tick_ages else None,
             "data_skips": dict(data_skips),
             "frame_coverage": dict(frame_coverage),
