@@ -79,3 +79,12 @@ def test_correlation_uses_completed_contiguous_hours_and_signed_exposure():
     assert not redundant_exposure(signal, [("GBPUSD", "SELL")], corr)
     missing = aligned_correlations({"EURUSD": frame, "GBPUSD": other.drop(40)}, now)
     assert not redundant_exposure(signal, [("GBPUSD", "BUY")], missing)
+
+
+def test_recent_period_has_more_influence_without_changing_sample_size():
+    def assessment(values):
+        rows = [replace(row, realized_r=values[i//10]) for i, row in enumerate(rows_for_setup())]
+        return learn_setups(rows, NOW, "DEMO")[KEY].assessment
+
+    assert assessment([-.11, -.11, -1.]) == "CAUTION"
+    assert assessment([-1., -.11, -.11]) == "MIXED"

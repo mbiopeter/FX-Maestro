@@ -44,9 +44,12 @@ def learn_setups(
         means = tuple(mean(period) if period else None for period in daily)
         assessment = "COLLECTING"
         if all(len(period) >= 10 for period in daily):
-            average = mean(values)
+            # Weights rise by period while preserving one observation per decision day.
+            weights = [weight for weight, period in enumerate(daily, 1) for _ in period]
+            average = sum(w*x for w, x in zip(weights, values)) / sum(weights)
+            effective = sum(weights)**2 / sum(w*w for w in weights)
             # An additional dispersion check, not a calibrated confidence interval.
-            margin = 2 * stdev(values) / sqrt(len(values))
+            margin = 2.1 * stdev(values) / sqrt(effective)
             if all(value < -0.10 for value in means) and average + margin < -0.10:
                 assessment = "CAUTION"
             elif all(value > 0.10 for value in means) and average - margin > 0.10:
@@ -77,7 +80,7 @@ def policy_version(settings):
     document = {key: getattr(settings, key).model_dump(mode="json") for key in (
         "signals", "trade_management", "risk", "sessions", "news",
     )}
-    document["direction_policy"] = "strategy-native-v1"
+    document["direction_policy"] = "strategy-native-v2"
     document["trade_management"] = {k: v for k, v in document["trade_management"].items()
                                     if not k.startswith("runner_") and k != "review_horizon_hours"}
     return "entry-v1/" + hashlib.sha256(json.dumps(document, sort_keys=True).encode()).hexdigest()[:16]
@@ -92,7 +95,7 @@ def decision_context(signal, mtf, policy, account, portfolio, now, analysis=None
         "policy": policy, "account": [account.login, account.server], "at": now.isoformat(),
         "session": session_at(now), "direction": signal.direction, "htf": mtf.htf_bias,
         "timeframe": signal.timeframe,
-        "confirmation": "M5 reclaim" if signal.evidence.get("m5_pullback_confirmation_bar") else signal.timeframe,
+        "confirmation": "M5 reclaim" if signal.evidence.get("m5_pullback_confirmation_bar") else setup.get("confirmation_tf", signal.timeframe),
         "requested_entry": signal.entry_price, "requested_rr": signal.risk_reward,
         "portfolio": [(p.symbol, p.direction) for p in portfolio],
     }
