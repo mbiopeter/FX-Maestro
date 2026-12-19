@@ -505,6 +505,18 @@ def _page_overview(st: Any, orch: TradingOrchestrator, ov: dict[str, Any]) -> No
     st.markdown(f'<div class="account-grid">{cards_html}</div>', unsafe_allow_html=True)
     if not ov["account_available"]:
         st.caption("MT5 account data unavailable.")
+    settlements = getattr(orch.risk_manager, "settlements", None)
+    diagnostics = getattr(getattr(orch, "_last_cycle", None), "diagnostics", None) or {}
+    if settlements or diagnostics.get("screening"):
+        with st.expander("Settlement and scan details"):
+            if settlements:
+                st.caption(f"Last reconciled broker history in {ov['account_currency']}. Outflows are negative.")
+                st.json(settlements)
+            if diagnostics.get("screening"):
+                st.write(f"Discovered {ov['monitored_instruments']} · Eligible {diagnostics['eligible']} · "
+                         f"Analyzed {diagnostics['analyzed']}")
+                st.json(diagnostics["data_skips"])
+                st.json(diagnostics["screening"])
     forex, metals = build_market_monitor_rows(orch)
     open_positions = _load_open_positions(orch)
     with st.container(key="overview_grid", gap="small"):
