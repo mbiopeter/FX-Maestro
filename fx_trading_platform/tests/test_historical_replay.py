@@ -51,3 +51,13 @@ def test_trailing_policy_respects_prior_bracket_and_symmetry():
         assert extended[0] == 10 and extended[2] > 0
         path[2] = 100-2*side
         assert managed_exit(stamp, path, 0, side, 100, 100-side, 100+side*7, 0, 0, "momentum")[0] == 2
+
+
+def test_cross_conversion_uses_closed_quote_before_decision():
+    from fx_trading_platform.backtesting.tick_study import quote_rate
+    index = pd.date_range("2026-09-15", periods=40, freq="5min", tz="UTC")
+    bars = pd.DataFrame({"close": [150.]*39+[199.]}, index=index)
+    data = {"USDJPY": {"M5": bars}}
+    assert quote_rate(data, "JPY", index[-1]) == 1/150
+    assert quote_rate(data, "SGD", index[-1]) is None
+    assert quote_rate(data, "USD", index[-1]) == 1

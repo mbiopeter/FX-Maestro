@@ -88,6 +88,20 @@ def price(signal, ticks, at, spec, stress, policy="fixed"):
                 extensions=extensions, mfe_r=float((max(sign*(exit_quotes[:idx+1]-entry))-cost)/loss))
 
 
+def quote_rate(data, currency, at):
+    """USD value of a quote unit from the last completed M5 bar at decision time."""
+    if currency == "USD":
+        return 1.
+    for pair in (currency+"USD", "USD"+currency):
+        if pair not in data:
+            continue
+        frame = closed({"M5": data[pair]["M5"]}, at).get("M5")
+        if frame is not None and frame.close.iloc[-1] > 0:
+            value = float(frame.close.iloc[-1])
+            return value if pair.startswith(currency) else 1/value
+    return None
+
+
 def study(folder, signals, ticks):
     manifest = json.loads((folder/"coverage.json").read_text())
     if manifest["currency"] != "USD":
@@ -101,8 +115,10 @@ def study(folder, signals, ticks):
         if "at" not in row:
             continue
         sym, at = row["symbol"], pd.Timestamp(row["at"])
-        if not sym.endswith("USD") or sym not in data:
-            raise ValueError("Missing quote conversion")
+        rate = quote_rate(data, sym[3:], at)
+        if rate is None:
+            yield dict(row, status="missing quote conversion")
+            continue
         file = ticks / f"{sym}-{int(at.timestamp())}.npy"
         if not file.exists():
             yield dict(row, status="missing ticks")
@@ -110,12 +126,13 @@ def study(folder, signals, ticks):
         stacks = {s: closed(bars, at) for s, bars in data.items()}
         strength = market_strength(mapped, stacks, at, StrategyRules())
         frames = stacks[sym]
-        signal = rules[row["strategy"]].evaluate(analyzer.analyze_all(sym, frames), frames["M5"].close.iloc[-1],
+        signal = rules[row["strategy"]].evaluate(analyzer.analyze_all(sym, frames), frames[row.get("clock", "M5")].close.iloc[-1],
                                                  StrategyContext(at, strength.get(sym, {})))
         if signal.direction != row["side"]:
             raise ValueError("Archived rule decision differs")
         quotes = np.load(file, allow_pickle=False)
         spec = dict(specs[sym], leverage=manifest["leverage"])
+        spec["trade_contract_size"] *= rate
         base, stress = [price(signal, quotes, at, spec, scale) for scale in (1., 1.5)]
         policies = {}
         if base and row["strategy"] not in ("rsi_reversion", "mean_reversion"):
