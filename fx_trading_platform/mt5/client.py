@@ -287,6 +287,7 @@ class MT5Client:
             profit=float(getattr(raw, "profit", 0.0)),
             leverage=int(getattr(raw, "leverage", 100)),
             trade_mode=int(getattr(raw, "trade_mode", 0)),
+            credit=float(getattr(raw, "credit", 0.0)),
             margin_mode=getattr(raw, "margin_mode", None),
             trade_allowed=bool(getattr(raw, "trade_allowed", False)),
         )
@@ -500,7 +501,7 @@ class MT5Client:
 
     def get_history_deals(
         self, date_from: datetime | None = None, date_to: datetime | None = None,
-        position_id: int | None = None,
+        position_id: int | None = None, *, strict: bool = False,
     ) -> list[DealInfoData]:
         if position_id is not None:
             raw = self._read_account_data(self._backend.history_deals_get, position=position_id)
@@ -508,11 +509,16 @@ class MT5Client:
             if date_from is None or date_to is None:
                 raise ValueError("A history date range or position ID is required")
             raw = self._read_account_data(self._backend.history_deals_get, date_from, date_to)
+        if raw is None and strict:
+            raise ValueError("MT5 deal history unavailable")
         if not raw:
             return []
         deals: list[DealInfoData] = []
         for d in raw:
-            deal_time = datetime.fromtimestamp(int(d.time), tz=timezone.utc)
+            seconds = int(d.time)
+            if strict and getattr(d, "time_msc", 0):
+                seconds = d.time_msc / 1000
+            deal_time = datetime.fromtimestamp(seconds, tz=timezone.utc)
             if position_id is not None and (
                 (date_from is not None and deal_time < date_from)
                 or (date_to is not None and deal_time > date_to)
@@ -524,11 +530,12 @@ class MT5Client:
                     order=int(getattr(d, "order", 0)),
                     position_id=int(getattr(d, "position_id", 0)),
                     symbol=str(getattr(d, "symbol", "")),
-                    type=int(getattr(d, "type", 0)),
+                    type=int(d.type if strict else getattr(d, "type", 0)),
                     entry=int(getattr(d, "entry", 0)),
                     volume=float(getattr(d, "volume", 0.0)),
                     price=float(getattr(d, "price", 0.0)),
-                    profit=float(getattr(d, "profit", 0.0)),
+                    profit=float(d.profit if strict else getattr(d, "profit", 0.0)),
+                    fee=float(getattr(d, "fee", 0.0)),
                     commission=float(getattr(d, "commission", 0.0)),
                     swap=float(getattr(d, "swap", 0.0)),
                     magic=int(getattr(d, "magic", 0)),

@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
@@ -40,6 +40,13 @@ CREATE TABLE IF NOT EXISTS account_guard (
     currency TEXT NOT NULL, trade_mode INTEGER NOT NULL,
     day TEXT NOT NULL, baseline REAL NOT NULL, peak REAL NOT NULL,
     daily_locked INTEGER NOT NULL, drawdown_locked INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS drawdown_checkpoint (
+    mode TEXT PRIMARY KEY REFERENCES account_guard(mode),
+    deal_count INTEGER NOT NULL, digest TEXT NOT NULL, capital REAL NOT NULL,
+    peak_basis REAL NOT NULL, day_basis REAL NOT NULL,
+    daily_pct REAL NOT NULL, total_pct REAL NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS market_data (

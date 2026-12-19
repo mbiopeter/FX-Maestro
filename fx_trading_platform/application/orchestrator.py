@@ -140,6 +140,7 @@ class TradingOrchestrator:
             self.settings.sessions,
             self.repository,
             magic_number=self.settings.mt5.magic_number,
+            mt5_client=self.mt5_client,
         )
         self.chart_generator = ChartScreenshotGenerator(
             self.settings.resolved_screenshots_dir,
@@ -555,6 +556,8 @@ class TradingOrchestrator:
 
         self.reload_analysis_settings()
         daily_dd, max_dd = self.risk_manager.update_equity_baselines(acct, ref_now)
+        if self.risk_manager.history_error:
+            errors.append(f"Drawdown verification pending: {self.risk_manager.history_error}")
         self.executor.reconcile_entry(acct)
         rec = self.position_monitor.reconcile(now_utc=ref_now, manage=False)
 

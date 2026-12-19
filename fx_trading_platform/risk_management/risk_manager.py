@@ -10,6 +10,7 @@ from fx_trading_platform.config.instruments import classify_instrument, Instrume
 from fx_trading_platform.config.settings import RiskSettings, SessionSettings
 from fx_trading_platform.database.repository import TradingRepository
 from fx_trading_platform.mt5.models import AccountInfoData, PositionInfoData, SymbolSpec
+from fx_trading_platform.risk_management.drawdown import reconcile
 from fx_trading_platform.signals.signal_engine import SignalDecision, UnifiedSignal
 
 MIN_ENTRY_LOTS = 0.01
@@ -83,10 +84,13 @@ class PortfolioRiskManager:
         session_settings: SessionSettings,
         repository: TradingRepository,
         magic_number: int,
+        mt5_client=None,
     ) -> None:
         self.risk = risk_settings
         self.sessions = session_settings
         self._repo = repository
+        self._mt5 = mt5_client
+        self.history_error = ""
         self.magic_number = magic_number
         self.daily_locked = self.drawdown_locked = False
         self._peak_equity: float = 0.0
@@ -109,6 +113,28 @@ class PortfolioRiskManager:
         with self._repo.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT * FROM account_guard WHERE mode=?", (mode,)).fetchone()
+            if self._mt5 is not None:
+                try:
+                    deals = self._mt5.get_history_deals(datetime(1970, 1, 1, tzinfo=timezone.utc),
+                                                        datetime.now(timezone.utc), strict=True)
+                    latest = self._mt5.get_account_info()
+                    if (latest is None or latest.ledger_identity != account.ledger_identity
+                            or latest.balance != account.balance or latest.credit != account.credit):
+                        raise ValueError("Broker account changed during reconciliation")
+                    levels, result = reconcile(conn, mode, row, account, deals, day, self.risk)
+                except (ValueError, OverflowError, TypeError, AttributeError) as exc:
+                    self.history_error = str(exc)
+                    self.daily_locked, self.drawdown_locked = row["daily_locked"], row["drawdown_locked"]
+                    previous = conn.execute("SELECT daily_pct,total_pct FROM drawdown_checkpoint WHERE mode=?",
+                                            (mode,)).fetchone()
+                    if previous:
+                        return tuple(previous)
+                    def legacy_loss(base):
+                        return max(0., 100 * (base - account.equity) / base) if base > 0 else 0.
+                    return legacy_loss(row["baseline"]), legacy_loss(row["peak"])
+                self.history_error = ""
+                self.daily_locked, self.drawdown_locked = levels.daily_locked, levels.drawdown_locked
+                return result
             if row:
                 if tuple(row)[1:5] != identity:
                     raise ValueError("Ledger bound to another broker account")
@@ -220,6 +246,8 @@ class PortfolioRiskManager:
 
         # 2. Drawdown & Daily loss
         daily_dd, max_dd = self.update_equity_baselines(account, dt)
+        if self.history_error:
+            reasons.append(f"Drawdown history unavailable ({self.history_error})")
         if self.daily_locked:
             msg = f"Daily loss lock active (current {daily_dd:.2f}%, limit {self.risk.daily_loss_limit_pct:.2f}%)"
             reasons.append(msg)

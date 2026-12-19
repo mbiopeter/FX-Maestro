@@ -32,6 +32,7 @@ class AccountInfoData:
     trade_mode: int  # 0=DEMO, 1=CONTEST, 2=REAL
     trade_allowed: bool
     margin_mode: int | None = None
+    credit: float = 0.0
 
     @property
     def ledger_identity(self) -> tuple[str, int, str, int]:
@@ -170,6 +171,7 @@ class DealInfoData:
     magic: int
     time: datetime
     comment: str = ""
+    fee: float = 0.0
 
 
 @dataclass(frozen=True)
