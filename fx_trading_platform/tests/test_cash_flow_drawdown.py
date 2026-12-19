@@ -144,3 +144,31 @@ def test_recovered_equity_keeps_original_activation(tmp_path):
     restored.update_equity_baselines(ACCOUNT, NOW)
     assert restored.drawdown_locked and restored.breach == guard.breach
     assert "25.00%" in restored.breach
+
+
+def test_mixed_history_bracketed_withdrawal(tmp_path):
+    from datetime import timedelta
+    history = History()
+    history.add(2, 1000)
+    history.add(1, 105, fee=-5)
+    history.add(2, -900)
+    moment = NOW.replace(hour=12)
+    for n, deal in enumerate(history.deals):
+        deal.time = moment + timedelta(seconds=n*2)
+    history.account = replace(ACCOUNT, balance=200, equity=200)
+    guard = manager(tmp_path / "ledger", history)
+    assert guard._repo.bind_ledger("DEMO", ACCOUNT)
+    with guard._repo.connection() as conn:
+        conn.execute("UPDATE account_guard SET peak=1100,baseline=1000,day=?,drawdown_locked=1",
+                     (NOW.date().isoformat(),))
+        for seconds, balance in ((3, 1100), (5, 200)):
+            conn.execute("""INSERT INTO account_snapshots
+                         (balance,equity,margin,free_margin,margin_level,floating_pl,captured_at)
+                         VALUES(?,?,0,?,0,0,?)""",
+                         (balance, balance, balance, (moment+timedelta(seconds=seconds)).isoformat()))
+    assert guard.update_equity_baselines(history.account, moment + timedelta(seconds=6)) == (0, 0)
+    assert not guard.drawdown_locked
+    assert guard.settlements["net_realized"] == 100 and guard.settlements["net_external"] == 100
+    history.add(5, 15)
+    guard.update_equity_baselines(history.account, moment + timedelta(seconds=7))
+    assert guard.history_error and guard.settlements is None

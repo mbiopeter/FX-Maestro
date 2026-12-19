@@ -89,6 +89,7 @@ class PortfolioRiskManager:
         self.risk = risk_settings
         self.sessions = session_settings
         self._repo = repository
+        self.settlements = None
         self.breach = ""
         self._mt5 = mt5_client
         self.history_error = ""
@@ -124,6 +125,7 @@ class PortfolioRiskManager:
                         raise ValueError("Broker account changed during reconciliation")
                     levels, result = reconcile(conn, mode, row, account, deals, day, self.risk)
                 except (ValueError, OverflowError, TypeError, AttributeError) as exc:
+                    self.settlements = None
                     self.history_error = str(exc)
                     self.daily_locked, self.drawdown_locked = row["daily_locked"], row["drawdown_locked"]
                     previous = conn.execute("SELECT daily_pct,total_pct FROM drawdown_checkpoint WHERE mode=?",
@@ -133,6 +135,7 @@ class PortfolioRiskManager:
                     def legacy_loss(base):
                         return max(0., 100 * (base - account.equity) / base) if base > 0 else 0.
                     return legacy_loss(row["baseline"]), legacy_loss(row["peak"])
+                self.settlements = levels.settlements
                 self.breach = levels.breach
                 self.history_error = ""
                 self.daily_locked, self.drawdown_locked = levels.daily_locked, levels.drawdown_locked

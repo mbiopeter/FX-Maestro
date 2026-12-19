@@ -17,6 +17,7 @@ class Levels:
     drawdown_locked: bool = False
 
     breach: str = ""
+    settlements: dict | None = None
 
     def observe(self, day, equity, capital, risk, stamp=None):
         if day < self.day:
@@ -52,23 +53,34 @@ def reconcile(conn, mode, guard, account, deals, day, risk):
         if previous != deal:
             raise ValueError("Conflicting broker deal ticket")
     deals = list(tickets.values())
+    totals = dict(deposits=0., withdrawals=0., credits=0., bonuses=0., trading=0.,
+                  commissions=0., swaps=0., fees=0., other=0.)
     digest = hashlib.sha256()
     count = checkpoint["deal_count"] if checkpoint else 0
     if count > len(deals):
         raise ValueError("Broker history is incomplete")
     for index, d in enumerate(sorted(deals, key=lambda d: (d.time, d.ticket))):
-        if d.ticket <= 0 or d.type not in range(18) or d.type in (13, 14):
+        if d.ticket <= 0 or d.type not in range(18) or d.type in (5, 13, 14):
             raise ValueError("Ambiguous broker deal history")
         amount = math.fsum((d.profit, d.commission, d.swap, d.fee))
         if not math.isfinite(amount):
             raise ValueError("Invalid settlement")
-        flow = d.profit if d.type in (2, 3, 5, 6) else 0.
+        category = {0: "trading", 1: "trading", 2: "deposits" if d.profit >= 0 else "withdrawals",
+                    3: "credits", 6: "bonuses", 7: "commissions", 8: "commissions",
+                    9: "commissions", 10: "commissions", 11: "commissions"}.get(d.type, "other")
+        totals[category] += d.profit
+        totals["commissions"] += d.commission
+        totals["swaps"] += d.swap
+        totals["fees"] += d.fee
+        flow = d.profit if d.type in (2, 3, 6) else 0.
         digest.update(repr((d.ticket, d.time.timestamp(), d.type, amount, flow)).encode())
         if index + 1 == count and digest.hexdigest() != checkpoint["digest"]:
             raise ValueError("Previously reconciled deal history changed")
         if index >= count:
             entries.append((d.time, amount, flow))
 
+    totals["net_external"] = math.fsum(totals[k] for k in ("deposits", "withdrawals", "credits", "bonuses"))
+    totals["net_realized"] = math.fsum(totals[k] for k in ("trading", "commissions", "swaps", "fees", "other"))
     capital = account.balance + account.credit
     if not math.isfinite(capital):
         raise ValueError("Invalid account capital")
@@ -91,15 +103,28 @@ def reconcile(conn, mode, guard, account, deals, day, risk):
     events.extend((stamp, 1, equity, balance) for stamp, equity, balance in observations)
     running = raw_peak = opening
     pure_funding = bool(entries) and abs(opening) < 1e-6 and all(d.type in (2, 3, 5, 6) for d in deals)
+    matched = abs(opening) < 1e-6 and all(d.type in (0, 1, 2) for d in deals)
+    prior_snapshot = None
+    withdrawal = 0.
+    first_raw_breach = None
     for stamp, observation, amount, flow in sorted(events, key=lambda e: (e[0], e[1])):
         event_day = stamp.date().isoformat()
         if observation:
+            matched &= math.isclose(flow, running, abs_tol=1e-6)
             pure_funding &= math.isclose(amount, running, abs_tol=1e-6)
+            if raw_peak > 0 and 100 * (raw_peak - amount) >= risk.max_drawdown_pct * raw_peak:
+                if first_raw_breach is None:
+                    first_raw_breach = (prior_snapshot is not None and withdrawal < 0
+                                        and math.isclose(prior_snapshot + withdrawal, amount, abs_tol=.005))
+            prior_snapshot, withdrawal = amount, 0.
             levels.observe(event_day, amount, running, risk, stamp)
             raw_peak = max(raw_peak, amount)
             continue
         if levels.day != event_day:
             levels.observe(event_day, running, running, risk, stamp)
+        if amount != flow or flow > 0:
+            prior_snapshot = None
+        withdrawal += flow
         at_peak = running == levels.peak
         at_baseline = running == levels.baseline
         running += amount
@@ -115,7 +140,7 @@ def reconcile(conn, mode, guard, account, deals, day, risk):
             levels.day_basis = levels.baseline
 
     if not checkpoint and guard["day"]:
-        proven = (pure_funding and math.isclose(raw_peak, guard["peak"], abs_tol=1e-6)
+        proven = ((pure_funding or (matched and first_raw_breach)) and math.isclose(raw_peak, guard["peak"], abs_tol=1e-6)
                   and any(flow < 0 for _, _, flow in entries))
         if not proven:
             levels.peak += max(0., guard["peak"] - raw_peak)
@@ -126,6 +151,7 @@ def reconcile(conn, mode, guard, account, deals, day, risk):
                 if not entries and not observations:
                     levels.day = day
                     levels.baseline = levels.day_basis = guard["baseline"]
+    levels.settlements = totals
     result = levels.observe(day, account.equity, capital, risk)
     if levels.drawdown_locked:
         if levels.breach and not guard["drawdown_locked"]:
