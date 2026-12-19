@@ -89,6 +89,7 @@ class PortfolioRiskManager:
         self.risk = risk_settings
         self.sessions = session_settings
         self._repo = repository
+        self.breach = ""
         self._mt5 = mt5_client
         self.history_error = ""
         self.magic_number = magic_number
@@ -132,6 +133,7 @@ class PortfolioRiskManager:
                     def legacy_loss(base):
                         return max(0., 100 * (base - account.equity) / base) if base > 0 else 0.
                     return legacy_loss(row["baseline"]), legacy_loss(row["peak"])
+                self.breach = levels.breach
                 self.history_error = ""
                 self.daily_locked, self.drawdown_locked = levels.daily_locked, levels.drawdown_locked
                 return result
@@ -248,12 +250,17 @@ class PortfolioRiskManager:
         daily_dd, max_dd = self.update_equity_baselines(account, dt)
         if self.history_error:
             reasons.append(f"Drawdown history unavailable ({self.history_error})")
-        if self.daily_locked:
+        elif self.daily_locked:
             msg = f"Daily loss lock active (current {daily_dd:.2f}%, limit {self.risk.daily_loss_limit_pct:.2f}%)"
+            if daily_dd < self.risk.daily_loss_limit_pct:
+                msg = f"Previous daily breach held until UTC rollover (current {daily_dd:.2f}%)"
             reasons.append(msg)
             self._repo.insert_risk_event("DAILY_LOSS_LIMIT", "CRITICAL", msg, "BLOCK_NEW_ENTRIES", defn.canonical)
-        if self.drawdown_locked:
+        if self.drawdown_locked and not self.history_error:
             msg = f"Max drawdown lock active (current {max_dd:.2f}%, limit {self.risk.max_drawdown_pct:.2f}%)"
+            if max_dd < self.risk.max_drawdown_pct:
+                msg = (f"Historical drawdown lock ({self.breach or 'origin unavailable'}). "
+                       f"Current {max_dd:.2f}%, limit {self.risk.max_drawdown_pct:.2f}%. Manual review required.")
             reasons.append(msg)
             self._repo.insert_risk_event("MAX_DRAWDOWN", "CRITICAL", msg, "BLOCK_NEW_ENTRIES", defn.canonical)
 

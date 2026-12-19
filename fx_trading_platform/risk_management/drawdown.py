@@ -16,7 +16,9 @@ class Levels:
     daily_locked: bool = False
     drawdown_locked: bool = False
 
-    def observe(self, day, equity, capital, risk):
+    breach: str = ""
+
+    def observe(self, day, equity, capital, risk, stamp=None):
         if day < self.day:
             raise ValueError("Stale equity observation")
         if day != self.day:
@@ -35,6 +37,8 @@ class Levels:
         daily = loss(self.baseline, self.day_basis)
         total = loss(self.peak, self.peak_basis)
         self.daily_locked |= daily >= risk.daily_loss_limit_pct
+        if not self.drawdown_locked and total >= risk.max_drawdown_pct:
+            self.breach = f"{total:.2f}% against {risk.max_drawdown_pct:.2f}% at {(stamp or datetime.now(timezone.utc)).isoformat()}"
         self.drawdown_locked |= total >= risk.max_drawdown_pct
         return daily, total
 
@@ -91,11 +95,11 @@ def reconcile(conn, mode, guard, account, deals, day, risk):
         event_day = stamp.date().isoformat()
         if observation:
             pure_funding &= math.isclose(amount, running, abs_tol=1e-6)
-            levels.observe(event_day, amount, running, risk)
+            levels.observe(event_day, amount, running, risk, stamp)
             raw_peak = max(raw_peak, amount)
             continue
         if levels.day != event_day:
-            levels.observe(event_day, running, running, risk)
+            levels.observe(event_day, running, running, risk, stamp)
         at_peak = running == levels.peak
         at_baseline = running == levels.baseline
         running += amount
@@ -104,7 +108,7 @@ def reconcile(conn, mode, guard, account, deals, day, risk):
         raw_peak = max(raw_peak, running)
         # Funding alone says nothing about the value of open positions.
         if amount != flow:
-            levels.observe(event_day, running, running, risk)
+            levels.observe(event_day, running, running, risk, stamp)
         if flow and at_peak and not observations and (not checkpoint or not checkpoint["total_pct"]):
             levels.peak_basis = levels.peak
         if flow and at_baseline and not observations and (not checkpoint or not checkpoint["daily_pct"]):
@@ -123,6 +127,15 @@ def reconcile(conn, mode, guard, account, deals, day, risk):
                     levels.day = day
                     levels.baseline = levels.day_basis = guard["baseline"]
     result = levels.observe(day, account.equity, capital, risk)
+    if levels.drawdown_locked:
+        if levels.breach and not guard["drawdown_locked"]:
+            conn.execute("""INSERT INTO risk_events(event_type,severity,message,action_taken)
+                            VALUES ('DRAWDOWN_ACTIVATED','CRITICAL',?,'BLOCK_NEW_ENTRIES')""",
+                         (levels.breach,))
+        else:
+            activation = conn.execute("""SELECT message FROM risk_events WHERE event_type='DRAWDOWN_ACTIVATED'
+                                         ORDER BY id DESC LIMIT 1""").fetchone()
+            levels.breach = activation[0] if activation else "legacy breach pending verification"
     if not checkpoint and guard["drawdown_locked"] and not levels.drawdown_locked:
         conn.execute("""INSERT INTO risk_events(event_type,severity,message,action_taken)
                         VALUES ('MAX_DRAWDOWN_RECONCILED','INFO',?,'RELEASE_LOCK')""",

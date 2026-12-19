@@ -115,3 +115,32 @@ def test_duplicate_and_conflicting_tickets(tmp_path):
     history.deals.append(SimpleNamespace(**{**vars(history.deals[0]), "profit": 50}))
     guard.update_equity_baselines(ACCOUNT, NOW)
     assert "Conflicting" in guard.history_error
+
+
+@pytest.mark.parametrize("pct", [.01, .03])
+def test_withdrawal_with_small_floating_deficit(tmp_path, pct):
+    history = History()
+    history.add(2, 1000)
+    history.add(2, -888)
+    history.account = replace(ACCOUNT, balance=112, equity=112*(1-pct/100))
+    guard = manager(tmp_path / "ledger", history)
+    assert guard._repo.bind_ledger("DEMO", ACCOUNT)
+    with guard._repo.connection() as conn:
+        conn.execute("UPDATE account_guard SET peak=1000,baseline=1000,day=?,drawdown_locked=1",
+                     (NOW.date().isoformat(),))
+    assert guard.update_equity_baselines(history.account, NOW)[1] == pytest.approx(pct)
+    assert not guard.drawdown_locked
+
+
+def test_recovered_equity_keeps_original_activation(tmp_path):
+    history = History()
+    history.add(2, 1000)
+    history.account = replace(ACCOUNT, equity=750)
+    path = tmp_path / "ledger"
+    guard = manager(path, history)
+    guard.update_equity_baselines(history.account, NOW)
+    history.account = ACCOUNT
+    restored = manager(path, history)
+    restored.update_equity_baselines(ACCOUNT, NOW)
+    assert restored.drawdown_locked and restored.breach == guard.breach
+    assert "25.00%" in restored.breach
