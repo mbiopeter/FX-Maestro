@@ -11,6 +11,7 @@ from fx_trading_platform.application.lease import try_lease
 from fx_trading_platform.mt5.client import MT5Client
 
 
+HOLD_KEY = "operational_reset_pending"
 RESET_KEY = "strategy_learning_reset"
 CLEAR_TABLES = (
     "technical_analysis", "fundamental_analysis", "currency_strength", "market_data",
@@ -173,6 +174,8 @@ def reset_learning(db_path: Path, backup_path: Path, client: MT5Client, *, encry
             latest = client.get_account_info()
             if not latest or latest.balance != state["baseline"]["balance"] or latest.equity != state["baseline"]["equity"]:
                 raise RuntimeError("Broker capital changed before reset commit")
+        if encrypted_export:
+            connection.execute("DELETE FROM bot_configuration WHERE key=?", (HOLD_KEY,))
         connection.commit()
         return stamp, counts
 
@@ -186,6 +189,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("recovery_db", type=Path, help="New private SQLite recovery copy")
     parser.add_argument("--ledger", type=Path, required=True, help="Exact account ledger")
+    parser.add_argument("--prepare", action="store_true", help="Persist an entry hold without deleting history")
     parser.add_argument("--confirm-reset", action="store_true", help="Authorize removal of the listed history")
     args = parser.parse_args()
     client = None
@@ -195,6 +199,15 @@ def main():
         from fx_trading_platform.database.repository import TradingRepository
 
         ledger = args.ledger.resolve(strict=True)
+        if args.prepare:
+            if args.confirm_reset:
+                parser.error("Prepare and confirm are separate operations")
+            with closing(sqlite3.connect(ledger)) as conn, conn:
+                conn.execute("BEGIN IMMEDIATE")
+                if conn.execute("SELECT 1 FROM bot_configuration WHERE key=?", (RESET_KEY,)).fetchone():
+                    raise RuntimeError("Reset already completed")
+                conn.execute("INSERT OR IGNORE INTO bot_configuration(key,value_json,updated_by) VALUES(?,?,?)",
+                             (HOLD_KEY, "true", "reset-preparation"))
         print(json.dumps({"removal_inventory": inventory(ledger, operational=True)}))
         if not args.confirm_reset:
             return 0

@@ -310,3 +310,13 @@ def test_broker_price_representation_does_not_mask_a_missing_or_shifted_stop():
     for stop in (0, 1.50638, 1.5064, float("nan")):
         pos.sl = stop
         assert not bracket_matches(pos, 1.50639, 1.46285, .00001)
+
+
+def test_reset_hold_blocks_order_before_reservation(entry):
+    from fx_trading_platform.database.learning_reset import HOLD_KEY
+    orch, backend, mapped, signal = entry
+    orch.repository.set_config(HOLD_KEY, True)
+    outcome = run_entry(entry)
+    assert not outcome.executed and "reset pending" in outcome.message
+    with orch.repository.connection() as conn:
+        assert not conn.execute("SELECT 1 FROM entry_intents").fetchone()

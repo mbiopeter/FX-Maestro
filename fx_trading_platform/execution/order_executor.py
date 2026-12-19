@@ -278,6 +278,9 @@ class OrderExecutor:
             logger.exception("Could not persist entry audit for %s", signal.signal_id)
 
     def _check_controls(self, mapped, now, allowed):
+        from fx_trading_platform.database.learning_reset import HOLD_KEY
+        if self._repo.get_config(HOLD_KEY):
+            raise EntryBlocked("RESET_PENDING", "Operational reset pending. Position monitoring continues.")
         if not allowed():
             raise EntryBlocked("ENTRY_DISABLED", "Trading controls block new entries")
         if not self.calendar_allowed(mapped, now):
