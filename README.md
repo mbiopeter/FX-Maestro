@@ -12,9 +12,11 @@ FX-Maestro is a Python workstation for analyzing foreign exchange and Gold, mana
 
 [Hybrid MT5 streaming](docs/market-stream.md) covers the optional EA, WebSocket updates, service startup, polling fallback and benchmark.
 
+**Evaluation release.** All nine rules can generate analysis. Their orders are blocked on LIVE. DEMO orders require explicit authorization in strategy settings and all ordinary execution checks. See the [implementation and validation report](docs/engine-upgrade.md) before using the new rules or planning a historical reset.
+
 ## How a decision becomes a trade
 
-1. The orchestrator collects quotes, completed candles, currency strength and economic context. [Six default and thirteen optional strategies](docs/trading-strategies.md) evaluate setups.
+1. The orchestrator collects quotes, completed candles, currency strength and economic context. [Nine independently evaluated strategies](docs/trading-strategies.md) evaluate setups.
 2. The [signal engine](docs/signal-engine.md) weighs evidence, checks confirmation and builds structural stops and targets. The workstation distinguishes setup scores from [validated probability estimates](docs/quantitative-learning.md) when available.
 3. The engine ranks candidates and checks [portfolio limits](docs/risk-management.md), account identity and execution conditions. A scan can finish without placing an order.
 4. The [execution layer](docs/order-execution.md) records intent before sending and checks broker evidence. [Position monitoring](docs/position-management.md) tracks protection, thesis changes and realized outcomes.
