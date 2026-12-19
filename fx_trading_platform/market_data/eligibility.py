@@ -1,5 +1,6 @@
 """Low-cost entry screening before fetching the full timeframe stack."""
 from math import isfinite
+import numpy as np
 from fx_trading_platform.strategies.market import atr
 
 
@@ -7,7 +8,13 @@ def activity(frame, spread, limit):
     if len(frame) < 40 or not frame.timestamp.is_monotonic_increasing or frame.timestamp.duplicated().any():
         return 0., "insufficient or unordered M15 history"
     recent = frame.tail(21)
-    scale = atr(frame).iloc[-1]
+    if (not np.isfinite(frame[["open", "high", "low", "close"]]).all().all()
+            or (frame.low <= 0).any()
+            or (frame.high < frame[["open", "close"]].max(axis=1)).any()
+            or (frame.low > frame[["open", "close"]].min(axis=1)).any()):
+        return 0., "inconsistent M15 candle"
+    volatility = atr(frame)
+    scale = volatility.iloc[-1]
     if not isfinite(scale) or scale <= 0 or (recent.high < recent.low).any():
         return 0., "invalid or flat M15 range"
     cost = spread / scale
@@ -26,5 +33,12 @@ def activity(frame, spread, limit):
         participation = min(1., ticks.tail(5).mean() / ticks.median())
         if participation < .1:
             return 0., "tick activity collapsed"
-    quality = (1-cost/limit) + efficiency + min(1., displacement) + participation
+    width = recent.high.max() - recent.low.min()
+    compression = scale < .85*volatility.iloc[-30:-10].median()
+    if not compression and efficiency < .08 and width < 1.8*scale:
+        return 0., "insufficient directional structure or range"
+    if width <= 4*spread:
+        return 0., "range too narrow for transaction cost"
+    clarity = max(efficiency, min(1., width/(5*scale)), .5 if compression else 0.)
+    quality = (1-cost/limit) + clarity + min(1., displacement) + participation
     return float(quality), "eligible"

@@ -644,7 +644,13 @@ class TradingOrchestrator:
         tick_ages = []
         from fx_trading_platform.market_data.eligibility import activity
 
+        has_news, active_news = self.news_service.get_active_news(now_utc=ref_now)
+        self._latest_news_headlines = [f"[{a['source']}] {a['title']}" for a in active_news[:5]]
+        econ_events = self.repository.get_economic_events(limit=200)
+        fund_outlooks = self.fundamental_engine.analyze_currencies(active_news, econ_events, has_news_coverage=has_news, persist=True)
+        calendar_health = self.calendar_service.health(ref_now)
         candidates = {}
+        screened = set()
         screening = {}
         held_symbols = {p.symbol for p in bot_pos}
         for sym in target_symbols:
@@ -655,17 +661,39 @@ class TradingOrchestrator:
             try:
                 snap = self.market_data.get_live_snapshot(mapped, now_utc=datetime.now(timezone.utc) if scheduled else ref_now)
                 if snap is None:
-                    data_skips["quote or symbol specification unavailable"] += 1
+                    screening[sym] = "quote or symbol specification unavailable"
+                    data_skips[screening[sym]] += 1
                     continue
                 self._latest_snapshots[sym] = snap
                 if (snap.is_stale or not snap.market_open) and mapped.broker_symbol not in held_symbols:
-                    data_skips["stale quote" if snap.is_stale else "market closed"] += 1
+                    screening[sym] = "stale quote" if snap.is_stale else "market closed"
+                    data_skips[screening[sym]] += 1
                     continue
+                screened.add(sym)
                 tick_ages.append(snap.tick_age_seconds)
 
                 if mapped.broker_symbol in held_symbols:
                     candidates[sym] = 10.
                     screening[sym] = "position monitoring"
+                    continue
+                definition = mapped.definition
+                legs = {definition.base_currency, definition.quote_currency}
+                if definition.is_metal:
+                    legs.add("USD")
+                missing = [leg for leg in sorted(legs) if leg not in fund_outlooks or not fund_outlooks[leg].has_data]
+                reason = None
+                if calendar_health != "AVAILABLE":
+                    reason = f"calendar {calendar_health}"
+                elif missing:
+                    reason = "missing current news for " + ", ".join(missing)
+                elif snap.spread_pips_or_points > definition.max_spread_pips_or_points:
+                    reason = "spread exceeds instrument ceiling"
+                elif not self.signal_engine.strategies:
+                    reason = "no enabled strategies"
+                if reason:
+                    screening[sym] = reason
+                    data_skips[reason] += 1
+                    self._latest_signals.pop(sym, None)
                     continue
                 bars = self.market_data.sync_ohlcv(mapped, "M15", bars=120, closed_only=True,
                                                    now_utc=ref_now, reuse_closed_cache=True)
@@ -677,8 +705,11 @@ class TradingOrchestrator:
                     data_skips[reason] += 1
                     continue
                 self._latest_dfs.setdefault(sym, {})["M15"] = bars
-                candidates[sym] = quality
+                coverage = min(len(fund_outlooks[leg].drivers) for leg in legs)
+                candidates[sym] = quality + .1*min(3, coverage)
             except Exception as exc:
+                screening[sym] = "screening failed"
+                data_skips[screening[sym]] += 1
                 errors.append(f"{sym} screening failed: {exc}")
 
         ranked = sorted(candidates, key=candidates.get, reverse=True)
@@ -722,10 +753,6 @@ class TradingOrchestrator:
                 logger.exception("Error analyzing %s", sym)
 
         # News, Fundamental, and Currency Strength
-        has_news, active_news = self.news_service.get_active_news(now_utc=ref_now)
-        self._latest_news_headlines = [f"[{a['source']}] {a['title']}" for a in active_news[:5]]
-        econ_events = self.repository.get_economic_events(limit=200)
-        fund_outlooks = self.fundamental_engine.analyze_currencies(active_news, econ_events, has_news_coverage=has_news, persist=True)
         strength_map = self.strength_engine.compute(
             {symbol: self._latest_mtf[symbol] for symbol in fresh_analysis}, fund_outlooks, persist=True,
         )
@@ -999,7 +1026,7 @@ class TradingOrchestrator:
         summary = CycleSummary(
             timestamp=ref_now.strftime("%Y-%m-%dT%H:%M:%SZ"),
             mt5_connected=True,
-            instruments_scanned=len(fresh_analysis),
+            instruments_scanned=len(screened),
             signals_generated=signals_gen,
             actionable_signals=actionable,
             trades_executed=executed,
