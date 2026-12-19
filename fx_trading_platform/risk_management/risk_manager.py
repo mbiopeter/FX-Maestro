@@ -214,7 +214,7 @@ class PortfolioRiskManager:
 
         if lots < minimum_lots:
             return 0.0, 0.0, (
-                f"No allowed lot size for {defn.canonical} within the ${risk_amount:.2f} risk budget "
+                f"No allowed lot size for {defn.canonical} within the {risk_amount:.4f} account-currency risk budget "
                 f"(minimum {minimum_lots:g} lots, broker maximum {spec.volume_max:g})"
             )
 

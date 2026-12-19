@@ -1,5 +1,6 @@
 """Explicit portfolio proposals. Instrument feasibility remains a per-order check."""
-from math import isfinite
+from datetime import datetime, timezone
+from math import floor, isfinite
 
 PROFILES = {"Balanced": (.5, 3, 300., 2., 8.),
             "Professional / Conservative": (.25, 4, 500., 1., 5.),
@@ -21,7 +22,7 @@ def propose(account, profile, current):
             count = min(count, 2)
         if capital >= 1000:
             pct *= .5
-    pct = round(pct * capital / equity, 4)
+    pct = floor(pct * capital / equity * 10000) / 10000
     if pct < .05 or account.margin * margin > equity * 100:
         raise ValueError("Insufficient free capital for this profile")
     aggregate = max(.25, count * pct)
@@ -31,6 +32,36 @@ def propose(account, profile, current):
         max_aggregate_open_risk_pct=aggregate, max_currency_exposure_pct=max(.5, min(aggregate, 2*pct)),
         max_gold_exposure_pct=max(.25, pct), daily_loss_limit_pct=daily, max_drawdown_pct=drawdown,
     ))
+
+
+def sizing_examples(orch, account, proposal):
+    """Price active structural stops using the execution sizing routine without sending orders."""
+    from fx_trading_platform.risk_management.risk_manager import PortfolioRiskManager
+    manager = PortfolioRiskManager(proposal, orch.settings.sessions, orch.repository, orch.settings.mt5.magic_number)
+    for symbol, signal in orch._latest_signals.copy().items():
+        mapped = orch.symbol_mapper.mapped_symbols.get(symbol)
+        expiry = signal.evidence.get("strategy_setup", {}).get("expires_at")
+        if (not mapped or not expiry or signal.decision.value not in ("BUY", "SELL")
+                or datetime.fromisoformat(expiry) <= datetime.now(timezone.utc)):
+            continue
+        snapshot = orch.market_data.get_live_snapshot(mapped)
+        if not snapshot or not snapshot.market_open or not snapshot.spec.allows(signal.direction):
+            continue
+        spec = snapshot.spec
+        sell = signal.direction == "SELL"
+        quote = snapshot.tick.bid if sell else snapshot.tick.ask
+        stop = signal.sl_price
+        if not stop or abs(quote-stop) <= spec.min_stop_distance() + snapshot.spread_price:
+            continue
+        try:
+            stressed = orch.mt5_client.stop_loss_amount(mapped.broker_symbol, int(sell), spec.volume_min,
+                                                       quote, stop, proposal)
+        except ValueError:
+            continue
+        lots, loss, reason = manager.calculate_position_size(
+            account.equity, quote, stop, spec, mapped.definition, stressed_per_lot=stressed/spec.volume_min)
+        yield dict(symbol=symbol, stop=stop, lots=lots, estimated_loss=loss, broker_minimum=spec.volume_min,
+                   volume_step=spec.volume_step, contract_size=spec.trade_contract_size, sizing=reason)
 
 
 def preview(st, orch):
@@ -61,11 +92,20 @@ def preview(st, orch):
                "Instrument minimum volume and margin may prevent all entries.")
     changes = {k: v for k, v in proposal.model_dump().items() if v != getattr(orch.settings.risk, k)}
     st.json(changes)
+    examples = list(sizing_examples(orch, account, proposal))
+    if examples:
+        st.dataframe(examples, hide_index=True)
+    else:
+        st.caption("No current confirmed setups available for broker sizing.")
+    signature = (account.ledger_identity, profile, proposal.model_dump_json(), account.balance)
+    previous = st.session_state.get(key + "_displayed")
+    st.session_state[key + "_displayed"] = signature
     if "Aggressive" in profile and not st.checkbox(f"I accept aggressive limits for {mode}", key=f"accept_{mode}"):
         return None
     if changes and st.button(f"Apply {profile} to {mode}"):
         latest = client.get_account_info()
-        if not latest or latest.ledger_identity != account.ledger_identity or latest != account:
+        if (previous != signature or not latest or latest.ledger_identity != account.ledger_identity
+                or latest != account):
             st.warning("Account changed. Review the updated proposal.")
             return None
         st.session_state.pop(key, None)
