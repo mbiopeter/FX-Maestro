@@ -45,25 +45,28 @@ E2E_CALENDAR = json.dumps(
 
 
 def _seed_bullish_gold_setup(backend: MockMT5Backend, now: datetime) -> None:
-    """Create an H4 Donchian setup, with H1 directional confirmation near the quote."""
+    """Create an M15 Donchian setup, with H1 directional confirmation near the quote."""
     generated = {}
     for idx, (tf_name, tf_code) in enumerate(TIMEFRAME_MAP.items()):
         generated[tf_name] = generate_synthetic_ohlcv(
             "XAUUSDm", tf_name, count=275, start_price=2610.0, drift=0.30,
             volatility=.65, seed=200 + idx, end_time=now,
         )
-    channel = generated["H4"]
-    upper = max(item["high"] for item in channel[-57:-2])
+    hourly = generated["H1"]
+    peak = max(row["high"] for row in hourly[-22:-2])
+    hourly[-2].update(open=peak-.8, low=peak-.9, high=peak+.9, close=peak+.85)
+    channel = generated["M15"]
+    upper = max(item["high"] for item in channel[-22:-2])
     previous = channel[-3]
     previous["close"] = (previous["high"] + previous["low"]) / 2 - .35
     previous["low"] = min(previous["low"], previous["close"] - .05)
-    previous["close"] = min(previous["close"], max(item["high"] for item in channel[-58:-3]) - .01)
+    previous["close"] = min(previous["close"], max(item["high"] for item in channel[-23:-3]) - .01)
     previous["low"] = min(previous["low"], previous["close"] - .05)
     bar = channel[-2]
     price = round(upper + .4, 3)
     bar.update(open=upper - .9, close=price, low=upper - 1.1, high=price + .15)
     for timeframe, rows in generated.items():
-        if timeframe != "H4":
+        if timeframe != "M15":
             shift = price - rows[-2]["close"]
             for candle in rows:
                 for field in ("open", "high", "low", "close"):
@@ -85,6 +88,7 @@ def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path, monkeyp
     _seed_bullish_gold_setup(backend, now)
 
     settings = AppSettings(base_dir=tmp_path, trading_mode=mode)
+    settings.signals.demo_strategy_orders = True
     settings.signals.min_signal_score = 70.0
     settings.sessions.enforce_sessions = True
 
@@ -140,9 +144,13 @@ def test_full_end_to_end_acceptance_and_restart_recovery(tmp_path: Path, monkeyp
     assert cycle1.mt5_connected is True
     assert cycle1.instruments_scanned == 3
     by_strategy = cycle1.diagnostics["strategies"]
-    assert len(by_strategy) == 8
+    assert len(by_strategy) == 9
     assert all(sum(dispositions.values()) == cycle1.signals_generated for dispositions in by_strategy.values())
     assert cycle1.actionable_signals >= 1
+    if mode == TradingMode.LIVE:
+        assert not cycle1.trades_executed and not backend.sent_requests
+        assert any("authorized DEMO" in reason for reason in cycle1.diagnostics["entries"])
+        return
     assert cycle1.trades_executed >= 1
 
     open_trades = orch.repository.get_open_trades(mode=mode.value)

@@ -28,7 +28,7 @@ def spec():
 
 
 def test_default_registry_and_persisted_configuration(tmp_path):
-    assert len(ALL_STRATEGIES) == 8
+    assert len(ALL_STRATEGIES) == 9
     assert [s.name for s in SignalEngine(SignalSettings()).strategies] == [cls.name for cls in ALL_STRATEGIES]
     selected = SignalSettings(enabled_strategies={cls.name: cls.name == "donchian_turtle" for cls in ALL_STRATEGIES},
                               strategy_rules={"donchian_entries": (22, 60)})
