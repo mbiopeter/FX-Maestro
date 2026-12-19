@@ -1,5 +1,7 @@
 # Engine upgrade and validation report
 
+See the [subsequent deployment, DEMO reset hold and per-strategy broker results](worker-validation.md) for the current status. The following report records the earlier evaluation.
+
 ## Release decision
 
 The nine rules are available for analysis. All nine are blocked from LIVE orders. DEMO submission requires a separate strategy-settings opt-in, an eligible account and the normal execution checks. No rule has passed a profitability screen. No broker order, reset or deployment was performed during development.
