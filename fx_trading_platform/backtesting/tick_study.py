@@ -18,7 +18,8 @@ from types import SimpleNamespace
 
 def managed_exit(stamp, quotes, start, sign, entry, stop, target, minimum, cost, policy):
     """Counterfactuals on executable quotes. Change protection only after closed five-minute bars."""
-    if policy not in ("fixed", "swing", "atr", "momentum"):
+    atr_width = {"atr": 2.5, "atr_2": 2., "atr_3": 3.}.get(policy)
+    if atr_width is None and policy not in ("fixed", "swing", "momentum"):
         raise ValueError(policy)
     bars = []
     boundaries = np.searchsorted(stamp, start + np.arange(1, 48)*300000)
@@ -42,7 +43,7 @@ def managed_exit(stamp, quotes, start, sign, entry, stop, target, minimum, cost,
         if volatility <= 0:
             continue
         swing = min(low[-4:])-.25*volatility
-        candidate = max(high)-2.5*volatility if policy == "atr" else swing
+        candidate = max(high)-atr_width*volatility if atr_width else swing
         if not max(sign*stop, sign*entry+cost) < candidate < close[-1]-minimum:
             continue
         stop = sign*candidate
@@ -136,9 +137,10 @@ def study(folder, signals, ticks):
         base, stress = [price(signal, quotes, at, spec, scale) for scale in (1., 1.5)]
         policies = {}
         if base and row["strategy"] not in ("rsi_reversion", "mean_reversion"):
-            for policy in ("atr", "swing", "momentum"):
+            for policy in ("atr", "atr_2", "atr_3", "swing", "momentum"):
                 policies[policy] = [price(signal, quotes, at, spec, scale, policy) for scale in (1., 1.5)]
-        yield dict(row, policies=policies, status="priced" if base else "excluded", baseline=base, stress=stress)
+        yield dict(row, policies=policies, frictionless=price(signal, quotes, at, spec, 0.) if base else None,
+                   status="priced" if base else "excluded", baseline=base, stress=stress)
 
 
 if __name__ == "__main__":
