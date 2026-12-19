@@ -134,6 +134,8 @@ class SignalEngine:
                 failures.append("Strategy confirmation expired")
             if not fundamental.has_data or fundamental.news_quality_score <= 0:
                 failures.append("Insufficient fundamental or news coverage")
+            if result.strategy_name == "currency_momentum" and fundamental.outlook != expected:
+                failures.append("Relative momentum lacks directional fundamental support")
             if blackout[0]:
                 failures.append(blackout[1] or "Economic news blackout active")
             ref = mtf.timeframes.get(result.timeframe)

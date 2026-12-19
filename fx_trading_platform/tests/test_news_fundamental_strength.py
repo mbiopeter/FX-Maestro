@@ -153,7 +153,11 @@ def test_fundamental_and_currency_strength(tmp_path: Path):
     outlooks = fund_engine.analyze_currencies(news_rows, econ_rows, has_news_coverage=True, persist=True)
     assert outlooks["USD"].outlook == "BULLISH"
     eurusd_ctx = fund_engine.evaluate_instrument(get_instrument_definition("EURUSD"), outlooks)
-    assert eurusd_ctx.outlook == "BEARISH"  # Strong USD makes EURUSD fundamental bearish
+    assert eurusd_ctx.outlook == "UNAVAILABLE" and not eurusd_ctx.has_data
+    news_rows.append({**news_rows[0], "currencies_json": '["EUR"]', "sentiment": "NEUTRAL",
+                      "source": "ECB", "title": "ECB keeps rates unchanged"})
+    verified = fund_engine.analyze_currencies(news_rows, econ_rows, True, persist=False)
+    assert fund_engine.evaluate_instrument(get_instrument_definition("EURUSD"), verified).outlook == "BEARISH"
 
     # Currency strength ranking (Gold excluded from Forex 1..8)
     mtf_analyzer = MultiTimeframeAnalyzer()

@@ -74,6 +74,23 @@ def market_strength(mapped, frames, as_of, rules):
         strong, weak = set(ordered[:band]), set(ordered[-band:])
         for symbol, item in mapped.items():
             base, quote = item.definition.base_currency, item.definition.quote_currency
+            if item.definition.is_metal:
+                # Metal/USD returns are already relative. Require independent USD breadth
+                # in the opposite direction without adding the dollar move twice.
+                metal = frames.get(base + "USD", {}).get(timeframe)
+                if (metal is None or "USD" not in ranks or quote not in ranks
+                        or not interval <= as_of - metal.timestamp.iloc[-1] < 2 * interval):
+                    continue
+                gaps = []
+                for offset in (0, 1):
+                    returns = [normalized_return(metal.close, period, offset) for period in horizons]
+                    if None in returns:
+                        break
+                    gaps.append(sum(returns)/len(returns) + ranks["USD"][offset] - ranks[quote][offset])
+                if len(gaps) == 2:
+                    direction = int("USD" in weak and gaps[0] > 0) - int("USD" in strong and gaps[0] < 0)
+                    output[symbol][label] = dict(gap=gaps[0], previous_gap=gaps[1], direction=direction)
+                continue
             if base not in ranks or quote not in ranks:
                 continue
             direction = int(base in strong and quote in weak) - int(quote in strong and base in weak)

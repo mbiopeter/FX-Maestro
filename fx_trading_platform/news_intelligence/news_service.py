@@ -30,6 +30,7 @@ CURRENCY_KEYWORDS: dict[str, tuple[str, ...]] = {
     "CAD": ("cad", "boc", "bank of canada", "macklem", "canada", "loonie"),
     "AUD": ("aud", "rba", "reserve bank of australia", "bullock", "australia", "aussie"),
     "NZD": ("nzd", "rbnz", "reserve bank of new zealand", "orr", "new zealand", "kiwi"),
+    "XAG": ("silver", "xag"),
     "XAU": ("gold", "xau", "bullion", "safe haven", "safe-haven", "precious metal", "treasury yield", "real yield"),
 }
 

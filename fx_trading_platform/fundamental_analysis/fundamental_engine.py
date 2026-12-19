@@ -48,7 +48,7 @@ class FundamentalAnalysisEngine:
         persist: bool = True,
     ) -> dict[str, CurrencyFundamentalOutlook]:
         """Compute fundamental outlook for each of the 8 major currencies + XAU."""
-        entities = MAJOR_CURRENCIES + ("XAU",)
+        entities = MAJOR_CURRENCIES + ("XAU", "XAG")
         outlooks: dict[str, CurrencyFundamentalOutlook] = {}
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -65,7 +65,7 @@ class FundamentalAnalysisEngine:
                 cred = float(art.get("source_credibility", 0.5))
                 imp = str(art.get("importance", "MEDIUM")).upper()
                 imp_w = 1.5 if imp == "HIGH" else (1.0 if imp == "MEDIUM" else 0.5)
-                confirmed_w = 1.0 if int(art.get("is_confirmed", 1)) == 1 else 0.5
+                confirmed_w = 1.0 if int(art.get("is_confirmed", 0)) == 1 else 0.5
                 w = cred * imp_w * confirmed_w
 
                 sent = str(art.get("sentiment", "NEUTRAL")).upper()
@@ -98,7 +98,7 @@ class FundamentalAnalysisEngine:
 
             news_score = (news_score_sum / news_weight_sum) if news_weight_sum > 0 else 0.0
             surprise_score = max(-1.0, min(1.0, econ_score_sum / max(1, econ_hits))) if econ_hits > 0 else 0.0
-            has_data = (news_hits > 0 or econ_hits > 0) or has_news_coverage
+            has_data = has_news_coverage and news_hits > 0 and news_weight_sum > 0
 
             if not has_data:
                 outlook_label = "UNAVAILABLE"
@@ -162,7 +162,8 @@ class FundamentalAnalysisEngine:
     ) -> InstrumentFundamentalContext:
         """Compute pair-level fundamental bias (base minus quote) or dedicated XAUUSD context."""
         if defn.is_gold:
-            if gold_macro_bias == "UNAVAILABLE" or gold_macro_bias is None:
+            if (gold_macro_bias in ("UNAVAILABLE", None) or gold_macro_score is None
+                    or not all(currency_outlooks.get(k) and currency_outlooks[k].has_data for k in ("USD", "XAU"))):
                 return InstrumentFundamentalContext(
                     canonical_symbol=defn.canonical,
                     outlook="UNAVAILABLE",
@@ -183,7 +184,7 @@ class FundamentalAnalysisEngine:
 
         base = currency_outlooks.get(defn.base_currency)
         quote = currency_outlooks.get(defn.quote_currency)
-        if not base or not quote or (not base.has_data and not quote.has_data):
+        if not base or not quote or not base.has_data or not quote.has_data:
             return InstrumentFundamentalContext(
                 canonical_symbol=defn.canonical,
                 outlook="UNAVAILABLE",
