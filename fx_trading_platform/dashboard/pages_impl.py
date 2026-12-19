@@ -981,7 +981,15 @@ def _trade_management_settings(st: Any, orch: TradingOrchestrator) -> None:
 
 
 def _risk_settings(st: Any, orch: TradingOrchestrator) -> None:
+    from fx_trading_platform.risk_management.profiles import preview
+
     risk = orch.settings.risk
+    proposal = preview(st, orch)
+    if proposal is not None:
+        orch.repository.set_config("risk_settings", proposal.model_dump(), updated_by="dashboard")
+        for field, value in proposal.model_dump().items():
+            setattr(risk, field, value)
+        st.rerun()
     st.caption("Limits apply to new trade entries. The risk snapshot is saved to SQLite for audit.")
     fields = (
         ("max_simultaneous_positions", "Max Simultaneous Trades", 1, 50, 1),
