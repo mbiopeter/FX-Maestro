@@ -140,16 +140,23 @@ class NewsIntelligenceService:
             try:
                 raw_xml = self._http_getter(src.url, self.settings.request_timeout_seconds)
                 parsed = feedparser.parse(raw_xml)
-                succeeded.append(src.name)
+                usable = False
                 for entry in parsed.entries[:25]:
                     article = self._parse_entry(entry, src, ref_now)
                     if article is None or article.published_at < cutoff:
                         continue
+                    if not article.currencies:
+                        continue
+                    usable = True
                     norm_title = self._normalize_title(article.title)
                     if norm_title in seen_normalized_titles:
                         continue
                     seen_normalized_titles.add(norm_title)
                     articles.append(article)
+                if usable:
+                    succeeded.append(src.name)
+                else:
+                    failed[src.name] = "No fresh relevant articles"
             except Exception as exc:
                 failed[src.name] = str(exc)
                 logger.debug("News source %s unavailable: %s", src.name, exc)
@@ -198,11 +205,11 @@ class NewsIntelligenceService:
         for r in rows:
             try:
                 pub = datetime.fromisoformat(str(r["published_at"]).replace("Z", "+00:00"))
-                if pub >= cutoff:
+                if cutoff <= pub <= ref_now:
                     fresh.append(r)
             except Exception:
                 continue
-        has_coverage = bool(self.last_fetch_summary and self.last_fetch_summary.has_coverage) or len(fresh) > 0
+        has_coverage = bool(self.settings.enabled and fresh and self.last_fetch_summary and self.last_fetch_summary.has_coverage)
         return has_coverage, fresh
 
     @staticmethod
@@ -225,7 +232,7 @@ class NewsIntelligenceService:
         url = str(entry.get("link", "")).strip()
 
         pub_dt = self._parse_timestamp(entry)
-        if pub_dt is None:
+        if pub_dt is None or pub_dt > ref_now:
             # Do not fabricate freshness if source provided no valid timestamp
             return None
 
@@ -242,7 +249,11 @@ class NewsIntelligenceService:
 
         instruments = self._map_currencies_to_instruments(currencies)
         importance = "HIGH" if any(k in text_blob for k in HIGH_IMPORTANCE_KEYWORDS) or src.category == "CENTRAL_BANK" else "MEDIUM"
-        is_confirmed = not any(term in text_blob for term in SPECULATIVE_TERMS)
+        is_confirmed = (
+            src.category == "CENTRAL_BANK" and bool(summary) and bool(url)
+            and any(term in text_blob for term in ("decided to", "voted to", "announced", "published"))
+            and not any(term in text_blob for term in SPECULATIVE_TERMS)
+        )
 
         bull_hits = sum(1 for t in BULLISH_TERMS if t in text_blob)
         bear_hits = sum(1 for t in BEARISH_TERMS if t in text_blob)

@@ -187,3 +187,15 @@ def test_weekly_feed_health(tmp_path):
     assert cal.health(later) == "OUT_OF_COVERAGE"
     cal.refresh(later)
     assert cal.health(later) == "UNAVAILABLE"
+
+
+def test_empty_and_future_only_feeds_fail_coverage(tmp_path):
+    now = datetime(2026, 12, 8, 8, tzinfo=timezone.utc)
+    for xml in ("<rss><channel/></rss>", SAMPLE_RSS):
+        svc = NewsIntelligenceService(
+            NewsSettings(), TradingRepository(tmp_path / "news.db"),
+            sources=(NewsSourceSpec("Fed", "https://example.com/rss", .98, "CENTRAL_BANK"),),
+            http_getter=lambda url, t: xml,
+        )
+        assert not svc.refresh(now).has_coverage
+        assert svc.get_active_news(now) == (False, [])
