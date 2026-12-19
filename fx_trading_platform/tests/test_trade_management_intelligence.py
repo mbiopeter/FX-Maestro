@@ -170,7 +170,7 @@ def test_dynamic_expansion_advances_stop_and_repeats_beyond_entry_target_cap(inp
     price = lambda multiple: round(1.1 + side * multiple * .001, 5)
     state = IntelligenceState(target_adjustments=2)
     stop, target = price(0), price(2)
-    for index, target_r in enumerate((2.5, 3, 3.5, 4, 4.5, 5, 5.5)):
+    for index, target_r in enumerate(i / 2 for i in range(5, 23)):
         at = 20 + index * 10
         quote = round(target - side * .0002, 5)
         swing = SwingPoint(20, (OPENED + timedelta(minutes=at - 10)).isoformat(), price(target_r - 1.4),
@@ -182,8 +182,10 @@ def test_dynamic_expansion_advances_stop_and_repeats_beyond_entry_target_cap(inp
         reference = context.mtf.timeframes["H1"]
         reference = replace(reference, structure=replace(reference.structure, last_swing_high=price(target_r + .1),
                                                           last_swing_low=price(target_r + .1)))
-        market = replace(context, mtf=replace(context.mtf, timeframes={"H1": reference, "M5": bar}))
-        position = ManagedTrade(direction, 1.1, price(-1), stop, target, quote, .04, OPENED)
+        market = replace(context, fundamental_outlook=aligned,
+                         mtf=replace(context.mtf, timeframes={"H1": reference, "M5": bar}))
+        setup = dict(native=True, family="trend", strategy="ma_trend", timeframe="M5", level=price(-.9))
+        position = ManagedTrade(direction, 1.1, price(-1), stop, target, quote, .04, OPENED, setup_thesis=setup)
         if not index:
             first = replace(position, quote=price(1.4))
             assert evaluate((first, market, bar), state, minute=at, settings=settings,

@@ -337,7 +337,7 @@ class PositionMonitor:
             return False
         closing_deal = max(out_deals, key=lambda d: (d.time, d.ticket))
         total_profit = sum(d.profit for d in deals)
-        total_comm = sum(d.commission for d in deals)
+        total_comm = sum(d.commission + d.fee for d in deals)
         total_swap = sum(d.swap for d in deals)
         close_price = closing_deal.price
         close_reason = closing_deal.comment or "BROKER_CLOSED"

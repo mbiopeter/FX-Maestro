@@ -270,6 +270,12 @@ class TradeManagementIntelligenceEngine:
             thesis = ThesisAssessment(ThesisState.DETERIORATING, level,
                                       (*opposing, *((f"Closed {timeframe} tested the original thesis boundary",) if breached else ())),
                                       min(100, sum(opposing.values()) + (20 if breached else 0)))
+        elif native and state.health in (ThesisState.DETERIORATING, ThesisState.RECOVERING) and (
+                not new_bar or state.health == ThesisState.DETERIORATING or len(support) < 2):
+            recovering = bool(bar and len(support) >= 2 and not breached)
+            thesis = ThesisAssessment(ThesisState.RECOVERING if recovering else ThesisState.DETERIORATING,
+                                      level, tuple(support) or ("Awaiting renewed structural support",),
+                                      min(100, 20 * len(support)))
         elif strengthening:
             thesis = ThesisAssessment(ThesisState.STRENGTHENING, level, tuple(support), min(100, 20 * len(support)))
         elif mtf or bar:
@@ -530,6 +536,17 @@ def _after_open(value: str, opened_at: datetime) -> bool:
 
 def _strategy_exit(setup, context, position, bar, now, side, interval, current_r):
     frame = context.mtf.closed_candles.get(setup["timeframe"]) if context.mtf else None
+    if frame is not None and len(frame) >= 22 and now - position.opened_at >= 3*interval:
+        closes = frame.close
+        if setup.get("strategy") in {"compression", "donchian_turtle", "opening_range"}:
+            level = setup.get("technical", {}).get("reclaim")
+            if level and all(side*(value-level) < 0 for value in closes.tail(2)) and side*bar.indicators.macd_hist < 0:
+                return "Two closes back inside the original breakout with opposing momentum"
+        if setup.get("strategy") in {"ma_trend", "time_series_momentum", "fibonacci_trend"}:
+            average = closes.ewm(span=20, adjust=False).mean()
+            lost_trend = (side*(closes-average).tail(3) < 0).all()
+            if lost_trend and side*(closes.iloc[-1]-closes.iloc[-13]) < 0 and side*bar.indicators.macd_hist < 0:
+                return "Three closes through EMA20 with reversed momentum on the setup frame"
     if "channel_exit" in setup and frame is not None:
         period = setup["channel_exit"]
         if len(frame) >= period + 1:

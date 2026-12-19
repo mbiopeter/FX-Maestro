@@ -7,6 +7,9 @@ from fx_trading_platform.technical_analysis.mtf_analyzer import MTFAnalysisResul
 
 
 class ThesisState(StrEnum):
+    ACTIVE = "ACTIVE"
+    RECOVERING = "RECOVERING"
+    COMPLETED = "COMPLETED"
     HEALTHY = "HEALTHY"
     STRENGTHENING = "STRENGTHENING"
     DETERIORATING = "DETERIORATING"

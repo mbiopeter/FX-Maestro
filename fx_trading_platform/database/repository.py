@@ -499,6 +499,11 @@ class TradingRepository:
                     trade_id,
                 ),
             )
+            if result.rowcount and broker_deals:
+                conn.execute("""INSERT INTO financial_thesis_events (trade_id, observed_at, state, thesis_json)
+                    SELECT trade_id, ?, 'COMPLETED', ? FROM position_intelligence WHERE trade_id=?""",
+                    (closed_at or _utc_now_iso(), _to_json(dict(state="COMPLETED", reason=close_reason,
+                     close_price=close_price, realized_r=r_multiple, net=profit+commission+swap)), trade_id))
             return result.rowcount == 1
 
     def update_trade_live_state(
@@ -648,10 +653,16 @@ class TradingRepository:
                 "SELECT state FROM financial_thesis_events WHERE trade_id=? ORDER BY id DESC LIMIT 1", (trade_id,),
             ).fetchone()
             state = {"health": prior["state"]} if prior is not None else {}
-            conn.execute(
+            inserted = conn.execute(
                 """INSERT OR IGNORE INTO position_intelligence (trade_id, entry_json, state_json, observed_at)
                    VALUES (?, ?, ?, ?)""", (trade_id, _to_json({**original, **entry}), _to_json(state), observed_at),
             )
+
+            setup = (entry.get("signal_evidence") or {}).get("position_thesis") or {}
+            if inserted.rowcount and not prior and setup.get("native"):
+                conn.execute("""INSERT INTO financial_thesis_events (trade_id, observed_at, state, thesis_json)
+                                VALUES (?, ?, 'ACTIVE', ?)""", (trade_id, observed_at,
+                                _to_json({**setup, "state": "ACTIVE", "initial_risk": original["open_risk_amount"]})))
 
     def get_position_intelligence(self, trade_id: str) -> dict | None:
         with self.connection() as conn:
