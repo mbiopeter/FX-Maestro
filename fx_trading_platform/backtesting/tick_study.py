@@ -1,0 +1,90 @@
+"""Reprice fixed-rule opportunities on exported broker bid/ask ticks, without trade submission."""
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from fx_trading_platform.backtesting.walk_forward import closed, load
+from fx_trading_platform.config.instruments import get_instrument_definition
+from fx_trading_platform.config.strategy_rules import StrategyRules
+from fx_trading_platform.currency_strength.relative_momentum import market_strength
+from fx_trading_platform.strategies import ALL_STRATEGIES
+from fx_trading_platform.strategies.market import StrategyContext
+from fx_trading_platform.technical_analysis import MultiTimeframeAnalyzer
+from types import SimpleNamespace
+
+
+def price(signal, ticks, at, spec, stress):
+    stamp, bid, ask = ticks.T
+    start = at.timestamp()*1000
+    if (not np.isfinite(ticks).all() or (ask < bid).any() or (bid <= 0).any()
+            or (np.diff(stamp) < 0).any() or np.diff(stamp).max(initial=0) > 300000
+            or not 0 <= stamp[0]-start <= 60000 or not 0 <= start+14400000-stamp[-1] <= 60000):
+        return None
+    sign = 1 if signal.direction == "BUY" else -1
+    mid = (ask+bid)/2
+    spread = (ask-bid)*stress
+    exit_quotes = mid-sign*spread/2
+    point, contract = spec["point"], spec["trade_contract_size"]
+    slip = 2*point*stress
+    entry = mid[0]+sign*(spread[0]/2+slip)
+    stop, target = signal.proposed_sl, signal.proposed_tp1
+    cost = 7*stress/contract
+    loss = sign*(entry-stop)+cost+slip
+    reward = sign*(target-entry)-cost
+    minimum = spec["trade_stops_level"]*point
+    if (spread[0] > .2*signal.evidence["entry_atr"] or sign*(exit_quotes[0]-stop) <= minimum
+            or sign*(exit_quotes[0]-signal.invalidation_price) <= 0 or reward <= minimum or loss <= 0):
+        return None
+    step = spec["volume_step"]
+    lots = min(spec["volume_max"], np.floor(50/(loss*contract*step))*step)
+    if lots < spec["volume_min"] or lots*entry*contract/spec["leverage"] > 5000:
+        return None
+    hits = np.flatnonzero((sign*(exit_quotes-stop) <= 0) | (sign*(exit_quotes-target) >= 0))
+    idx = hits[0] if len(hits) else -1
+    quote = exit_quotes[idx]
+    fill = target if sign*(quote-target) >= 0 else quote-sign*slip
+    pnl = sign*(fill-entry)-cost
+    return dict(r=float(pnl/loss), net=float(pnl*lots*contract), exit_ms=int(stamp[idx]))
+
+
+def study(folder, signals, ticks):
+    manifest = json.loads((folder/"coverage.json").read_text())
+    if manifest["currency"] != "USD":
+        raise ValueError("Requires USD settlement")
+    specs = manifest["instruments"]
+    data = {sym: load(folder, sym) for sym in specs if "H1" in specs[sym]}
+    mapped = {s: SimpleNamespace(definition=get_instrument_definition(s)) for s in data}
+    rules = {rule.name: rule() for rule in ALL_STRATEGIES}
+    analyzer = MultiTimeframeAnalyzer()
+    for row in map(json.loads, signals.read_text().splitlines()):
+        if "at" not in row:
+            continue
+        sym, at = row["symbol"], pd.Timestamp(row["at"])
+        if not sym.endswith("USD") or sym not in data:
+            raise ValueError("Missing quote conversion")
+        file = ticks / f"{sym}-{int(at.timestamp())}.npy"
+        if not file.exists():
+            yield dict(row, status="missing ticks")
+            continue
+        stacks = {s: closed(bars, at) for s, bars in data.items()}
+        strength = market_strength(mapped, stacks, at, StrategyRules())
+        frames = stacks[sym]
+        signal = rules[row["strategy"]].evaluate(analyzer.analyze_all(sym, frames), frames["M5"].close.iloc[-1],
+                                                 StrategyContext(at, strength.get(sym, {})))
+        if signal.direction != row["side"]:
+            raise ValueError("Archived rule decision differs")
+        quotes = np.load(file, allow_pickle=False)
+        spec = dict(specs[sym], leverage=manifest["leverage"])
+        base, stress = [price(signal, quotes, at, spec, scale) for scale in (1., 1.5)]
+        yield dict(row, status="priced" if base else "excluded", baseline=base, stress=stress)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("folder", "signals", "ticks"):
+        parser.add_argument(name, type=Path)
+    for result in study(**vars(parser.parse_args())):
+        print(json.dumps(result), flush=True)
