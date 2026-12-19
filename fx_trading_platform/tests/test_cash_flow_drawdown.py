@@ -172,3 +172,44 @@ def test_mixed_history_bracketed_withdrawal(tmp_path):
     history.add(5, 15)
     guard.update_equity_baselines(history.account, moment + timedelta(seconds=7))
     assert guard.history_error and guard.settlements is None
+
+
+@pytest.mark.parametrize("genuine", [True, False])
+def test_checkpoint_reexamines_withdrawal_with_floating_change_and_archive(tmp_path, genuine):
+    from datetime import timedelta
+    history = History()
+    history.add(2, 1000)
+    history.add(0, 0, fee=-1)
+    history.add(2, 800)
+    history.add(2, -1600)
+    history.add(2, 9801)
+    history.add(5, 0)
+    history.deals[-1].comment = "Archived deals"
+    t = NOW.replace(hour=8, minute=0, second=0)
+    for n, deal in enumerate(history.deals):
+        deal.time = t + timedelta(minutes=2*n)
+    history.account = replace(ACCOUNT, balance=10000, equity=9999)
+    guard = manager(tmp_path / "ledger", history)
+    assert guard._repo.bind_ledger("DEMO", ACCOUNT)
+    with guard._repo.connection() as conn:
+        conn.execute("UPDATE account_guard SET peak=10000,baseline=10000,day=?,drawdown_locked=1",
+                     (t.date().isoformat(),))
+        for minute, balance, equity, high in ((3, 999, 998, 1000), (7, 199, 200, 1800),
+                                             (12, 10000, 7000 if genuine else 9999, 10001)):
+            conn.execute("""INSERT INTO account_snapshots
+                         (balance,equity,margin,free_margin,margin_level,floating_pl,captured_at,max_drawdown_pct)
+                         VALUES(?,?,0,?,0,?,?,?)""",
+                         (balance, equity, balance, equity-balance, (t+timedelta(minutes=minute)).isoformat(),
+                          100*(high-equity)/high))
+    guard.update_equity_baselines(history.account, t+timedelta(minutes=15))
+    assert guard.drawdown_locked and not guard.history_error
+    with guard._repo.connection() as conn:
+        conn.execute("""INSERT INTO risk_events(event_type,severity,action_taken,message,created_at)
+                       VALUES ('MAX_DRAWDOWN','CRITICAL','BLOCK_NEW_ENTRIES',?,?)""",
+                     ("Max drawdown lock active (current 88.89%, limit 20.00%)",
+                      (t+timedelta(minutes=7)).isoformat()))
+    for _ in range(2):
+        guard.update_equity_baselines(history.account, t+timedelta(minutes=16))
+        assert guard.drawdown_locked == genuine
+    with guard._repo.connection() as conn:
+        assert conn.execute("SELECT count(*) FROM risk_events WHERE action_taken='RELEASE_LOCK'").fetchone()[0] == int(not genuine)
