@@ -1010,7 +1010,7 @@ class TradingRepository:
                    LEFT JOIN financial_analysis_snapshots a ON a.signal_id = t.signal_id AND a.mode=t.mode
                    LEFT JOIN financial_thesis_events h ON h.id = (
                        SELECT max(e.id) FROM financial_thesis_events e WHERE e.trade_id = t.trade_id
-                       AND julianday(e.observed_at) <= julianday(t.closed_at)
+                       AND e.state NOT IN ('ACTIVE','COMPLETED') AND julianday(e.observed_at) <= julianday(t.closed_at)
                    ) WHERE t.mode = ? AND t.status = 'CLOSED' AND julianday(t.closed_at) <= julianday(?)
                    AND NOT EXISTS (SELECT 1 FROM financial_trade_reviews r WHERE r.trade_id = t.trade_id
                                    AND json_type(r.review_json,'$.experience')='object')

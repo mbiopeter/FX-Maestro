@@ -20,6 +20,10 @@ from fx_trading_platform.trade_monitoring.management import (
 
 @dataclass
 class IntelligenceState(ReversalState):
+    profitable_seconds: float = 0.
+    observed_seconds: float = 0.
+    last_sample: str = ""
+    last_sample_positive: bool = False
     runner_active: bool = False
     runner_bars: int = 0
     impulses: list[float] = field(default_factory=list)
@@ -166,6 +170,14 @@ class TradeManagementIntelligenceEngine:
             return IntelligenceDecision(None, replace(hold, reason=reason), bar_key, False, {})
 
         state.highest_r = max(state.highest_r, current_r)
+        previous_sample = datetime.fromisoformat(state.last_sample) if state.last_sample else None
+        if previous_sample is None or now > previous_sample:
+            elapsed = (now-previous_sample).total_seconds() if previous_sample else 0.
+            if elapsed <= 2*settings.position_poll_seconds:
+                state.observed_seconds += elapsed
+                if state.last_sample_positive and current_r > 0:
+                    state.profitable_seconds += elapsed
+            state.last_sample, state.last_sample_positive = now.isoformat(), current_r > 0
         state.lowest_r = min(state.lowest_r, current_r)
         dynamic = settings.adaptive_management_enabled and settings.dynamic_management_enabled
 

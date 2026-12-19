@@ -404,3 +404,12 @@ def test_gold_runner_respects_spread_costs_and_protection(inputs, side):
     assert shock.management.action not in {"EXPAND_TARGET", "REVERSAL"}
     assert assess(15, True, replace(position, target=quote + side * .05)).management.action == "HOLD"
     assert assess(15, True, replace(position, quote=position.current_sl)).management.action == "HOLD"
+
+
+def test_profit_time_ignores_disconnects_and_repeated_polls(inputs):
+    state = IntelligenceState()
+    evaluate(inputs, state, minute=20)
+    evaluate(inputs, state, minute=20)
+    evaluate(inputs, state, minute=20.1)
+    evaluate(inputs, state, minute=45)
+    assert state.profitable_seconds == state.observed_seconds == 6
