@@ -174,7 +174,11 @@ class MT5Client:
 
     def connect(self, *, broker_wait_seconds: int = 0) -> bool:
         """Initialize MT5 and optionally give a freshly opened terminal time to log in."""
-        kwargs: dict[str, Any] = {"timeout": self.settings.timeout_ms}
+        # Wine may still be starting MT5 when the binding begins its IPC handshake.
+        timeout = self.settings.timeout_ms
+        if self._require_terminal_path and broker_wait_seconds > 0:
+            timeout = max(timeout, 60000)
+        kwargs: dict[str, Any] = {"timeout": timeout}
         if self.settings.login and self.settings.password and self.settings.server:
             kwargs["login"] = self.settings.login
             kwargs["password"] = self.settings.password.get_secret_value()

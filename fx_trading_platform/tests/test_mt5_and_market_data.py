@@ -177,3 +177,22 @@ def test_daily_restart_cache_reuse_requires_current_complete_closed_history(tmp_
     data.sync_ohlcv(mapped, "D1", bars=31, now_utc=backend._now, reuse_closed_cache=True)
     data.sync_ohlcv(mapped, "D1", bars=30, now_utc=backend._now + timedelta(days=2), reuse_closed_cache=True)
     assert calls == ["D1", "D1"]
+
+
+def test_wine_boot_handshake_allows_cold_start_without_changing_normal_timeout(tmp_path, monkeypatch):
+    backend = MockMT5Backend()
+    path = tmp_path / "terminal64.exe"
+    path.touch()
+    client = MT5Client(MT5Settings(terminal_path=str(path)), backend=backend, require_terminal_path=True)
+    initialize = backend.initialize
+    calls = []
+
+    def record(**kwargs):
+        calls.append(kwargs["timeout"])
+        return initialize(**kwargs)
+
+    monkeypatch.setattr(backend, "initialize", record)
+    assert client.connect(broker_wait_seconds=20)
+    client.disconnect()
+    assert client.connect()
+    assert calls == [60000, 10000]
