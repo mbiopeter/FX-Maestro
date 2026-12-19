@@ -203,7 +203,10 @@ class NewsIntelligenceService:
         cutoff = ref_now - timedelta(hours=self.settings.max_article_age_hours)
         rows = self._repo.get_recent_news(limit=limit)
         fresh: list[dict] = []
+        available = set(self.last_fetch_summary.sources_succeeded) if self.last_fetch_summary else set()
         for r in rows:
+            if not self.settings.enabled or r.get("source") not in available:
+                continue
             try:
                 pub = datetime.fromisoformat(str(r["published_at"]).replace("Z", "+00:00"))
                 if cutoff <= pub <= ref_now:
@@ -238,7 +241,14 @@ class NewsIntelligenceService:
             return None
 
         text_blob = f" {title} {summary} ".lower()
-        currencies = [ccy for ccy, kws in CURRENCY_KEYWORDS.items() if any(kw in text_blob for kw in kws)]
+        currencies = [ccy for ccy, kws in CURRENCY_KEYWORDS.items()
+                      if any(re.search(r"(?<![a-z])"+re.escape(kw.strip())+r"(?![a-z])", text_blob) for kw in kws)]
+        # Explicit quoted ISO pairs cover catalogue currencies outside the keyword dictionary.
+        for pair, instrument in getattr(self, "instruments", {}).items():
+            if re.search(r"\b"+re.escape(pair[:3])+r"[/ -]?"+re.escape(pair[3:])+r"\b", text_blob, re.I):
+                for leg in (instrument.base_currency, instrument.quote_currency):
+                    if leg not in currencies:
+                        currencies.append(leg)
         if not currencies and src.name == "Federal Reserve":
             currencies = ["USD"]
         elif not currencies and src.name == "ECB":

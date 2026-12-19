@@ -647,7 +647,38 @@ class TradingOrchestrator:
         has_news, active_news = self.news_service.get_active_news(now_utc=ref_now)
         self._latest_news_headlines = [f"[{a['source']}] {a['title']}" for a in active_news[:5]]
         econ_events = self.repository.get_economic_events(limit=200)
-        fund_outlooks = self.fundamental_engine.analyze_currencies(active_news, econ_events, has_news_coverage=has_news, persist=True)
+        fund_outlooks = self.fundamental_engine.analyze_currencies(active_news, econ_events, has_news_coverage=has_news, persist=True, as_of=ref_now)
+        mode = self.settings.trading_mode.value
+        version = policy_version(self.settings)
+        mode_lessons = {}
+        quantitative_rows = []
+        calibration = None
+        history_by_market = {}
+        try:
+            quantitative_rows = self.repository.get_quantitative_observations(
+                mode, ref_now, policy=version, account=(acct.login, acct.server),
+            )
+            cohorts = self.financial_director.quantitative.edge.cohorts(quantitative_rows, ref_now, mode)
+            mode_lessons = learn_setups(quantitative_rows, ref_now, (mode,))
+            for (dimension, label), edge in cohorts.items():
+                if dimension != "full setup cohort" or not edge.expectancy_interval_95:
+                    continue
+                strategy, symbol, timeframe, regime, session, direction = label.split(" · ")
+                lo, hi = edge.expectancy_interval_95
+                if edge.mean_r is not None and (lo > 0 or hi < 0):
+                    history_by_market.setdefault((symbol, regime, session), {})[
+                        strategy, timeframe, direction
+                    ] = max(-2., min(2., edge.mean_r * 2))
+        except Exception:
+            logger.exception("Could not load advisory quantitative history")
+            cohorts = {}
+        else:
+            try:
+                calibration = self._refresh_calibration(quantitative_rows, ref_now, mode, version)
+            except Exception:
+                logger.exception("Could not refresh trade score calibration")
+        enabled_strategies = tuple(strategy.name for strategy in self.signal_engine.strategies)
+
         calendar_health = self.calendar_service.health(ref_now)
         candidates = {}
         screened = set()
@@ -706,7 +737,11 @@ class TradingOrchestrator:
                     continue
                 self._latest_dfs.setdefault(sym, {})["M15"] = bars
                 coverage = min(len(fund_outlooks[leg].drivers) for leg in legs)
-                candidates[sym] = quality + .1*min(3, coverage)
+                session_edges = [weight for (symbol, _, session), effects in history_by_market.items()
+                                 if symbol == sym and session == session_at(ref_now)
+                                 for (strategy, _, _), weight in effects.items() if strategy in enabled_strategies]
+                experience = sum(session_edges)/len(session_edges) if session_edges else 0.
+                candidates[sym] = quality + .1*min(3, coverage) + .1*experience
             except Exception as exc:
                 screening[sym] = "screening failed"
                 data_skips[screening[sym]] += 1
@@ -764,37 +799,6 @@ class TradingOrchestrator:
             logger.exception("Could not collect advisory macro observations")
             macro_observations = ()
         financial_analyses: dict[str, FinancialAnalysis] = {}
-        mode = self.settings.trading_mode.value
-        version = policy_version(self.settings)
-        mode_lessons = {}
-        quantitative_rows = []
-        calibration = None
-        history_by_market = {}
-        try:
-            quantitative_rows = self.repository.get_quantitative_observations(
-                mode, ref_now, policy=version, account=(acct.login, acct.server),
-            )
-            cohorts = self.financial_director.quantitative.edge.cohorts(quantitative_rows, ref_now, mode)
-            mode_lessons = learn_setups(quantitative_rows, ref_now, (mode,))
-            for (dimension, label), edge in cohorts.items():
-                if dimension != "full setup cohort" or not edge.expectancy_interval_95:
-                    continue
-                strategy, symbol, timeframe, regime, session, direction = label.split(" · ")
-                lo, hi = edge.expectancy_interval_95
-                if edge.mean_r is not None and (lo > 0 or hi < 0):
-                    history_by_market.setdefault((symbol, regime, session), {})[
-                        strategy, timeframe, direction
-                    ] = max(-2., min(2., edge.mean_r * 2))
-        except Exception:
-            logger.exception("Could not load advisory quantitative history")
-            cohorts = {}
-        else:
-            try:
-                calibration = self._refresh_calibration(quantitative_rows, ref_now, mode, version)
-            except Exception:
-                logger.exception("Could not refresh trade score calibration")
-        enabled_strategies = tuple(strategy.name for strategy in self.signal_engine.strategies)
-
         holdings = [(self.symbol_mapper.to_canonical(p.symbol), p.direction) for p in portfolio]
         # Unified Signal Generation & Execution
         signals_gen = 0
@@ -1016,6 +1020,7 @@ class TradingOrchestrator:
             "eligible": sum(reason == "eligible" for reason in screening.values()),
             "analyzed": len(fresh_analysis),
             "screening": screening,
+            "activity_rank": [s for s in ranked if screening[s] == "eligible"],
             "max_sampled_quote_age_seconds": round(max(tick_ages), 3) if tick_ages else None,
             "data_skips": dict(data_skips),
             "frame_coverage": dict(frame_coverage),

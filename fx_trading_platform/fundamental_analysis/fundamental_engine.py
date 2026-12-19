@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
-from fx_trading_platform.config.instruments import InstrumentDefinition
+from fx_trading_platform.config.instruments import FIAT, InstrumentDefinition
 from fx_trading_platform.database.repository import TradingRepository
 
 MAJOR_CURRENCIES: tuple[str, ...] = ("USD", "EUR", "GBP", "JPY", "CHF", "CAD", "AUD", "NZD")
@@ -46,9 +46,11 @@ class FundamentalAnalysisEngine:
         economic_events: list[dict],
         has_news_coverage: bool,
         persist: bool = True,
+        as_of: datetime | None = None,
     ) -> dict[str, CurrencyFundamentalOutlook]:
         """Compute fundamental outlook for each of the 8 major currencies + XAU."""
-        entities = MAJOR_CURRENCIES + ("XAU", "XAG")
+        covered = {leg for art in news_articles for leg in _parse_json_list(art.get("currencies_json", []))}
+        entities = MAJOR_CURRENCIES + ("XAU", "XAG") + tuple(sorted((covered & FIAT) - set(MAJOR_CURRENCIES)))
         outlooks: dict[str, CurrencyFundamentalOutlook] = {}
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -80,6 +82,14 @@ class FundamentalAnalysisEngine:
             econ_score_sum = 0.0
             econ_target = "USD" if entity == "XAU" else entity
             for ev in economic_events:
+                if as_of is not None:
+                    try:
+                        scheduled = datetime.fromisoformat(str(ev["scheduled_at"]).replace("Z", "+00:00"))
+                        updated = datetime.fromisoformat(str(ev["updated_at"]).replace("Z", "+00:00"))
+                        if not as_of-timedelta(days=7) <= scheduled <= updated <= as_of:
+                            continue
+                    except (KeyError, ValueError, TypeError):
+                        continue
                 if str(ev.get("currency", "")).upper() != econ_target:
                     continue
                 if str(ev.get("status", "")).upper() != "RELEASED":

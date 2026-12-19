@@ -1,7 +1,7 @@
 """Low-cost entry screening before fetching the full timeframe stack."""
 from math import isfinite
 import numpy as np
-from fx_trading_platform.strategies.market import atr
+from fx_trading_platform.technical_analysis.indicators import compute_indicator_series
 
 
 def activity(frame, spread, limit):
@@ -13,7 +13,11 @@ def activity(frame, spread, limit):
             or (frame.high < frame[["open", "close"]].max(axis=1)).any()
             or (frame.low > frame[["open", "close"]].min(axis=1)).any()):
         return 0., "inconsistent M15 candle"
-    volatility = atr(frame)
+    gaps = recent.timestamp.diff().dropna().dt.total_seconds()
+    if not gaps.eq(900).all():
+        return 0., "missing or irregular recent M15 candles"
+    indicators = compute_indicator_series(frame)
+    volatility = indicators.atr_14
     scale = volatility.iloc[-1]
     if not isfinite(scale) or scale <= 0 or (recent.high < recent.low).any():
         return 0., "invalid or flat M15 range"
@@ -34,11 +38,15 @@ def activity(frame, spread, limit):
         if participation < .1:
             return 0., "tick activity collapsed"
     width = recent.high.max() - recent.low.min()
-    compression = scale < .85*volatility.iloc[-30:-10].median()
+    compression = (scale < .85*volatility.iloc[-30:-10].median()
+                   and indicators.bb_width_pct.iloc[-1] < indicators.bb_width_pct.iloc[-30:-10].median())
     if not compression and efficiency < .08 and width < 1.8*scale:
         return 0., "insufficient directional structure or range"
     if width <= 4*spread:
         return 0., "range too narrow for transaction cost"
     clarity = max(efficiency, min(1., width/(5*scale)), .5 if compression else 0.)
-    quality = (1-cost/limit) + clarity + min(1., displacement) + participation
+    trend_quality = efficiency * min(1., indicators.adx_14.iloc[-1]/35)
+    normalized_volatility = min(1., realized * recent.close.iloc[-1]/scale)
+    quality = ((1-cost/limit) + clarity + min(1., displacement) + participation
+               + .25*trend_quality + .25*normalized_volatility)
     return float(quality), "eligible"
