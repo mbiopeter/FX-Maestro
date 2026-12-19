@@ -10,10 +10,24 @@ from fx_trading_platform.technical_analysis.mtf_analyzer import TimeframeAnalysi
 
 def entry_thesis(lead: StrategyResult) -> dict:
     fields = ("timeout_bars", "channel_exit", "momentum_horizons", "relative_horizon")
+    family, bars, expectation = {
+        "mean_reversion": ("reversion", 8, "Reject the Bollinger excursion and return to equilibrium"),
+        "rsi_reversion": ("reversion", 8, "Hold the tested range boundary after RSI recovery"),
+        "opening_range": ("breakout", 24, "Hold the session range break through the opening impulse"),
+        "compression": ("breakout", 8, "Maintain displacement beyond the compression range"),
+        "donchian_turtle": ("breakout", 20, "Remain inside the trailing exit channel"),
+        "time_series_momentum": ("trend", 12, "Sustain positive directional rate of change"),
+        "currency_momentum": ("relative", 6, "Maintain the original relative strength gap"),
+        "ma_trend": ("trend", 16, "Hold aligned averages and advance swing structure"),
+        "fibonacci_trend": ("trend", 12, "Resume the impulse beyond pullback structure"),
+    }.get(lead.strategy_name, ("legacy", None, "Hold the original structural level"))
     return {
+        "family": family, "expected_bars": bars, "direction": lead.direction,
+        "confirmation_tf": lead.evidence.get("confirmation_tf", lead.timeframe),
+        "technical": dict(lead.evidence),
         "strategy": lead.strategy_name, "timeframe": lead.timeframe,
         "level": lead.invalidation_price, "native": True,
-        "expectation": "The closed setup timeframe holds the original structure and continuation criteria",
+        "expectation": expectation,
         **{key: lead.evidence[key] for key in fields if key in lead.evidence},
     }
 

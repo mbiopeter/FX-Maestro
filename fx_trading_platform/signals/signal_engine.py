@@ -160,7 +160,13 @@ class SignalEngine:
                 "fundamental_summary": fundamental.summary, "fundamental_conflict": fund_conflict,
                 "currency_strength_diff": strength, "gold_report": gold.__dict__ if gold else None,
                 "approval_threshold": threshold, "minimum_target_rr": floor, "safety_failures": failures,
-                "position_thesis": entry_thesis(result), "structural_target_basis": result.strategy_name,
+                "position_thesis": {
+                    **entry_thesis(result), "regime": mtf.overall_condition.value,
+                    "fundamentals": fundamental.summary, "state": "CONFIRMED" if decision in (
+                        SignalDecision.BUY, SignalDecision.SELL) else "PROPOSED",
+                    "planned_stop": sl, "planned_target": tp, "planned_entry": entry, "net_rr": net_rr,
+                },
+                "structural_target_basis": result.strategy_name,
             }
             lesson = history.get((result.strategy_name, result.timeframe, result.direction))
             historical_priority = max(-2., min(2., lesson or 0.))

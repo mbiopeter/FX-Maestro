@@ -311,6 +311,9 @@ class PositionMonitor:
         bias = "BULLISH" if direction == "BUY" else "BEARISH" if direction == "SELL" else None
         level = next((row["invalidation"] for row in (analysis or {}).get("scenarios", ())
                       if row["bias"] == bias), None)
+        original = evidence.get("position_thesis") or {}
+        if original.get("native"):
+            level = original["level"]
         account = self._mt5.get_account_info()
         self._repo.initialize_position_intelligence(trade_id, {
             "entry_reason": signal.get("reason"), "signal_score": signal.get("score"),
