@@ -69,3 +69,12 @@ def test_reset_defers_when_pending_order_or_unavailable_order_book(tmp_path, mon
     with pytest.raises(ConnectionError, match="unavailable"):
         reset_learning(repository.db_path, tmp_path / "unavailable.db", client)
     assert repository.get_config(RESET_KEY) is None
+
+
+def test_reset_inventory_is_read_only_and_excludes_guards(tmp_path):
+    from fx_trading_platform.database.learning_reset import inventory
+    repository, _, _ = ledger(tmp_path)
+    counts = inventory(repository.db_path)
+    assert counts["trades"] == 1 and "market_data" in counts
+    assert "account_guard" not in counts and "drawdown_checkpoint" not in counts
+    assert len(repository.get_trades()) == 1 and repository.get_config(RESET_KEY) is None

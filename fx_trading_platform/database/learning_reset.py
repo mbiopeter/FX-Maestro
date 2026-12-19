@@ -13,12 +13,22 @@ from fx_trading_platform.mt5.client import MT5Client
 
 RESET_KEY = "strategy_learning_reset"
 CLEAR_TABLES = (
+    "technical_analysis", "fundamental_analysis", "currency_strength", "market_data",
+    "news_articles", "economic_events", "system_logs",
     "financial_shadow_decisions", "shadow_setups", "financial_exit_observations",
     "financial_outcome_availability", "financial_trade_reviews", "financial_thesis_events",
     "position_management_events", "position_management_intents", "position_intelligence",
     "screenshots", "trade_executions", "entry_intents", "financial_snapshot_availability",
     "financial_analysis_snapshots", "financial_model_versions", "strategy_performance", "trades", "signals",
 )
+
+
+def inventory(db_path):
+    """Count affected rows without invoking schema upgrades or connecting to MT5."""
+    with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        conn.execute("BEGIN")
+        check_integrity(conn)
+        return {table: conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in CLEAR_TABLES}
 
 
 def check_integrity(connection):
@@ -72,7 +82,7 @@ def validate_empty_ledger(connection):
 def validate_broker(connection, client):
     account = client.get_account_info()
     bindings = connection.execute("SELECT login, server, trade_mode FROM account_guard").fetchall()
-    if account is None or any(tuple(binding) != (account.login, account.server, account.trade_mode) for binding in bindings):
+    if account is None or not bindings or any(tuple(binding) != (account.login, account.server, account.trade_mode) for binding in bindings):
         raise RuntimeError("Reset deferred until every ledger binding can be verified against MT5")
     if client.get_positions() or client.get_pending_orders(require_available=True):
         raise RuntimeError("Reset deferred while broker positions or pending orders exist")
@@ -131,14 +141,38 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("recovery_db", type=Path, help="New private SQLite recovery copy")
+    parser.add_argument("--ledger", type=Path, required=True, help="Exact account ledger")
+    parser.add_argument("--confirm-reset", action="store_true", help="Authorize removal of the listed history")
     args = parser.parse_args()
     client = None
     try:
+        from getpass import getpass
+        from fx_trading_platform.database.backup import DatabaseBackups
+        from fx_trading_platform.database.repository import TradingRepository
+
+        ledger = args.ledger.resolve(strict=True)
+        print(json.dumps({"removal_inventory": inventory(ledger)}))
+        if not args.confirm_reset:
+            return 0
         settings = load_settings()
         client = MT5Client(settings.mt5.model_copy(update={"login": None, "password": None, "server": None}))
         if not client.connect():
             raise RuntimeError("MT5 is unavailable for read-only position and order verification")
-        stamp, counts = reset_learning(settings.resolved_db_path, args.recovery_db.resolve(), client)
+        password = getpass("Encrypted backup passphrase: ")
+        if password != getpass("Repeat passphrase: "):
+            raise RuntimeError("Passphrases differ")
+        backups = DatabaseBackups(TradingRepository(ledger))
+        export = backups.export(password)
+        destination = args.recovery_db.resolve().with_suffix(".fxbackup")
+        with destination.open("xb") as output:
+            output.write(export.data)
+            output.flush()
+            os.fsync(output.fileno())
+        preview = backups.preview(destination.read_bytes(), password, export.source_fingerprint)
+        if preview.issues or preview.conflicts or preview.new:
+            raise RuntimeError("Encrypted recovery verification failed")
+        print(json.dumps({"encrypted_backup": str(destination), "fingerprint": export.source_fingerprint}))
+        stamp, counts = reset_learning(ledger, args.recovery_db.resolve(), client)
         print(json.dumps({"reset_at": stamp, "recovery_copy": str(args.recovery_db.resolve()), "deleted": counts}))
         return 0
     except (RuntimeError, OSError, ImportError, sqlite3.Error) as exc:
