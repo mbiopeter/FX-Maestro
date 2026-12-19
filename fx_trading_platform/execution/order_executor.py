@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import logging
 import uuid
@@ -65,6 +66,13 @@ class ExecutionOutcome:
     executed_price: float | None
     retcode: int
     message: str
+
+
+def bracket_matches(position, stop, target, tick_size):
+    """Allow only representation noise, bounded far below one price increment."""
+    return all(math.isfinite(x) and math.isfinite(y) and x > 0 and y > 0
+               and abs(x-y) <= min(4*max(math.ulp(x), math.ulp(y)), tick_size*1e-6)
+               for x, y in ((position.sl, stop), (position.tp, target)))
 
 
 class OrderExecutor:
@@ -164,8 +172,11 @@ class OrderExecutor:
                 return
             if pos is None:
                 return
+        spec = self._mt5.get_symbol_spec(pos.symbol)
+        if not spec or not spec.is_valid():
+            return
         if (not 0 < pos.volume <= req["volume"] or pos.price_open <= 0
-                or (pos.sl, pos.tp) != (req["sl"], req["tp"])
+                or not bracket_matches(pos, req["sl"], req["tp"], spec.trade_tick_size)
                 or (recorded and recorded["ticket"] != pos.ticket)):
             return
         if not recorded:
@@ -173,9 +184,6 @@ class OrderExecutor:
                 if conn.execute("SELECT 1 FROM trades WHERE ticket=?", (pos.ticket,)).fetchone():
                     # A reconciliation pass already adopted this ticket. Never overwrite that history.
                     return
-            spec = self._mt5.get_symbol_spec(pos.symbol)
-            if not spec or not spec.is_valid():
-                return
             risk = abs(pos.price_open - pos.sl) / spec.trade_tick_size * spec.trade_tick_value * pos.volume
             self._repo.insert_trade(dict(
                 trade_id=trade_id, signal_id=intent["signal_id"], ticket=pos.ticket, magic_number=pos.magic,
@@ -187,8 +195,13 @@ class OrderExecutor:
                           "opportunity_key": intent["opportunity"], "recovered": True},
             ))
         with self._repo.connection() as conn:
-            conn.execute("UPDATE entry_intents SET state=? WHERE trade_id=?",
-                         ("RECOVERED_PARTIAL" if pos.volume < req["volume"] else "RECOVERED", trade_id))
+            changed = conn.execute("""UPDATE entry_intents SET state=? WHERE trade_id=? AND state=?""",
+                                   ("RECOVERED_PARTIAL" if pos.volume < req["volume"] else "RECOVERED",
+                                    trade_id, intent["state"])).rowcount
+            if changed:
+                conn.execute("""INSERT INTO risk_events(event_type,severity,message,action_taken,symbol)
+                                VALUES ('ENTRY_RECONCILED','INFO',?,'RESOLVE_INTENT',?)""",
+                             (f"Matched tagged fill and original bracket from {intent['state']}", pos.symbol))
 
     def execute_signal(
         self,
@@ -696,7 +709,7 @@ class OrderExecutor:
         actual_ticket = verified_pos.ticket
         actual_price = verified_pos.price_open
         actual_volume = verified_pos.volume
-        protected = (verified_pos.sl, verified_pos.tp) == (sl_price, tp_price)
+        protected = bracket_matches(verified_pos, sl_price, tp_price, spec.trade_tick_size)
         if not protected:
             self._state(trade_id, "UNPROTECTED", result)
             self._repo.insert_risk_event(

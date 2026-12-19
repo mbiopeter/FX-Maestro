@@ -299,3 +299,14 @@ def test_lost_acknowledgement_already_closed(entry, monkeypatch):
         assert conn.execute("SELECT state FROM entry_intents").fetchone()[0] == "RECOVERED"
         assert conn.execute("SELECT count(*) FROM trades").fetchone()[0] == 1
     assert not run_entry(entry).executed and len(broker.sent_requests) == 1
+
+
+def test_broker_price_representation_does_not_mask_a_missing_or_shifted_stop():
+    from types import SimpleNamespace
+    from fx_trading_platform.execution.order_executor import bracket_matches
+
+    pos = SimpleNamespace(sl=1.5063900000000001, tp=1.46285)
+    assert bracket_matches(pos, 1.50639, 1.46285, .00001)
+    for stop in (0, 1.50638, 1.5064, float("nan")):
+        pos.sl = stop
+        assert not bracket_matches(pos, 1.50639, 1.46285, .00001)
