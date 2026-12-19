@@ -61,3 +61,10 @@ def test_cross_conversion_uses_closed_quote_before_decision():
     assert quote_rate(data, "JPY", index[-1]) == 1/150
     assert quote_rate(data, "SGD", index[-1]) is None
     assert quote_rate(data, "USD", index[-1]) == 1
+
+
+def test_grid_windows_are_explicit_and_never_infer_a_holdout():
+    from fx_trading_platform.backtesting.grid import phase_at
+    stamps = list(pd.date_range("2026-09-15", periods=4, freq="D", tz="UTC"))
+    assert phase_at(stamps[-1], ()) == "exploratory"
+    assert [phase_at(t, stamps[1:]) for t in stamps] == ["development", "forward1", "forward2", "holdout"]

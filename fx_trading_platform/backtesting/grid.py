@@ -25,7 +25,15 @@ def decisions(data, start, end, clock):
     return index[(index >= start) & (index < end)]
 
 
-def census(folder, start, end, clock="M5"):
+def phase_at(at, splits):
+    if not splits:
+        return "exploratory"
+    if len(splits) != 3 or not splits[0] < splits[1] < splits[2]:
+        raise ValueError("Expected increasing forward1, forward2 and holdout boundaries")
+    return ("development", "forward1", "forward2", "holdout")[sum(at >= point for point in splits)]
+
+
+def census(folder, start, end, clock="M5", splits=()):
     specs = json.loads((folder/"coverage.json").read_text())["instruments"]
     data = {s: load(folder, s) for s in specs if {"H1", "M15", "M5"} <= specs[s].keys()}
     mapped = {s: SimpleNamespace(definition=get_instrument_definition(s)) for s in data}
@@ -34,6 +42,7 @@ def census(folder, start, end, clock="M5"):
     counts = Counter()
     seen = set()
     for at in decisions(data, start, end, clock):
+        phase = phase_at(at, splits)
         stacks = {s: closed(bars, at) for s, bars in data.items()}
         strength = market_strength(mapped, stacks, at, StrategyRules())
         sessions = [name for name, opening in next(r for r in rules if r.name == "opening_range").openings(at)
@@ -55,7 +64,7 @@ def census(folder, start, end, clock="M5"):
                     counts["repeats"] += 1
                     continue
                 seen.add(key)
-                yield dict(at=at.isoformat(), session="+".join(sessions) or "Other", symbol=symbol,
+                yield dict(at=at.isoformat(), phase=phase, session="+".join(sessions) or "Other", symbol=symbol,
                            strategy=rule.name, regime=mtf.overall_condition.value, side=signal.direction,
                            clock=clock, setup=key[2], stop=signal.proposed_sl, target=signal.proposed_tp1,
                            invalidation=signal.invalidation_price, atr=signal.evidence["entry_atr"])
@@ -68,6 +77,8 @@ if __name__ == "__main__":
     parser.add_argument("start")
     parser.add_argument("end")
     parser.add_argument("--clock", choices=["M1", "M5"], default="M5")
+    parser.add_argument("--splits", nargs=3, metavar=("FORWARD1", "FORWARD2", "HOLDOUT"))
     args = parser.parse_args()
-    for row in census(args.folder, pd.Timestamp(args.start, tz="UTC"), pd.Timestamp(args.end, tz="UTC"), args.clock):
+    splits = tuple(pd.Timestamp(point, tz="UTC") for point in args.splits or ())
+    for row in census(args.folder, pd.Timestamp(args.start, tz="UTC"), pd.Timestamp(args.end, tz="UTC"), args.clock, splits):
         print(json.dumps(row), flush=True)
