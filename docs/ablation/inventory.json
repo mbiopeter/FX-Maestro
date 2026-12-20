@@ -1,0 +1,152 @@
+{
+  "AUDUSD": {
+    "source": [
+      "7ad33a5b475b06d5360289235389769cf151249245af8f68a6e66f47eb68e45c",
+      "e543be717425ec85d5550dd8ddbd9280c4d611e73c87744ad3276319e2661700"
+    ],
+    "digest": "1c51529ec5c20a69dbbc02cce49702fdc978bdf8719b38a12d153b8ee0201be5",
+    "start": "2020-01-01 00:00:00+00:00",
+    "end": "2024-12-31 21:55:00+00:00",
+    "bars": 441934,
+    "gaps": 262,
+    "flat": 67791,
+    "nonpositive": 4,
+    "weekend_active": 8180,
+    "median_price": 0.68169
+  },
+  "EURJPY": {
+    "source": [
+      "11ecdfa2549cebd8b00fab61a79c20e2936f46cc218069597b8f06ace8494c94",
+      "d8419cce4ec732bb9187bd175421d6c6e0a9c8f3d9c604e522f716f1885e3d6e"
+    ],
+    "digest": "e7758dfd20bc1d81abb792d8cf2635261a3fc3a5b15551d3ef9174986e1cf59a",
+    "start": "2020-01-01 00:00:00+00:00",
+    "end": "2024-12-31 21:55:00+00:00",
+    "bars": 441931,
+    "gaps": 261,
+    "flat": 68150,
+    "nonpositive": 0,
+    "weekend_active": 7987,
+    "median_price": 138.261
+  },
+  "EURUSD": {
+    "source": [
+      "5df1f0689760e13c8f69e7f0c9a05dc2883fef8b3d3b19db5cebcc9d4e9f6363",
+      "8146ae70eb41ad3e3238621133e83995367f32404e11464f203caeac907bab6d"
+    ],
+    "digest": "4aa7d5632d0da7fdd98b0bae10a345cb1df816cc76ea631b17369a0abc0bfdb5",
+    "start": "2020-01-01 00:00:00+00:00",
+    "end": "2024-12-31 21:55:00+00:00",
+    "bars": 441936,
+    "gaps": 261,
+    "flat": 67626,
+    "nonpositive": 7,
+    "weekend_active": 8235,
+    "median_price": 1.09388
+  },
+  "GBPJPY": {
+    "source": [
+      "d9b366b871304c34f78d1e48e2bf28e538ff373b574ebd8ac40555ebd9405024",
+      "4a94d875653f38e61dba391686996719732d00c1abb11249fb52795fa1ba4a92"
+    ],
+    "digest": "5517d9614a3cab4378ab94600751632fe93fd349097b7ae51fd77c7de5901c22",
+    "start": "2020-01-01 00:00:00+00:00",
+    "end": "2024-12-31 21:55:00+00:00",
+    "bars": 441639,
+    "gaps": 261,
+    "flat": 67880,
+    "nonpositive": 0,
+    "weekend_active": 7955,
+    "median_price": 160.92
+  },
+  "GBPUSD": {
+    "source": [
+      "e1861341469049632649b5a5a8166b5095773bbdf49198ae9be83d4b32d83459",
+      "9bd456249e59ce5f8fa9fdebd9cf01f904154dcc8dce90e0ba26ff13168da918"
+    ],
+    "digest": "0bd9a412b96b543d12ff5093ee682d6e54abd1ddcdc66341f4f8880c4370ee33",
+    "start": "2020-01-01 00:00:00+00:00",
+    "end": "2024-12-31 21:55:00+00:00",
+    "bars": 441636,
+    "gaps": 261,
+    "flat": 67435,
+    "nonpositive": 0,
+    "weekend_active": 8157,
+    "median_price": 1.274045
+  },
+  "NZDUSD": {
+    "source": [
+      "0abe3ae851b65a389af9848a9bec43093318f852ecbd26a5f2c3087e259f3b38",
+      "ccb96e9a4b5009c1e213ce89113d4ea283ed2ef01d13457391566ec9a63e5f9f"
+    ],
+    "digest": "3a074effa71c7512abad0877e04d21c0a847181c33bd6100b7e3a87f9c46fd0e",
+    "start": "2020-01-01 00:00:00+00:00",
+    "end": "2024-12-31 21:55:00+00:00",
+    "bars": 441357,
+    "gaps": 261,
+    "flat": 67526,
+    "nonpositive": 0,
+    "weekend_active": 8087,
+    "median_price": 0.62947
+  },
+  "USDCAD": {
+    "source": [
+      "e74e0b78a25a4f8e25cdc08762683189b4d1a73ce4e41c61c36354c7f7322007",
+      "f0bfe06ae038f47b0d708ade8d6be7e1d9f4ea05dbfbc452e3a926cf3b7a91df"
+    ],
+    "digest": "aee31781a99dafd556ca7a8deddd05edc98efb64199731b446195ffc2bd94df6",
+    "start": "2020-01-01 00:00:00+00:00",
+    "end": "2024-12-31 21:55:00+00:00",
+    "bars": 441933,
+    "gaps": 263,
+    "flat": 67917,
+    "nonpositive": 0,
+    "weekend_active": 8083,
+    "median_price": 1.33475
+  },
+  "USDCHF": {
+    "source": [
+      "bd44dade3dbfe2a1fe563dcdf526c0cabe1cf16051ed135b9cc65ade9457ace7",
+      "4c492ef45a8ee13b0d2ff411621f26c40793eb3f5925227ffccfb0b32c3b1670"
+    ],
+    "digest": "e437596e9569600d63559ca4f0ac203726c321b60ce8b19a62897800381af700",
+    "start": "2020-01-01 00:00:00+00:00",
+    "end": "2024-12-31 21:55:00+00:00",
+    "bars": 441933,
+    "gaps": 261,
+    "flat": 68328,
+    "nonpositive": 0,
+    "weekend_active": 7963,
+    "median_price": 0.91464
+  },
+  "USDJPY": {
+    "source": [
+      "c4147a6630c2b5ec0f9d2c25114b50aba70e8e457760c4a02bbcc070255f5be5",
+      "1dfb972ed064ecb3de370e888851d4ca994255246f3a629b91c9b43ed4bbcaf9"
+    ],
+    "digest": "bb6b462939544ff856cdad2a908a5c3bd24440193a9a70a5fd6e2b8cd6b131d6",
+    "start": "2020-01-01 00:00:00+00:00",
+    "end": "2024-12-31 21:55:00+00:00",
+    "bars": 441936,
+    "gaps": 261,
+    "flat": 67666,
+    "nonpositive": 0,
+    "weekend_active": 8168,
+    "median_price": 130.828
+  },
+  "XAUUSD": {
+    "source": [
+      "1299cedb312c25ca4278aaffc499e28e89f7ef279c4ce3e8bf22cc1a04f186aa",
+      "48ce50fac49d21dd4df967024fc0f2b42726eb1fae3aa568b35df0de577b8017"
+    ],
+    "digest": "a090d6f4ef26ea7ff6ff5c3b419e929ca9a9bf8893de0424b2dbd128f4192260",
+    "start": "2020-01-01 00:00:00+00:00",
+    "end": "2024-12-31 21:55:00+00:00",
+    "bars": 438869,
+    "gaps": 263,
+    "flat": 84099,
+    "nonpositive": 0,
+    "weekend_active": 5122,
+    "median_price": 1871.678
+  }
+}
