@@ -65,6 +65,15 @@ if [ "$#" -eq 0 ]; then
 fi
 if [ "$linux" = true ]; then
     if [ -n "${FX_MAESTRO_STOP_FILE_UNIX:-}" ]; then
+        # Report the checkout actually used by this boot. Packaged installs can omit Git.
+        revision=unversioned
+        if command -v git >/dev/null 2>&1 && git rev-parse --verify HEAD >/dev/null 2>&1; then
+            revision=$(git rev-parse --verify HEAD)
+            if ! git diff-index --quiet HEAD -- run.sh packaging/linux fx_trading_platform; then
+                revision="$revision+local"
+            fi
+        fi
+        printf 'FX-Maestro worker revision %s\n' "$revision"
         FX_MAESTRO_STOP_FILE=$(run_wine winepath.exe -w "$FX_MAESTRO_STOP_FILE_UNIX" | tr -d '\r')
         : "${FX_MAESTRO_STOP_FILE:?Wine could not map the service stop file}"
         export FX_MAESTRO_STOP_FILE
