@@ -80,6 +80,6 @@ def entry_check(signal, tick, contract, stress=1., risk=None):
     costs = risk.model_copy(update=dict(commission_per_lot=risk.commission_per_lot*stress,
                                         stop_slippage_points=risk.stop_slippage_points*stress))
     context = dict(evidence, holding_days=rules.overnight_cost_days if horizon else 0)
-    _, rr, reason = executable_bracket(snapshot, signal.direction, stop, target, costs, rules,
-                                       context, risk.min_risk_reward)
+    floor = max(risk.min_risk_reward, contract.get("minimum_rr", 0.))
+    _, rr, reason = executable_bracket(snapshot, signal.direction, stop, target, costs, rules, context, floor)
     return stop, target, float(rr), reason

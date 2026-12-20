@@ -8,6 +8,7 @@ import pandas as pd
 
 from fx_trading_platform.backtesting.eligibility import entry_check, tick_problem
 from fx_trading_platform.backtesting.walk_forward import closed, load
+from fx_trading_platform.gold_analysis.gold_engine import GoldAnalysisEngine
 from fx_trading_platform.config.instruments import get_instrument_definition
 from fx_trading_platform.config.strategy_rules import StrategyRules
 from fx_trading_platform.currency_strength.relative_momentum import market_strength
@@ -19,7 +20,7 @@ from types import SimpleNamespace
 
 def managed_exit(stamp, quotes, start, sign, entry, stop, target, minimum, cost, policy):
     """Counterfactuals on executable quotes. Change protection only after closed five-minute bars."""
-    atr_width = {"atr": 2.5, "atr_2": 2., "atr_3": 3.}.get(policy)
+    atr_width = {"atr": 2.5, "atr_2": 2., "atr_3": 3., "delayed_2": 2., "slow_2": 2.}.get(policy)
     if atr_width is None and policy not in ("fixed", "swing", "momentum", "momentum_trail"):
         raise ValueError(policy)
     bars = []
@@ -37,7 +38,9 @@ def managed_exit(stamp, quotes, start, sign, entry, stop, target, minimum, cost,
         if policy == "fixed" or end == len(stamp):
             continue
         bars.append((min(sign*block), max(sign*block), sign*block[-1]))
-        if len(bars) < 6:
+        if policy == "slow_2" and len(bars) % 3:
+            continue
+        if len(bars) < (12 if policy == "delayed_2" else 6):
             continue
         low, high, close = np.array(bars[-15:]).T
         volatility = np.mean(np.maximum(high[1:], close[:-1])-np.minimum(low[1:], close[:-1]))
@@ -87,6 +90,7 @@ def price(signal, ticks, at, spec, stress, policy="fixed", *, horizon_minutes=24
     lots = min(spec["volume_max"], np.floor(50/(loss*contract*step))*step)
     if lots < spec["volume_min"] or lots*entry*contract/spec["leverage"] > 5000:
         return None
+    initial_target = target
     idx, target, extensions = managed_exit(stamp, exit_quotes, start, sign, entry, stop, target,
                                           minimum, cost+slip, policy)
     quote = exit_quotes[idx]
@@ -99,7 +103,7 @@ def price(signal, ticks, at, spec, stress, policy="fixed", *, horizon_minutes=24
                 spread_atr=float(spread[0]/signal.evidence["entry_atr"]),
                 mae_r=float(min(0., path[:idx+1].min())), giveback_r=float(peak-pnl/loss),
                 end_r=float(path[-1]), window_peak_r=float(path.max()),
-                later_target=bool((sign*(exit_quotes[idx+1:]-signal.proposed_tp1) >= 0).any()),
+                later_target=bool((sign*(exit_quotes[idx+1:]-initial_target) >= 0).any()),
                 exit_kind="target" if fill == target else "protective" if idx < len(path)-1 else "horizon_or_final_stop",
                 r=float(pnl/loss), net=float(pnl*lots*contract), exit_ms=int(stamp[idx]),
                 extensions=extensions, mfe_r=peak)
@@ -177,9 +181,27 @@ def study(folder, signals, ticks):
         spec["trade_contract_size"] *= rate
         issue = tick_problem(quotes, at)
         if not issue:
-            issue = entry_check(signal, quotes[0], spec)[-1]
+            now = pd.Timestamp(int(quotes[0, 0]), unit="ms", tz="UTC")
+            live = rules[row["strategy"]].evaluate(
+                mtf, float(quotes[0, 1:].mean()), StrategyContext(now, strength.get(sym, {})))
+            if (live.direction != signal.direction
+                    or live.evidence.get("setup_key") != signal.evidence["setup_key"]):
+                issue = "decision_mismatch"
+            else:
+                signal = live
+                _, _, rr, issue = entry_check(signal, quotes[0], spec)
+                if "ABNORMAL_VOLATILITY" in (row["regime"], mtf.timeframes[signal.timeframe].condition.value):
+                    issue = "abnormal_volatility"
+                if sym == "XAUUSD" and not issue:
+                    gold = GoldAnalysisEngine().analyze(mtf, quotes[0, 2]-quotes[0, 1], now_utc=now)
+                    spec["minimum_rr"] = gold.min_rr_required
+                    if (not gold.session_tradable or not gold.spread_acceptable or rr < gold.min_rr_required
+                            or gold.atr_regime == "ABNORMAL_SPIKE" or (not gold.price_action_confirmed
+                            and signal.timeframe not in ("H4", "D1", "W1"))):
+                        issue = "gold_filter"
         row.update(quote_or_bracket_issue=issue or None, validation="technical_only")
-        base, stress = [price(signal, quotes, at, spec, scale) for scale in (1., 1.5)]
+        base = None if issue else price(signal, quotes, at, spec, 1.)
+        stress = price(signal, quotes, at, spec, 1.5) if base else None
         policies = {}
         if base and row["strategy"] not in ("rsi_reversion", "mean_reversion"):
             for policy in ("atr", "atr_2", "atr_3", "swing", "momentum", "momentum_trail"):
