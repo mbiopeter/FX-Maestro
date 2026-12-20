@@ -9,7 +9,7 @@ import pandas as pd
 
 from fx_trading_platform.backtesting.walk_forward import closed, load
 from fx_trading_platform.config.strategy_rules import StrategyRules
-from fx_trading_platform.strategies.market import StrategyContext, rsi
+from fx_trading_platform.strategies.market import StrategyContext, atr, pivots, rsi
 from fx_trading_platform.strategies.production import MeanReversion, RSIReversion
 from fx_trading_platform.technical_analysis.indicators import compute_indicators, compute_indicator_series
 
@@ -19,7 +19,7 @@ def last_closed(series, minutes, index):
     return series.shift(freq=step).reindex(index, method="ffill", tolerance=step-pd.Timedelta(seconds=1))
 
 
-def screen(data, start, end):
+def screen(data, start, end, emit=None):
     h, m, f = (data[k] for k in ("H1", "M15", "M5"))
     settings = StrategyRules()
     index = f.index + pd.Timedelta(minutes=5)
@@ -40,12 +40,22 @@ def screen(data, start, end):
     keys = set()
     for at in index[shortlist & confirmed]:
         frames = closed({k: data[k] for k in ("H1", "M15", "M5")}, at)
-        ref = SimpleNamespace(indicators=compute_indicators(frames["H1"]))
+        # Shared prerequisite. Avoid two full rule evaluations on unstable boundaries.
+        hourly = frames["H1"]
+        peaks, troughs = pivots(hourly.tail(settings.swing_lookback).iloc[:-1], settings.pivot_width)
+        if min(len(peaks), len(troughs)) < 2:
+            continue
+        if max(abs(x[-1][1]-x[-2][1]) for x in (peaks, troughs)) > .6*atr(hourly).iloc[-2]:
+            continue
+        ref = SimpleNamespace(indicators=compute_indicators(hourly))
         mtf = SimpleNamespace(closed_candles=frames, timeframes={"H1": ref})
         for rule in rules:
             result = rule.evaluate(mtf, frames["M5"].close.iloc[-1], StrategyContext(at))
             if result.direction != "NONE":
-                keys.add((rule.name, result.direction, result.evidence["setup_key"]))
+                key = (rule.name, result.direction, result.evidence["setup_key"])
+                if key not in keys and emit is not None:
+                    emit(at, result)
+                keys.add(key)
     counts.update(name for name, _, _ in keys)
     return counts
 

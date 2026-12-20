@@ -11,7 +11,7 @@ from fx_trading_platform.strategies.market import StrategyContext, atr, ema
 from fx_trading_platform.strategies.production import CompressionBreakout
 
 
-def screen(data, start, end):
+def screen(data, start, end, emit=None):
     m, lower = data["M15"], data["M5"]
     # Untruncated EMA history for the inexpensive prefilter. Exclude forming bars.
     vol = atr(m)
@@ -38,7 +38,10 @@ def screen(data, start, end):
         result = rule.evaluate(SimpleNamespace(closed_candles=frames), frames["M5"].close.iloc[-1],
                                StrategyContext(at))
         if result.direction != "NONE":
-            keys.add((result.direction, result.evidence["setup_key"]))
+            key = (result.direction, result.evidence["setup_key"])
+            if key not in keys and emit is not None:
+                emit(at, result)
+            keys.add(key)
     return dict(counts, confirmed=len(keys))
 
 
