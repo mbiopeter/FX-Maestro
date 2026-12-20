@@ -1,0 +1,10 @@
+[Unit]
+Description=Sample FX-Maestro services each minute
+
+[Timer]
+OnStartupSec=90
+OnUnitActiveSec=60
+AccuracySec=2
+
+[Install]
+WantedBy=timers.target

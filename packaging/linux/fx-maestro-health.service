@@ -1,0 +1,14 @@
+[Unit]
+Description=FX-Maestro bounded service diagnostics
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/FX-Maestro
+ExecStart=/usr/bin/python3 -B -m fx_trading_platform.backtesting.service_sample
+Nice=19
+IOSchedulingClass=idle
+MemoryMax=64M
+TimeoutStartSec=15
+UMask=0077
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
