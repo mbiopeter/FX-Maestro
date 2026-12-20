@@ -44,6 +44,7 @@ def export(source, dest):
             EXISTS(SELECT 1 FROM trade_executions t WHERE t.signal_id=s.signal_id
                 AND action_type='OPEN_DEAL' AND status='FILLED') AS filled,
             json_extract(evidence_json,'$.strategy_setup.setup_key') AS setup,
+            json_extract(evidence_json,'$.demo_candidates') AS candidate_filters,
             json_extract(evidence_json,'$.strategy_dispositions') AS dispositions,
             json_extract(evidence_json,'$.score_breakdown') AS components,
             json_extract(evidence_json,'$.market_condition') AS regime,

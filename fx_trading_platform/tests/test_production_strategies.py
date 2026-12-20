@@ -155,6 +155,12 @@ def test_donchian_production_signal_and_quote_gate(mode):
     blocked = engine.evaluate(*data, now_utc=NOW, mode=mode, news_blackout=(True, "Event blackout"))
     assert blocked.decision == SignalDecision.REJECT
     assert "Event blackout" in blocked.reason
+    if mode == TradingMode.DEMO:
+        probe = blocked.evidence["demo_candidates"]["donchian_turtle"]
+        assert probe["blackout"] and probe["decision"] == "REJECT"
+        assert probe["components"] == blocked.score_breakdown
+    else:
+        assert "demo_candidates" not in blocked.evidence
 
 
 def test_entire_catalogue_classifies_exotic_and_excludes_unrelated_assets():
@@ -243,6 +249,7 @@ def test_conflicting_native_signals_abstain_and_agreement_does_not_inflate(monke
     conflict = engine.evaluate(*data, now_utc=NOW)
     assert conflict.decision == SignalDecision.WAIT
     assert "Opposing valid strategies" in conflict.reason
+    assert {r["side"] for r in conflict.evidence["demo_candidates"].values()} == {"BUY", "SELL"}
 
 
 @pytest.mark.parametrize("direction,expected,opposing", [
