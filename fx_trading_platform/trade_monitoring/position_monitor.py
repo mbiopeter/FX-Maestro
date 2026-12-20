@@ -133,6 +133,11 @@ class PositionMonitor:
                         mapped = self._mapper.get(pos.symbol)
                         if not mapped:
                             continue
+                        # Reconciliation, live state and intent recovery above are unconditional.
+                        # Skip expensive frame refresh only for a demonstrably stale tick.
+                        tick = self._mt5.get_tick(mapped.broker_symbol)
+                        if tick is not None and not self._market_data.fresh(tick, ref_now):
+                            continue
                         market = self._poll_context(identity, mapped, ref_now, poll_blackout)
                         if market is None:
                             continue

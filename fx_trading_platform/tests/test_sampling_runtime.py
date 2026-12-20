@@ -79,3 +79,35 @@ def test_screen_invalidation():
         assert market.screen("EURUSD",frame,spread,.2)==activity(frame,spread,.2)
     frame.loc[119,"close"] = 1000.
     assert not market.screen("EURUSD",frame,.02,.2)[0]
+
+
+from fx_trading_platform.tests.test_trade_management_recovery import broker_trade
+
+
+def test_stale_broker_still_reconciles_without_rates(broker_trade, monkeypatch):
+    from datetime import timedelta
+    orch,backend,_ = broker_trade
+    calls = []
+    monkeypatch.setattr(orch.market_data,"sync_ohlcv",lambda *a,**k:calls.append(1))
+    result = orch.position_monitor.reconcile(now_utc=backend._now+timedelta(hours=2),poll_blackout=lambda _:False)
+    assert result.open_bot_positions==1 and result.closed_detected==0
+    assert not calls and orch.repository.get_open_trades("DEMO")
+
+
+def test_deferred_poll_runs_when_scan_releases_lease(broker_trade,monkeypatch):
+    from fx_trading_platform.application.orchestrator import BotStatus
+    orch,backend,_ = broker_trade
+    orch.status = BotStatus.PAUSED
+    called = []
+    def scan(*args,**kwargs):
+        assert orch._scheduled_reconciliation() is False
+        assert orch._deferred_poll.is_set()
+        return "finished"
+    def poll(now):
+        assert orch._cycle_lock.locked()
+        called.append(now)
+        orch._deferred_poll.clear()
+    monkeypatch.setattr(orch,"_run_cycle",scan)
+    monkeypatch.setattr(orch,"_reconcile_broker",poll)
+    assert orch.run_cycle(scheduled=True)=="finished"
+    assert len(called)==1 and not orch._deferred_poll.is_set()

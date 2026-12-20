@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 from functools import partial
 from concurrent.futures import ThreadPoolExecutor
-from threading import BoundedSemaphore, Lock
+from threading import BoundedSemaphore, Event, Lock
 from time import perf_counter
 from typing import Any
 
@@ -185,6 +185,7 @@ class TradingOrchestrator:
         self._scheduler_lock = Lock()
         self._cycle_lock = Lock()
         self._auxiliary = None
+        self._deferred_poll = Event()
         self._feeds = Refresh()
         self._sampler = Sampler()
         self._auxiliary_slots = BoundedSemaphore(48)
@@ -357,6 +358,7 @@ class TradingOrchestrator:
         if self.status == BotStatus.STOPPED:
             return
         if not self._cycle_lock.acquire(blocking=False):
+            self._deferred_poll.set()
             logging.getLogger("fx_trading_platform.pipeline").info("Position poll deferred to scan owner")
             return False
         try:
@@ -376,6 +378,7 @@ class TradingOrchestrator:
     @profile("poll")
     def _reconcile_broker(self, now):
         """Called under the cycle lease, including between symbols of a long scan."""
+        self._deferred_poll.clear()
         if self.stream and not self.mt5_client.ensure_connected():
             return 0
         account = self.mt5_client.get_account_info()
@@ -546,6 +549,8 @@ class TradingOrchestrator:
                         return self._run_cycle(ref_now, instruments_limit, scheduled=scheduled, execution_time=now_utc)
             finally:
                 self._cycle_lock.release()
+                if scheduled and self._deferred_poll.is_set():
+                    self._scheduled_reconciliation()
         return CycleSummary(
             ref_now.strftime("%Y-%m-%dT%H:%M:%SZ"), self.mt5_client.is_connected,
             0, 0, 0, 0, 0, ["A scan is already in progress."],
@@ -652,7 +657,7 @@ class TradingOrchestrator:
                 polled_closures += self._reconcile_broker(at)
             elif scheduled and bot_pos and self.status == BotStatus.RUNNING:
                 at = datetime.now(timezone.utc)
-                if at >= next_poll:
+                if at >= next_poll or self._deferred_poll.is_set():
                     next_poll = at + poll_interval
                     polled_closures += self._poll_positions(at).closed_detected
 
@@ -727,7 +732,7 @@ class TradingOrchestrator:
                 self._latest_snapshots[sym] = snap
                 if scheduled:
                     self._sampler.note(snap)
-                if (snap.is_stale or not snap.market_open) and mapped.broker_symbol not in held_symbols:
+                if snap.is_stale or (not snap.market_open and mapped.broker_symbol not in held_symbols):
                     screening[sym] = "stale quote" if snap.is_stale else "market closed"
                     data_skips[screening[sym]] += 1
                     continue

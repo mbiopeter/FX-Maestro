@@ -76,6 +76,9 @@ class MarketDataService:
         self._remember(self._screening, symbol, (frame.copy(), spread, limit, result, indicators))
         return result
 
+    def fresh(self, tick: TickData, now: datetime) -> bool:
+        return -5 <= (now-tick.time).total_seconds() <= self._max_tick_age_seconds
+
     @timed("snapshot")
     def get_live_snapshot(self, mapped: MappedSymbol, now_utc: datetime | None = None, *, screening=False) -> MarketSnapshot | None:
         """Fetch live tick and validate freshness & market state. Never invents prices."""
@@ -87,7 +90,7 @@ class MarketDataService:
 
         ref_now = now_utc or datetime.now(timezone.utc)
         age = (ref_now - tick.time).total_seconds()
-        is_stale = not -5 <= age <= self._max_tick_age_seconds
+        is_stale = not self.fresh(tick, ref_now)
         # A stale screen cannot enter. Held positions and fresh decisions always refresh the contract.
         spec = mapped.spec if screening and is_stale else self._mt5.get_symbol_spec(
             mapped.broker_symbol, canonical_symbol=mapped.definition.canonical, select_symbol=False)
