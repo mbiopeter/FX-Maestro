@@ -111,3 +111,27 @@ def test_deferred_poll_runs_when_scan_releases_lease(broker_trade,monkeypatch):
     monkeypatch.setattr(orch,"_reconcile_broker",poll)
     assert orch.run_cycle(scheduled=True)=="finished"
     assert len(called)==1 and not orch._deferred_poll.is_set()
+
+
+def test_interval_and_path_quality(tmp_path):
+    import json
+    from fx_trading_platform.backtesting.coverage import audit, interval, WEEK
+    from fx_trading_platform.tests.test_forward_opportunities import sample
+    rows = [dict(state="closed",result=1.,week=i//4) for i in range(120)]
+    assert interval(rows[:-4]) is None and interval(rows) == [1.,1.]
+    with sqlite3.connect(tmp_path/context_observer.FILE) as db, sqlite3.connect(tmp_path/"opportunity-v1.sqlite") as f:
+        forward.initialize(f)
+        context_observer.initialize(db)
+        path_audit.initialize(db)
+        for delta in (0,1,50):
+            snap = sample(forward.START+delta)
+            if delta==50:
+                snap.update(bid=98.,ask=98.01)
+            context_observer.record(db,snap["at"],json.dumps(snap).encode())
+            forward.advance(f,snap)
+        t=forward.START+20
+        path_audit.append(db,t,b"PATH1"+json.dumps([["EURUSD",t,t,98.,98.01,"sample"]]).encode())
+    result=audit(tmp_path,forward.START+WEEK)
+    arm=result["families"]["donchian_turtle"]["context"]
+    assert arm["interim_boundary_observed"]==arm["tick_incomplete"]==1
+    assert result["tick_validated"]==0
