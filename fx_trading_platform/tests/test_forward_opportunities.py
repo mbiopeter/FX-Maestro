@@ -94,3 +94,19 @@ def test_native_publication(monkeypatch):
         assert sig.evidence["confidence_basis"]["probability"] is None
         assert "entry_confirmation" in sig.evidence["confidence_basis"]["excluded"]
     assert len(packets) == 1 and packets[0]["native"]["name"] == "donchian_turtle"
+
+
+def test_sealed_weeks_and_minimum_history(tmp_path):
+    from fx_trading_platform.backtesting.forward_report import report, WEEK, calibration, contrast
+    path = tmp_path/"study.sqlite"
+    with sqlite3.connect(path) as db:
+        initialize(db)
+        advance(db, sample())
+        db.execute("update setups set detected=?", (START+17*WEEK,))
+    assert report(path, START+20*WEEK)["strategies"]["donchian_turtle"]["location"]["candidates"] == 0
+    assert report(path, START+24*WEEK)["strategies"]["donchian_turtle"]["location"]["candidates"] == 1
+    rows = [dict(week=i, last=START+i*WEEK+60, phase="trend", result=1., state="closed")
+            for i in range(31) for _ in range(4)]
+    assert not calibration(rows[:120])["calibrated"]
+    assert calibration(rows)["calibrated"] == 4
+    assert contrast(rows, rows)["delta"] == 0
