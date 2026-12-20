@@ -5,7 +5,7 @@ from math import isfinite
 
 def observe(repo, signal, tick, now, atr, regime, minimum):
     at = tick.time.timestamp()
-    if not 0 < tick.bid <= tick.ask or at > now.timestamp():
+    if not 0 < tick.bid < tick.ask or not isfinite(tick.ask) or at > now.timestamp():
         return
     symbol, mode = signal.canonical_symbol, signal.mode
     key = f"{signal.opportunity_key}:{signal.strategy_name}:{signal.direction}"
