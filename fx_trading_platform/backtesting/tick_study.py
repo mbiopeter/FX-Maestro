@@ -57,12 +57,12 @@ def managed_exit(stamp, quotes, start, sign, entry, stop, target, minimum, cost,
     return len(stamp)-1, target, extensions
 
 
-def price(signal, ticks, at, spec, stress, policy="fixed"):
+def price(signal, ticks, at, spec, stress, policy="fixed", *, horizon_minutes=240):
     stamp, bid, ask = ticks.T
     start = at.timestamp()*1000
     if (not len(stamp) or not np.isfinite(ticks).all() or (ask < bid).any() or (bid <= 0).any()
             or (np.diff(stamp) < 0).any() or np.diff(stamp).max(initial=0) > 300000
-            or not 0 <= stamp[0]-start <= 60000 or not 0 <= start+14400000-stamp[-1] <= 60000):
+            or not 0 <= stamp[0]-start <= 60000 or not 0 <= start+horizon_minutes*60000-stamp[-1] <= 60000):
         return None
     sign = 1 if signal.direction == "BUY" else -1
     mid = (ask+bid)/2
@@ -179,6 +179,7 @@ def study(folder, signals, ticks):
         active = [name for name, opening in rules["opening_range"].openings(at)
                   if opening <= at < opening + pd.Timedelta(hours=8)]
         row.update(session="+".join(active) or "Other", evidence=signal.evidence,
+                   setup=signal.evidence["setup_key"], invalidation=signal.invalidation_price,
                    conviction=signal.confidence, stop=signal.proposed_sl, target=signal.proposed_tp1)
         if base:
             side = 1 if signal.direction == "BUY" else -1

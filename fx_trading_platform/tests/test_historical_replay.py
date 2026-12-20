@@ -118,3 +118,30 @@ def test_tick_excursions_separate_recovery_from_captured_movement():
     assert result["window_peak_r"] > result["mfe_r"] > 0 > result["mae_r"]
     assert result["giveback_r"] == result["mfe_r"] - result["r"]
     assert price(signal, ticks[:0], at, spec, 1.) is None
+
+
+def test_range_screen_does_not_fill_over_missing_bars():
+    from fx_trading_platform.backtesting.range_screen import last_closed
+    index = pd.date_range("2026-01-05", periods=7, freq="5min", tz="UTC")
+    series = pd.Series([1., 2.], index=index[[0, 6]])
+    values = last_closed(series, 15, index)
+    assert values.iloc[:3].isna().all()
+    assert list(values.iloc[3:6]) == [1., 1., 1.]
+    assert pd.isna(values.iloc[-1])
+
+
+def test_research_phase_requires_intact_swing_for_pullback(monkeypatch):
+    from fx_trading_platform.backtesting.confirmation_study import phase, MarketRegimeEngine, Regime
+    assessment = SimpleNamespace(primary=Regime.TRENDING, direction="BULLISH")
+    monkeypatch.setattr(MarketRegimeEngine, "evaluate", lambda self, mtf: assessment)
+    bars = pd.DataFrame(dict(close=[11., 10.9, 10.7, 10.6, 10.5], low=[10.2]*5))
+    ref = SimpleNamespace(structure=SimpleNamespace(last_swing_low=10., trend="BULLISH"),
+                          indicators=SimpleNamespace(trend_direction="BULLISH"))
+    mtf = SimpleNamespace(timeframes={"H1": ref}, primary_bias="BULLISH", closed_candles={"M15": bars})
+    assert phase(mtf) == "PULLBACK_CANDIDATE"
+    bars.loc[3, "low"] = 9.9
+    assert phase(mtf) != "PULLBACK_CANDIDATE"
+    assessment.primary = Regime.RANGING
+    assert phase(mtf) == "EMERGING_CANDIDATE"
+    assessment.primary = Regime.REVERSAL
+    assert phase(mtf) == "REVERSAL"
