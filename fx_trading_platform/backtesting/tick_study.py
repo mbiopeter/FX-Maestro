@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from fx_trading_platform.backtesting.eligibility import entry_check, tick_problem
 from fx_trading_platform.backtesting.walk_forward import closed, load
 from fx_trading_platform.config.instruments import get_instrument_definition
 from fx_trading_platform.config.strategy_rules import StrategyRules
@@ -58,12 +59,16 @@ def managed_exit(stamp, quotes, start, sign, entry, stop, target, minimum, cost,
 
 
 def price(signal, ticks, at, spec, stress, policy="fixed", *, horizon_minutes=240):
+    if tick_problem(ticks, at, horizon_minutes):
+        return None
+    if not np.isfinite(stress) or stress < 0:
+        raise ValueError("Nonnegative finite stress required")
+    # A cheaper scenario can never rescue an ineligible opening quote.
+    stop, target, _, reason = entry_check(signal, ticks[0], spec, max(1., stress))
+    if reason:
+        return None
     stamp, bid, ask = ticks.T
     start = at.timestamp()*1000
-    if (not len(stamp) or not np.isfinite(ticks).all() or (ask < bid).any() or (bid <= 0).any()
-            or (np.diff(stamp) < 0).any() or np.diff(stamp).max(initial=0) > 300000
-            or not 0 <= stamp[0]-start <= 60000 or not 0 <= start+horizon_minutes*60000-stamp[-1] <= 60000):
-        return None
     sign = 1 if signal.direction == "BUY" else -1
     mid = (ask+bid)/2
     spread = (ask-bid)*stress
@@ -71,11 +76,10 @@ def price(signal, ticks, at, spec, stress, policy="fixed", *, horizon_minutes=24
     point, contract = spec["point"], spec["trade_contract_size"]
     slip = 2*point*stress
     entry = mid[0]+sign*(spread[0]/2+slip)
-    stop, target = signal.proposed_sl, signal.proposed_tp1
     cost = 7*stress/contract
     loss = sign*(entry-stop)+cost+slip
     reward = sign*(target-entry)-cost
-    minimum = spec["trade_stops_level"]*point
+    minimum = max(spec["trade_stops_level"], spec.get("trade_freeze_level", 0))*point
     if (spread[0] > .2*signal.evidence["entry_atr"] or sign*(exit_quotes[0]-stop) <= minimum
             or sign*(exit_quotes[0]-signal.invalidation_price) <= 0 or reward <= minimum or loss <= 0):
         return None
@@ -91,7 +95,7 @@ def price(signal, ticks, at, spec, stress, policy="fixed", *, horizon_minutes=24
     # Keep the original denominator even after a stop change or target extension.
     path = (sign*(exit_quotes-entry)-cost)/loss
     peak = float(path[:idx+1].max())
-    return dict(entry=float(entry), risk_price=float(loss), initial_rr=float(reward/loss),
+    return dict(lots=float(lots), risk_usd=float(lots*loss*contract), entry=float(entry), risk_price=float(loss), initial_rr=float(reward/loss),
                 spread_atr=float(spread[0]/signal.evidence["entry_atr"]),
                 mae_r=float(min(0., path[:idx+1].min())), giveback_r=float(peak-pnl/loss),
                 end_r=float(path[-1]), window_peak_r=float(path.max()),
@@ -171,6 +175,10 @@ def study(folder, signals, ticks):
         quotes = np.load(file, allow_pickle=False)
         spec = dict(specs[sym], leverage=manifest["leverage"])
         spec["trade_contract_size"] *= rate
+        issue = tick_problem(quotes, at)
+        if not issue:
+            issue = entry_check(signal, quotes[0], spec)[-1]
+        row.update(quote_or_bracket_issue=issue or None, validation="technical_only")
         base, stress = [price(signal, quotes, at, spec, scale) for scale in (1., 1.5)]
         policies = {}
         if base and row["strategy"] not in ("rsi_reversion", "mean_reversion"):

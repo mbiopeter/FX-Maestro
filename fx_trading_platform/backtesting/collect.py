@@ -24,7 +24,7 @@ def collect(mt5, folder, pairs, bars):
         spec = matches[0]
         item = manifest["instruments"][pair] = {k: getattr(spec, k) for k in (
             "point", "trade_tick_size", "trade_contract_size", "volume_min", "volume_step",
-            "volume_max", "trade_stops_level", "swap_mode", "swap_long", "swap_short")}
+            "volume_max", "trade_stops_level", "trade_freeze_level", "trade_mode", "swap_mode", "swap_long", "swap_short")}
         for tf in ("M5", "H1", "M15", "M1"):
             count = min(bars, terminal.maxbars - 1)
             for size in (min(count, 20000) if tf == "H1" else count, min(count, 10000)):

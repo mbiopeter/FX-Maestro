@@ -22,7 +22,7 @@ def test_stop_first_and_cost_stress():
     ticks = np.stack((ts, bid, bid+.0001), axis=1)
     spec = dict(point=.00001, trade_contract_size=100000, trade_stops_level=0, volume_step=.01,
                 volume_max=100, volume_min=.01, leverage=100)
-    signal = SimpleNamespace(direction="BUY", proposed_sl=.999, proposed_tp1=1.002,
+    signal = SimpleNamespace(direction="BUY", proposed_sl=.999, proposed_tp1=1.0022,
                              invalidation_price=.9992, evidence={"entry_atr": .001})
     result = price(signal, ticks, at, spec, 1.)
     assert result["r"] < -1 and result["exit_ms"] == ts[1]
@@ -111,7 +111,7 @@ def test_tick_excursions_separate_recovery_from_captured_movement():
     ticks = np.stack((ts, bid, bid+.0001), axis=1)
     spec = dict(point=.00001, trade_contract_size=100000, trade_stops_level=0, volume_step=.01,
                 volume_max=100, volume_min=.01, leverage=100)
-    signal = SimpleNamespace(direction="BUY", proposed_sl=.999, proposed_tp1=1.002,
+    signal = SimpleNamespace(direction="BUY", proposed_sl=.999, proposed_tp1=1.0022,
                              invalidation_price=.9992, evidence={"entry_atr": .001})
     result = price(signal, ticks, at, spec, 1.)
     assert result["later_target"] and result["exit_kind"] == "protective"
@@ -145,3 +145,41 @@ def test_research_phase_requires_intact_swing_for_pullback(monkeypatch):
     assert phase(mtf) == "EMERGING_CANDIDATE"
     assessment.primary = Regime.REVERSAL
     assert phase(mtf) == "REVERSAL"
+
+
+def test_quote_integrity_rejects_first_zero_without_looking_for_better_tick():
+    from fx_trading_platform.backtesting.eligibility import tick_problem
+    at = pd.Timestamp("2026-09-25T09:00Z")
+    ts = at.timestamp()*1000 + np.arange(241)*60000
+    bid = np.ones(len(ts))
+    path = np.column_stack((ts, bid, bid+.0001))
+    assert tick_problem(path, at) is None
+    assert tick_problem(path[:, :2], at) == "missing_quote_fields"
+    assert tick_problem(path[:-2], at) == "incomplete_path"
+    path[0, 2] = 1.
+    assert tick_problem(path, at) == "zero_opening_spread"
+    assert price(None, path, at, {}, 0.) is None
+    path[0, 2] = 1.0001
+    path[5, 2] = 1.
+    assert tick_problem(path, at) == "zero_path_spread"
+    path[5, 2] = .99
+    assert tick_problem(path, at) == "crossed_quote"
+    path[5, 2] = np.nan
+    assert tick_problem(path, at) == "invalid_quote"
+
+
+def test_replay_uses_production_rr_expiry_freeze_and_direction():
+    from fx_trading_platform.backtesting.eligibility import entry_check
+    at = pd.Timestamp("2026-09-25T09:00Z")
+    tick = (at.timestamp()*1000, 1., 1.0001)
+    contract = dict(point=.00001, trade_contract_size=100000, trade_stops_level=0, volume_step=.01,
+                    volume_max=100, volume_min=.01, leverage=100)
+    signal = SimpleNamespace(direction="BUY", proposed_sl=.999, proposed_tp1=1.002,
+                             invalidation_price=.9992, evidence={"entry_atr": .001})
+    assert "reward-to-risk" in entry_check(signal, tick, contract)[3]
+    signal.proposed_tp1 = 1.003
+    assert not entry_check(signal, tick, contract)[3]
+    assert "freeze" in entry_check(signal, tick, dict(contract, trade_freeze_level=105))[3]
+    assert "prohibits" in entry_check(signal, tick, dict(contract, trade_mode=2))[3]
+    signal.evidence.update(confirmed_at="2026-09-25T08:55Z", confirmation_tf="M5")
+    assert entry_check(signal, tick, contract)[3] == "expired_or_future_confirmation"

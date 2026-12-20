@@ -54,7 +54,7 @@ def outcome(signal, path, spec, stress):
     multiplier = spec["trade_contract_size"]
     slip = 2 * point * stress
     spread = path.spread.iloc[0]*point*stress
-    if spread <= 0 or spread > .2*signal.evidence["entry_atr"]:
+    if not np.isfinite(path.spread).all() or (path.spread <= 0).any() or spread <= 0 or spread > .2*signal.evidence["entry_atr"]:
         return None
     entry = path.open.iloc[0] + (spread if sign > 0 else 0) + sign*slip
     stop, target = signal.proposed_sl, signal.proposed_tp1
