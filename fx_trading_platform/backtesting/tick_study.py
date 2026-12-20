@@ -19,7 +19,7 @@ from types import SimpleNamespace
 def managed_exit(stamp, quotes, start, sign, entry, stop, target, minimum, cost, policy):
     """Counterfactuals on executable quotes. Change protection only after closed five-minute bars."""
     atr_width = {"atr": 2.5, "atr_2": 2., "atr_3": 3.}.get(policy)
-    if atr_width is None and policy not in ("fixed", "swing", "momentum"):
+    if atr_width is None and policy not in ("fixed", "swing", "momentum", "momentum_trail"):
         raise ValueError(policy)
     bars = []
     boundaries = np.searchsorted(stamp, start + np.arange(1, 48)*300000)
@@ -43,6 +43,9 @@ def managed_exit(stamp, quotes, start, sign, entry, stop, target, minimum, cost,
         if volatility <= 0:
             continue
         swing = min(low[-4:])-.25*volatility
+        if policy == "momentum_trail":
+            # Compare two existing widths, tightening only on a loss of momentum.
+            atr_width = 3. if close[-1]-close[-4] > volatility else 2.
         candidate = max(high)-atr_width*volatility if atr_width else swing
         if not max(sign*stop, sign*entry+cost) < candidate < close[-1]-minimum:
             continue
@@ -57,7 +60,7 @@ def managed_exit(stamp, quotes, start, sign, entry, stop, target, minimum, cost,
 def price(signal, ticks, at, spec, stress, policy="fixed"):
     stamp, bid, ask = ticks.T
     start = at.timestamp()*1000
-    if (not np.isfinite(ticks).all() or (ask < bid).any() or (bid <= 0).any()
+    if (not len(stamp) or not np.isfinite(ticks).all() or (ask < bid).any() or (bid <= 0).any()
             or (np.diff(stamp) < 0).any() or np.diff(stamp).max(initial=0) > 300000
             or not 0 <= stamp[0]-start <= 60000 or not 0 <= start+14400000-stamp[-1] <= 60000):
         return None
@@ -85,8 +88,39 @@ def price(signal, ticks, at, spec, stress, policy="fixed"):
     quote = exit_quotes[idx]
     fill = target if sign*(quote-target) >= 0 else quote-sign*slip
     pnl = sign*(fill-entry)-cost
-    return dict(r=float(pnl/loss), net=float(pnl*lots*contract), exit_ms=int(stamp[idx]),
-                extensions=extensions, mfe_r=float((max(sign*(exit_quotes[:idx+1]-entry))-cost)/loss))
+    # Keep the original denominator even after a stop change or target extension.
+    path = (sign*(exit_quotes-entry)-cost)/loss
+    peak = float(path[:idx+1].max())
+    return dict(entry=float(entry), risk_price=float(loss), initial_rr=float(reward/loss),
+                spread_atr=float(spread[0]/signal.evidence["entry_atr"]),
+                mae_r=float(min(0., path[:idx+1].min())), giveback_r=float(peak-pnl/loss),
+                end_r=float(path[-1]), window_peak_r=float(path.max()),
+                later_target=bool((sign*(exit_quotes[idx+1:]-signal.proposed_tp1) >= 0).any()),
+                exit_kind="target" if fill == target else "protective" if idx < len(path)-1 else "horizon_or_final_stop",
+                r=float(pnl/loss), net=float(pnl*lots*contract), exit_ms=int(stamp[idx]),
+                extensions=extensions, mfe_r=peak)
+
+
+def barrier_path(bars, at, side, base, stop, spec):
+    """Seven calendar days, stopping before the first ambiguous or stopped bar.
+
+    A diagnostic of price travel only. M5 spread is a proxy, no swap or fill inference.
+    """
+    end = at + pd.Timedelta(days=7)
+    path = bars.loc[(bars.index >= at) & (bars.index < end)]
+    if path.empty or path.index[0] != at or (path.spread < 0).any():
+        return None
+    spread = path.spread.to_numpy()*spec["point"] if side < 0 else 0.
+    high, low = path.high.to_numpy()+spread, path.low.to_numpy()+spread
+    best, worst = (high, low) if side > 0 else (low, high)
+    stops = np.flatnonzero(side*(worst-stop) <= 0)
+    n = int(stops[0]) if len(stops) else len(path)
+    travel = side*(best[:n]-base["entry"])-7/spec["trade_contract_size"]
+    peak = float(travel.max(initial=0.)/base["risk_price"])
+    observed = path.index[:n+1]
+    return dict(peak_r=peak, stopped=bool(len(stops)), gap=bool(
+        (observed[1:]-observed[:-1] > pd.Timedelta(minutes=5)).any()),
+        truncated=bool(not len(stops) and bars.index[-1]+pd.Timedelta(minutes=5) < end))
 
 
 def quote_rate(data, currency, at):
@@ -127,8 +161,11 @@ def study(folder, signals, ticks):
         stacks = {s: closed(bars, at) for s, bars in data.items()}
         strength = market_strength(mapped, stacks, at, StrategyRules())
         frames = stacks[sym]
-        signal = rules[row["strategy"]].evaluate(analyzer.analyze_all(sym, frames), frames[row.get("clock", "M5")].close.iloc[-1],
-                                                 StrategyContext(at, strength.get(sym, {})))
+        mtf = analyzer.analyze_all(sym, frames)
+        signal = rules[row["strategy"]].evaluate(
+            mtf, frames[row.get("clock", "M5")].close.iloc[-1], StrategyContext(at, strength.get(sym, {})))
+        row["bias"] = mtf.htf_bias if signal.timeframe in ("H4", "D1", "W1") else mtf.primary_bias
+        row["regime"] = mtf.overall_condition.value
         if signal.direction != row["side"]:
             raise ValueError("Archived rule decision differs")
         quotes = np.load(file, allow_pickle=False)
@@ -137,8 +174,20 @@ def study(folder, signals, ticks):
         base, stress = [price(signal, quotes, at, spec, scale) for scale in (1., 1.5)]
         policies = {}
         if base and row["strategy"] not in ("rsi_reversion", "mean_reversion"):
-            for policy in ("atr", "atr_2", "atr_3", "swing", "momentum"):
+            for policy in ("atr", "atr_2", "atr_3", "swing", "momentum", "momentum_trail"):
                 policies[policy] = [price(signal, quotes, at, spec, scale, policy) for scale in (1., 1.5)]
+        active = [name for name, opening in rules["opening_range"].openings(at)
+                  if opening <= at < opening + pd.Timedelta(hours=8)]
+        row.update(session="+".join(active) or "Other", evidence=signal.evidence,
+                   conviction=signal.confidence, stop=signal.proposed_sl, target=signal.proposed_tp1)
+        if base:
+            side = 1 if signal.direction == "BUY" else -1
+            level = signal.evidence.get("reclaim")
+            if level is not None:
+                base["displacement"] = float(side*(quotes[0, 1]-level)/signal.evidence["entry_atr"])
+                base["lost_level"] = bool((side*(quotes[:np.searchsorted(quotes[:, 0], base["exit_ms"],
+                                                                         side="right"), 1]-level) <= 0).any())
+            base["long_path"] = barrier_path(data[sym]["M5"], at, side, base, row["stop"], spec)
         yield dict(row, policies=policies, frictionless=price(signal, quotes, at, spec, 0.) if base else None,
                    status="priced" if base else "excluded", baseline=base, stress=stress)
 

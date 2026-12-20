@@ -89,3 +89,32 @@ def test_compression_screen_excludes_unclosed_and_stale_context():
     data = {"M5": frame(200, "5min"), "M15": frame(60, "15min")}
     start = data["M15"].index[-1]
     assert screen(data, start, start+pd.Timedelta(hours=1))["eligible"] == 3
+
+
+def test_long_path_uses_original_stop_before_same_bar_excursion():
+    from fx_trading_platform.backtesting.tick_study import barrier_path
+    index = pd.date_range("2026-01-05", periods=4, freq="5min", tz="UTC")
+    for side in (-1, 1):
+        bars = pd.DataFrame(dict(high=[101., 106., 115., 120.], low=[99., 94., 85., 80.],
+                                 spread=0.), index=index)
+        base = dict(entry=100., risk_price=1.)
+        result = barrier_path(bars, index[0], side, base, 100-10*side,
+                              dict(point=.01, trade_contract_size=7))
+        assert result == dict(peak_r=5., stopped=True, gap=False, truncated=False)
+
+
+def test_tick_excursions_separate_recovery_from_captured_movement():
+    at = pd.Timestamp("2026-09-25T09:00Z")
+    ts = at.timestamp()*1000 + np.arange(241)*60000
+    bid = np.ones(len(ts))
+    bid[1:4] = [1.001, .998, 1.004]
+    ticks = np.stack((ts, bid, bid+.0001), axis=1)
+    spec = dict(point=.00001, trade_contract_size=100000, trade_stops_level=0, volume_step=.01,
+                volume_max=100, volume_min=.01, leverage=100)
+    signal = SimpleNamespace(direction="BUY", proposed_sl=.999, proposed_tp1=1.002,
+                             invalidation_price=.9992, evidence={"entry_atr": .001})
+    result = price(signal, ticks, at, spec, 1.)
+    assert result["later_target"] and result["exit_kind"] == "protective"
+    assert result["window_peak_r"] > result["mfe_r"] > 0 > result["mae_r"]
+    assert result["giveback_r"] == result["mfe_r"] - result["r"]
+    assert price(signal, ticks[:0], at, spec, 1.) is None
