@@ -38,7 +38,8 @@ def census(folder, start, end, clock="M5", splits=()):
     data = {s: load(folder, s) for s in specs if {"H1", "M15", "M5"} <= specs[s].keys()}
     mapped = {s: SimpleNamespace(definition=get_instrument_definition(s)) for s in data}
     analyzer = MultiTimeframeAnalyzer()
-    rules = [rule() for rule in ALL_STRATEGIES]
+    rejections = Counter()
+    rules = [rule(rejection_counts=rejections) for rule in ALL_STRATEGIES]
     counts = Counter()
     seen = set()
     for at in decisions(data, start, end, clock):
@@ -68,7 +69,7 @@ def census(folder, start, end, clock="M5", splits=()):
                            strategy=rule.name, regime=mtf.overall_condition.value, side=signal.direction,
                            clock=clock, setup=key[2], stop=signal.proposed_sl, target=signal.proposed_tp1,
                            invalidation=signal.invalidation_price, atr=signal.evidence["entry_atr"])
-    yield dict(observations=counts, setups=len(seen))
+    yield dict(observations=counts, setups=len(seen), first_rejections=rejections)
 
 
 if __name__ == "__main__":

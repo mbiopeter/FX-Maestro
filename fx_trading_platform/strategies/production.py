@@ -14,8 +14,15 @@ from fx_trading_platform.strategies.market import (
 
 
 class RuleStrategy(BaseStrategy):
-    def __init__(self, rules: StrategyRules | None = None):
+    def __init__(self, rules: StrategyRules | None = None, *, rejection_counts=None):
         self.rules = rules or StrategyRules()
+        self.rejection_counts = rejection_counts
+
+    def reject(self, side, reason):
+        if self.rejection_counts is not None:
+            direction = "BUY" if side > 0 else "SELL"
+            self.rejection_counts[f"{self.name}/{direction}/{reason}"] += 1
+        return None
 
     def evaluate(self, mtf, current_price, context=None):
         context = context or StrategyContext(datetime.now(timezone.utc))
@@ -33,7 +40,7 @@ class RuleStrategy(BaseStrategy):
         closed_at = bar + timedelta(seconds=TIMEFRAME_SECONDS[confirmation_tf])
         stop = invalidation - side * volatility * self.rules.stop_buffer_atr
         if min(price, stop, target, volatility) <= 0 or side * (price - invalidation) <= 0 or side * (target - price) <= 0:
-            return None
+            return self.reject(side, "invalid_bracket")
         return StrategyResult(
             self.name, "BUY" if side > 0 else "SELL", None, float(invalidation), float(stop),
             float(target), evidence.pop("second_target", None), timeframe, conviction,
@@ -135,38 +142,42 @@ class MeanReversion(RuleStrategy):
 
     def setup(self, mtf, price, side, ctx):
         h1, m15, m5 = (self.frame(mtf, tf, ctx) for tf in ("H1", "M15", "M5"))
-        if any(frame is None for frame in (h1, m15, m5)) or not confirmation(m5, side):
-            return None
+        if any(frame is None for frame in (h1, m15, m5)):
+            return self.reject(side, "history")
+        if not confirmation(m5, side):
+            return self.reject(side, "confirmation")
         reference = mtf.timeframes.get("H1")
         if reference is None or reference.indicators.adx_14 >= self.rules.range_adx:
-            return None
+            return self.reject(side, "range_adx")
         vol = atr(m15).iloc[-3]
         if not vol > 0 or atr(m15).iloc[-1] > self.rules.range_max_atr_ratio * atr(m15).iloc[-30:].median():
-            return None
+            return self.reject(side, "volatility")
         peaks, troughs = pivots(h1.tail(self.rules.swing_lookback).iloc[:-1], self.rules.pivot_width)
         if min(len(peaks), len(troughs)) < 2:
-            return None
+            return self.reject(side, "pivots")
         if max(abs(peaks[-1][1] - peaks[-2][1]), abs(troughs[-1][1] - troughs[-2][1])) > atr(h1).iloc[-2] * .6:
-            return None
+            return self.reject(side, "unstable_boundaries")
         top = (peaks[-1][1] + peaks[-2][1]) / 2
         bottom = (troughs[-1][1] + troughs[-2][1]) / 2
         if not bottom < h1.close.iloc[-1] < top or top - bottom < 2 * vol:
-            return None
+            return self.reject(side, "range_geometry")
         mean = m15.close.rolling(20).mean()
         band = mean - side * 2 * m15.close.rolling(20).std(ddof=0)
         extreme = extremes(m15, side)[1].iloc[-2]
         boundary = bottom if side > 0 else top
-        if abs(extreme - boundary) > .6 * vol or (self.name == "mean_reversion" and side * (extreme - band.iloc[-2]) >= 0):
-            return None
+        if abs(extreme - boundary) > .6 * vol:
+            return self.reject(side, "boundary")
+        if (self.name == "mean_reversion" and side * (extreme - band.iloc[-2]) >= 0):
+            return self.reject(side, "band_excursion")
         if side * (rsi(m15.close).iloc[-2] - 50) > self.rules.range_rsi - 50:
-            return None
+            return self.reject(side, "rsi_extreme")
         if self.name == "rsi_reversion":
             if side * (rsi(m15.close).iloc[-1] - 50) <= self.rules.range_rsi - 50:
-                return None
+                return self.reject(side, "rsi_recovery")
         elif side * (m15.close.iloc[-1] - band.iloc[-1]) <= 0:
-            return None
+            return self.reject(side, "band_reentry")
         if side * (m15.close.iloc[-1] - m15.open.iloc[-1]) <= 0:
-            return None
+            return self.reject(side, "candle")
         stop = min((boundary, extreme), key=lambda p: side * p)
         return self.result(side, "M15", m15, price, stop, vol, (top + bottom) / 2,
                            confirmation_frame=m5, confirmation_tf="M5", key=m15.timestamp.iloc[-2],
@@ -322,23 +333,33 @@ class CompressionBreakout(RuleStrategy):
     def setup(self, mtf, price, side, ctx):
         m = self.frame(mtf, "M15", ctx, 60)
         lower = self.frame(mtf, "M5", ctx)
-        if m is None or lower is None or not confirmation(lower, side):
-            return None
+        if m is None or lower is None:
+            return self.reject(side, "history")
+        if not confirmation(lower, side):
+            return self.reject(side, "confirmation")
         a = atr(m)
         vol = a.iloc[-2]
         mid = ema(m.close, 20)
         mean = m.close.rolling(20).mean()
         width = m.close.rolling(20).std(ddof=0)*2
         squeeze = (mean-mid).abs()+width < 1.5*a
-        if not (squeeze.iloc[-5:-1].all() and 0 < vol < .85*a.iloc[-40:-15].median()
-                and a.iloc[-1] > vol and side*(m.close.iloc[-1]-m.open.iloc[-1]) > vol):
-            return None
+        if not squeeze.iloc[-5:-1].all():
+            return self.reject(side, "squeeze")
+        if not 0 < vol < .85*a.iloc[-40:-15].median():
+            return self.reject(side, "atr_contraction")
+        if not a.iloc[-1] > vol:
+            return self.reject(side, "atr_expansion")
+        if not side*(m.close.iloc[-1]-m.open.iloc[-1]) > vol:
+            return self.reject(side, "displacement")
         high, low = extremes(m.iloc[-13:-1], side)
         level = max(high, key=lambda x: side*x)
         stop = min(low, key=lambda x: side*x)
-        if not (side*(m.close.iloc[-1]-level) > .15*vol and 0 < side*(price-level) < 2*vol
-                and side*(level-stop) >= .7*vol):
-            return None
+        if not side*(m.close.iloc[-1]-level) > .15*vol:
+            return self.reject(side, "breakout")
+        if not 0 < side*(price-level) < 2*vol:
+            return self.reject(side, "entry_window")
+        if not side*(level-stop) >= .7*vol:
+            return self.reject(side, "range_width")
         risk = side*(price-stop)+self.rules.stop_buffer_atr*vol
         return self.result(side, "M15", m, price, stop, vol, price+side*3*risk,
                            confirmation_frame=lower, confirmation_tf="M5", reclaim=float(level))

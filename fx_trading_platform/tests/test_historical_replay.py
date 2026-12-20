@@ -68,3 +68,24 @@ def test_grid_windows_are_explicit_and_never_infer_a_holdout():
     stamps = list(pd.date_range("2026-09-15", periods=4, freq="D", tz="UTC"))
     assert phase_at(stamps[-1], ()) == "exploratory"
     assert [phase_at(t, stamps[1:]) for t in stamps] == ["development", "forward1", "forward2", "holdout"]
+
+
+def test_rejections_are_directional_and_do_not_change_abstention():
+    from collections import Counter
+    from fx_trading_platform.strategies.production import CompressionBreakout, MeanReversion, RSIReversion
+    counts = Counter()
+    for rule in (CompressionBreakout, MeanReversion, RSIReversion):
+        empty = SimpleNamespace(closed_candles={})
+        assert rule(rejection_counts=counts).evaluate(empty, 1.) == rule().evaluate(empty, 1.)
+        for side in ("BUY", "SELL"):
+            assert counts[f"{rule.name}/{side}/history"] == 1
+
+
+def test_compression_screen_excludes_unclosed_and_stale_context():
+    from fx_trading_platform.backtesting.compression_screen import screen
+    def frame(periods, freq):
+        return pd.DataFrame(dict(open=1., high=2., low=.9, close=1.),
+                            index=pd.date_range("2026-01-01", periods=periods, freq=freq, tz="UTC"))
+    data = {"M5": frame(200, "5min"), "M15": frame(60, "15min")}
+    start = data["M15"].index[-1]
+    assert screen(data, start, start+pd.Timedelta(hours=1))["eligible"] == 3
