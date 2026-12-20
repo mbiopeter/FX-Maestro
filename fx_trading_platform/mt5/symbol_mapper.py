@@ -8,6 +8,7 @@ from time import perf_counter
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
+from fx_trading_platform.pipeline import timed
 from fx_trading_platform.config.instruments import InstrumentDefinition, classify_instrument
 from fx_trading_platform.mt5.client import MT5Client
 from fx_trading_platform.mt5.models import SymbolSpec
@@ -36,6 +37,7 @@ class SymbolMapper:
     def mapped_symbols(self) -> dict[str, MappedSymbol]:
         return dict(self._mapped)
 
+    @timed("discovery")
     def discover(self, *, select_symbols=True, now=None) -> dict[str, MappedSymbol]:
         now = now or datetime.now(timezone.utc)
         acct = self._client.get_account_info()

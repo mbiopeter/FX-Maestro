@@ -20,7 +20,7 @@ class SQLiteLogHandler(logging.Handler):
         self._in_emit = False
 
     def emit(self, record: logging.LogRecord) -> None:
-        if self._in_emit:
+        if record.name == "fx_trading_platform.pipeline" or self._in_emit:
             return
         self._in_emit = True
         try:

@@ -1,0 +1,25 @@
+{
+  "scans": 1576,
+  "at_least_1": {
+    "intervals": 1566,
+    "median_gap": 265.0,
+    "max_gap": 27279.0,
+    "over300": 663,
+    "timed_late": 625,
+    "late_work_over300": 33,
+    "late_idle_at_least299": 622,
+    "late_wait_299_to_301": 573,
+    "median_work": 72.335
+  },
+  "at_least_2": {
+    "intervals": 1428,
+    "median_gap": 260.0,
+    "max_gap": 21176.0,
+    "over300": 525,
+    "timed_late": 487,
+    "late_work_over300": 33,
+    "late_idle_at_least299": 484,
+    "late_wait_299_to_301": 445,
+    "median_work": 88.595
+  }
+}

@@ -8,6 +8,7 @@ from enum import Enum
 
 import pandas as pd
 
+from fx_trading_platform.pipeline import timed
 from fx_trading_platform.technical_analysis.indicators import IndicatorSnapshot, compute_indicators, heikin_ashi
 from fx_trading_platform.technical_analysis.liquidity import LiquidityAnalysis, analyze_liquidity
 from fx_trading_platform.technical_analysis.market_structure import MarketStructureAnalysis, analyze_market_structure
@@ -69,6 +70,7 @@ class MultiTimeframeAnalyzer:
     def __init__(self):
         self._completed = OrderedDict()
 
+    @timed("indicator_miss")
     def analyze_timeframe(self, timeframe: str, df: pd.DataFrame) -> TimeframeAnalysis:
         if df.empty or len(df) < 20:
             raise ValueError(f"Insufficient closed candles for {timeframe}: got {len(df)}")
@@ -97,7 +99,8 @@ class MultiTimeframeAnalyzer:
             if timeframe.upper() == "M5" else (),
         )
 
-    def analyze_all(self, symbol: str, data_by_tf: dict[str, pd.DataFrame]) -> MTFAnalysisResult:
+    @timed("mtf")
+    def analyze_all(self, symbol: str, data_by_tf: dict[str, pd.DataFrame], *, checkpoint=None) -> MTFAnalysisResult:
         """Analyze all available timeframes in the D1 -> M1 hierarchy."""
         results: dict[str, TimeframeAnalysis] = {}
         for tf in TIMEFRAME_HIERARCHY:
@@ -106,6 +109,8 @@ class MultiTimeframeAnalyzer:
                 key = (symbol, tf)
                 cached = self._completed.get(key)
                 if cached is None or not cached[0].equals(df):
+                    if checkpoint is not None:
+                        checkpoint()
                     cached = (df.copy(), self.analyze_timeframe(tf, df))
                     self._completed[key] = cached
                 self._completed.move_to_end(key)

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Mapping
 
+from fx_trading_platform.pipeline import timed
 from fx_trading_platform.config.instruments import InstrumentDefinition
 from fx_trading_platform.financial_engineering.macro import MacroAnalyst, MacroAssessment, MacroObservation
 from fx_trading_platform.financial_engineering.narrative import MarketNarrative, MarketNarrativeEngine
@@ -99,6 +100,7 @@ class FinancialEngineerIntelligenceDirector:
         self.execution = ExecutionAnalyst()
         self.quantitative = QuantitativeAnalyst()
 
+    @timed("advisory")
     def evaluate(
         self, defn: InstrumentDefinition, snapshot: MarketSnapshot, mtf: MTFAnalysisResult,
         signal: UnifiedSignal, fundamentals: InstrumentFundamentalContext, strength: float,

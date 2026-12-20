@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Iterator, Sequence
 
 import pandas as pd
 
+from fx_trading_platform.pipeline import span
 from fx_trading_platform.database.schema import initialize_database
 from fx_trading_platform.financial_engineering.quantitative import (
     CalibrationFold, CalibrationResult, QuantitativeObservation, session_at,
@@ -78,7 +79,7 @@ class TradingRepository:
     @contextmanager
     def connection(self) -> Iterator[sqlite3.Connection]:
         """Context-managed transactional SQLite connection."""
-        with self._lock:
+        with span("sqlite"), self._lock:
             conn = sqlite3.connect(str(self.db_path), timeout=30.0)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys = ON;")

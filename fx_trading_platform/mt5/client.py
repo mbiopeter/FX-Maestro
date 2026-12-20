@@ -13,6 +13,7 @@ from typing import Any
 
 import pandas as pd
 
+from fx_trading_platform.pipeline import timed
 from fx_trading_platform.config.settings import MT5Settings, TradingMode
 from fx_trading_platform.mt5.models import (
     AccountInfoData,
@@ -246,6 +247,7 @@ class MT5Client:
         self._connected = False
         logger.info("MT5 connection closed.")
 
+    @timed("terminal")
     def get_terminal_info(self) -> TerminalInfoData | None:
         raw = self._backend.terminal_info()
         if raw is None:
@@ -263,6 +265,7 @@ class MT5Client:
         """Keep the current process on the same account until the next launch."""
         self._bound_account = account.ledger_identity
 
+    @timed("account")
     def get_account_info(self) -> AccountInfoData | None:
         account = self._read_account()
         if account is not None and self._bound_account not in (None, account.ledger_identity):
@@ -326,6 +329,7 @@ class MT5Client:
             self._selected_symbols.discard(broker_symbol)
         return selected
 
+    @timed("spec")
     def get_symbol_spec(
         self, broker_symbol: str, canonical_symbol: str | None = None, *, select_symbol: bool = True,
     ) -> SymbolSpec | None:
@@ -365,6 +369,7 @@ class MT5Client:
             swap_short=float(getattr(raw, "swap_short", 0.)),
         )
 
+    @timed("tick")
     def get_tick(self, broker_symbol: str) -> TickData | None:
         raw = self._backend.symbol_info_tick(broker_symbol)
         if raw is None:
@@ -385,6 +390,7 @@ class MT5Client:
             volume=int(getattr(raw, "volume", 0)),
         )
 
+    @timed("rates")
     def get_rates(self, broker_symbol: str, timeframe: str, count: int = 300, start_pos: int = 0) -> pd.DataFrame:
         tf_code = TIMEFRAME_MAP.get(timeframe.upper())
         if tf_code is None:
@@ -451,6 +457,7 @@ class MT5Client:
             raise ValueError(f"Unavailable account-currency loss on {symbol}")
         return -pnl + risk.commission_per_lot * volume
 
+    @timed("positions")
     def get_positions(
         self, symbol: str | None = None, magic: int | None = None, *, require_available: bool = True,
     ) -> list[PositionInfoData]:
@@ -515,6 +522,7 @@ class MT5Client:
             )
         return result
 
+    @timed("deals")
     def get_history_deals(
         self, date_from: datetime | None = None, date_to: datetime | None = None,
         position_id: int | None = None, *, strict: bool = False,

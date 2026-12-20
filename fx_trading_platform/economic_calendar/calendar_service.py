@@ -12,6 +12,7 @@ from typing import Callable
 
 import requests
 
+from fx_trading_platform.pipeline import timed
 from fx_trading_platform.config.settings import NewsSettings
 from fx_trading_platform.database.repository import TradingRepository
 
@@ -77,6 +78,7 @@ class EconomicCalendarService:
             return "OUT_OF_COVERAGE"
         return "AVAILABLE"
 
+    @timed("calendar")
     def refresh(self, now: datetime | None = None) -> list[EconomicEventItem]:
         """Fetch weekly economic calendar from public feed with fallback URLs."""
         self.last_refresh_ok = False

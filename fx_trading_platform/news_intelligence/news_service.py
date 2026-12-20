@@ -14,6 +14,7 @@ import feedparser
 import requests
 
 
+from fx_trading_platform.pipeline import timed
 from fx_trading_platform.config.settings import NewsSettings
 from fx_trading_platform.database.repository import TradingRepository
 
@@ -122,6 +123,7 @@ class NewsIntelligenceService:
         resp.raise_for_status()
         return resp.text
 
+    @timed("news")
     def refresh(self, now_utc: datetime | None = None) -> NewsFetchSummary:
         """Poll configured public sources with per-source fault isolation and deduplication."""
         if not self.settings.enabled:

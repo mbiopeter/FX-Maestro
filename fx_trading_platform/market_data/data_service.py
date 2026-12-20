@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 
+from fx_trading_platform.pipeline import timed
 from fx_trading_platform.database.repository import TradingRepository
 from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS, MT5Client
 from fx_trading_platform.mt5.models import SymbolSpec, TickData
@@ -53,6 +54,7 @@ class MarketDataService:
         if len(cache) > 256:
             cache.popitem(last=False)
 
+    @timed("screen")
     def screen(self, symbol, frame, spread, limit):
         """Reuse only exact closed-frame inputs. Reprice when the spread changes."""
         from fx_trading_platform.market_data.eligibility import activity
@@ -74,7 +76,8 @@ class MarketDataService:
         self._remember(self._screening, symbol, (frame.copy(), spread, limit, result, indicators))
         return result
 
-    def get_live_snapshot(self, mapped: MappedSymbol, now_utc: datetime | None = None) -> MarketSnapshot | None:
+    @timed("snapshot")
+    def get_live_snapshot(self, mapped: MappedSymbol, now_utc: datetime | None = None, *, screening=False) -> MarketSnapshot | None:
         """Fetch live tick and validate freshness & market state. Never invents prices."""
         if not self._mt5.ensure_connected():
             return None
@@ -82,13 +85,14 @@ class MarketDataService:
         if tick is None:
             return None
 
-        # Refresh spec spread/stops cleanly if available
-        spec = self._mt5.get_symbol_spec(mapped.broker_symbol, canonical_symbol=mapped.definition.canonical, select_symbol=False)
-        if spec is None or not spec.is_valid():
-            return None
         ref_now = now_utc or datetime.now(timezone.utc)
         age = (ref_now - tick.time).total_seconds()
         is_stale = not -5 <= age <= self._max_tick_age_seconds
+        # A stale screen cannot enter. Held positions and fresh decisions always refresh the contract.
+        spec = mapped.spec if screening and is_stale else self._mt5.get_symbol_spec(
+            mapped.broker_symbol, canonical_symbol=mapped.definition.canonical, select_symbol=False)
+        if spec is None or not spec.is_valid():
+            return None
         market_open = spec.trade_mode != 0 and not is_stale
 
         spread_price = tick.spread_price
@@ -110,6 +114,7 @@ class MarketDataService:
             tick_age_seconds=age,
         )
 
+    @timed("candles")
     def sync_ohlcv(
         self,
         mapped: MappedSymbol,
