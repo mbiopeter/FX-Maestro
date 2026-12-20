@@ -33,7 +33,7 @@ def ingest(folder, cache):
     inventory = {}
     for file in sorted(folder.glob("*-m5-bid-*.csv")):
         symbol, _, _, first, last = re.fullmatch(
-            r"([a-z]{6})-(m5)-(bid)-(\d{4}-\d\d-\d\d)-(\d{4}-\d\d-\d\d).csv", file.name).groups()
+            r"([a-z]{6})-(m5)-(bid)-(\d{4}-\d\d-\d\d)-(\d{4}-\d\d-\d\d)\.csv", file.name).groups()
         symbol = symbol.upper()
         if symbol in inventory:
             raise ValueError("One non-overlapping file pair per symbol required")
@@ -61,7 +61,7 @@ def ingest(folder, cache):
         record = dict(source=source, digest=digest(dest), start=str(utc[0]), end=str(utc[-1]),
                       bars=len(stamp), gaps=int((np.diff(stamp) != 300000).sum()),
                       flat=int((~active).sum()), nonpositive=int((~positive).sum()),
-                      weekend_active=int(((utc.dayofweek >= 5) & active).sum()),
+                      weekend_active=int(((utc.day_of_week >= 5) & active).sum()),
                       median_price=float(np.median(bid[:, 3])))
         meta.write_text(json.dumps(record))
         inventory[symbol] = record
