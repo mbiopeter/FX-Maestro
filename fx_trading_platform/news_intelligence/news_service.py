@@ -162,9 +162,9 @@ class NewsIntelligenceService:
                 failed[src.name] = str(exc)
                 logger.debug("News source %s unavailable: %s", src.name, exc)
 
-        stored_new = 0
+        records = []
         for art in articles:
-            inserted = self._repo.upsert_news_article(
+            records.append(
                 {
                     "article_hash": art.article_hash,
                     "title": art.title,
@@ -182,8 +182,7 @@ class NewsIntelligenceService:
                     "raw": {"source": art.source},
                 }
             )
-            if inserted:
-                stored_new += 1
+        stored_new = self._repo.upsert_news_articles(records) if records else 0
 
         conflicts = self.detect_conflicting_reports(articles)
         summary = NewsFetchSummary(

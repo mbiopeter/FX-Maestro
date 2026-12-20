@@ -259,31 +259,39 @@ class TradingRepository:
     def upsert_news_article(self, article: dict[str, Any]) -> bool:
         """Insert a news article if its deduplication hash does not exist."""
         with self.connection() as conn:
-            cur = conn.execute(
-                """
-                INSERT OR IGNORE INTO news_articles (
-                    article_hash, title, source, source_credibility, published_at, url, summary,
-                    currencies_json, instruments_json, importance, expected_impact, sentiment, is_confirmed, raw_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    article["article_hash"],
-                    article["title"],
-                    article["source"],
-                    float(article.get("source_credibility", 0.5)),
-                    article["published_at"],
-                    article.get("url"),
-                    article.get("summary"),
-                    _to_json(article.get("currencies", [])),
-                    _to_json(article.get("instruments", [])),
-                    article.get("importance", "MEDIUM"),
-                    article.get("expected_impact", "NEUTRAL"),
-                    article.get("sentiment", "NEUTRAL"),
-                    1 if article.get("is_confirmed", True) else 0,
-                    _to_json(article.get("raw", {})),
-                ),
-            )
-            return cur.rowcount > 0
+            return self._upsert_news_article(conn, article)
+
+    def upsert_news_articles(self, records):
+        with self.connection() as conn:
+            return sum(bool(self._upsert_news_article(conn, record)) for record in records)
+
+    @staticmethod
+    def _upsert_news_article(conn, article):
+        cur = conn.execute(
+            """
+            INSERT OR IGNORE INTO news_articles (
+                article_hash, title, source, source_credibility, published_at, url, summary,
+                currencies_json, instruments_json, importance, expected_impact, sentiment, is_confirmed, raw_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                article["article_hash"],
+                article["title"],
+                article["source"],
+                float(article.get("source_credibility", 0.5)),
+                article["published_at"],
+                article.get("url"),
+                article.get("summary"),
+                _to_json(article.get("currencies", [])),
+                _to_json(article.get("instruments", [])),
+                article.get("importance", "MEDIUM"),
+                article.get("expected_impact", "NEUTRAL"),
+                article.get("sentiment", "NEUTRAL"),
+                1 if article.get("is_confirmed", True) else 0,
+                _to_json(article.get("raw", {})),
+            ),
+        )
+        return cur.rowcount > 0
 
     def get_recent_news(self, limit: int = 50) -> list[dict[str, Any]]:
         with self.connection() as conn:
@@ -295,36 +303,44 @@ class TradingRepository:
 
     def upsert_economic_event(self, event: dict[str, Any]) -> None:
         with self.connection() as conn:
-            conn.execute(
-                """
-                INSERT INTO economic_events (
-                    event_hash, title, country, currency, scheduled_at, importance,
-                    actual, forecast, previous, source, impact_direction, status, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(event_hash) DO UPDATE SET
-                    actual = COALESCE(excluded.actual, economic_events.actual),
-                    forecast = COALESCE(excluded.forecast, economic_events.forecast),
-                    previous = COALESCE(excluded.previous, economic_events.previous),
-                    impact_direction = excluded.impact_direction,
-                    status = excluded.status,
-                    updated_at = excluded.updated_at
-                """,
-                (
-                    event["event_hash"],
-                    event["title"],
-                    event.get("country"),
-                    event["currency"],
-                    event["scheduled_at"],
-                    event.get("importance", "MEDIUM"),
-                    event.get("actual"),
-                    event.get("forecast"),
-                    event.get("previous"),
-                    event["source"],
-                    event.get("impact_direction", "NEUTRAL"),
-                    event.get("status", "SCHEDULED"),
-                    _utc_now_iso(),
-                ),
-            )
+            return self._upsert_economic_event(conn, event)
+
+    def upsert_economic_events(self, records):
+        with self.connection() as conn:
+            return sum(bool(self._upsert_economic_event(conn, record)) for record in records)
+
+    @staticmethod
+    def _upsert_economic_event(conn, event):
+        conn.execute(
+            """
+            INSERT INTO economic_events (
+                event_hash, title, country, currency, scheduled_at, importance,
+                actual, forecast, previous, source, impact_direction, status, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(event_hash) DO UPDATE SET
+                actual = COALESCE(excluded.actual, economic_events.actual),
+                forecast = COALESCE(excluded.forecast, economic_events.forecast),
+                previous = COALESCE(excluded.previous, economic_events.previous),
+                impact_direction = excluded.impact_direction,
+                status = excluded.status,
+                updated_at = excluded.updated_at
+            """,
+            (
+                event["event_hash"],
+                event["title"],
+                event.get("country"),
+                event["currency"],
+                event["scheduled_at"],
+                event.get("importance", "MEDIUM"),
+                event.get("actual"),
+                event.get("forecast"),
+                event.get("previous"),
+                event["source"],
+                event.get("impact_direction", "NEUTRAL"),
+                event.get("status", "SCHEDULED"),
+                _utc_now_iso(),
+            ),
+        )
 
     def get_economic_events(self, limit: int = 100) -> list[dict[str, Any]]:
         with self.connection() as conn:

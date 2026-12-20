@@ -110,12 +110,13 @@ class EconomicCalendarService:
             self.last_error = "Malformed calendar feed"
             return []
         items: list[EconomicEventItem] = []
+        records = []
         for row in payload:
             item = self._parse_row(row, source=used_source)
             if item is None:
                 continue
             items.append(item)
-            self._repo.upsert_economic_event(
+            records.append(
                 {
                     "event_hash": item.event_hash,
                     "title": item.title,
@@ -135,6 +136,7 @@ class EconomicCalendarService:
         if not items:
             self.last_error = "No usable calendar events"
             return []
+        self._repo.upsert_economic_events(records)
         self.observed_at = now or datetime.now(timezone.utc)
         self.weeks = {item.scheduled_at.astimezone(timezone.utc).isocalendar()[:2] for item in items}
         self.last_refresh_ok = True
