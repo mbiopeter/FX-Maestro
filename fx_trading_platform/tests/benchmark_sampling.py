@@ -13,7 +13,7 @@ from fx_trading_platform.market_data.eligibility import activity
 from fx_trading_platform.tests.mock_mt5 import MockMT5Backend
 
 
-def run(folder):
+def run(folder, repeats=12, probe=None):
     backend = MockMT5Backend()
     settings = AppSettings(_env_file=None, base_dir=folder, trading_mode=TradingMode.DEMO,
                            database_path=folder/"test.db")
@@ -34,7 +34,7 @@ def run(folder):
     repo.connection = count(repo.connection, "connections")
     app.mtf_analyzer.analyze_timeframe = count(app.mtf_analyzer.analyze_timeframe,"analyses")
     samples = []
-    for i in range(13):
+    for i in range(repeats+1):
         if i == 1:
             counts.clear()
             cpu = time.process_time()
@@ -51,13 +51,15 @@ def run(folder):
             app._latest_dfs[name] = frames
             mtf = app.mtf_analyzer.analyze_all(name,frames)
             decisions.append((name,result,mtf.overall_condition.value))
+        if probe:
+            probe(i, app)
         samples.append(time.perf_counter()-start)
         if i:
             assert decisions == initial
         else:
             initial = decisions
     return dict(symbols=len(symbols), cold_ms=1000*samples[0], warm_median_ms=1000*median(samples[1:]),
-                warm_total_cpu_ms=1000*(time.process_time()-cpu), warm_repeats=12, calls=counts,
+                warm_total_cpu_ms=1000*(time.process_time()-cpu), warm_repeats=repeats, calls=counts,
                 results=initial)
 
 
