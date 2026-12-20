@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
+from fx_trading_platform.dashboard.presentation import label, text
 from fx_trading_platform.application.orchestrator import TradingOrchestrator
 from fx_trading_platform.database.backup import DatabaseBackups, RestoreFailed
 from fx_trading_platform.database.backup_crypto import BackupError, MAX_FILE_MB
@@ -34,7 +35,7 @@ def render_backup_settings(st: Any, orch: TradingOrchestrator) -> None:
                 state.backup_export_file = backups.export(export_passphrase, bar.progress)
             except BackupError as exc:
                 bar.empty()
-                st.error(str(exc))
+                st.error(text(str(exc)))
             except (OSError, sqlite3.Error):
                 bar.empty()
                 st.error("Export failed. Check that the database and backup signing key are accessible.")
@@ -75,7 +76,7 @@ def render_backup_settings(st: Any, orch: TradingOrchestrator) -> None:
             )
         except BackupError as exc:
             bar.empty()
-            st.error(str(exc))
+            st.error(text(str(exc)))
         except (OSError, sqlite3.Error):
             bar.empty()
             st.error("Validation failed while reading the database.")
@@ -86,12 +87,12 @@ def render_backup_settings(st: Any, orch: TradingOrchestrator) -> None:
         st.table([{"New records": preview.new, "Identical records": preview.duplicates,
                    "Conflicts": preview.conflicts, "Compatibility or integrity issues": len(preview.issues)}])
         for issue in preview.issues:
-            st.error(issue)
+            st.error(text(issue))
         if preview.conflicts:
             st.error("Restore blocked by conflicting records. Use an empty destination or resolve conflicts first.")
         if preview.tables:
             with st.expander("Records by table"):
-                st.table([{"Table": table.table, "New": table.new, "Identical": table.duplicates,
+                st.table([{"Table": label(table.table), "New": table.new, "Identical": table.duplicates,
                            "Conflicts": table.conflicts} for table in preview.tables])
         if st.button("Restore validated backup", type="primary", disabled=bool(preview.issues or preview.conflicts)):
             bar = st.progress(0, text="Preparing restore")
@@ -102,7 +103,7 @@ def render_backup_settings(st: Any, orch: TradingOrchestrator) -> None:
                 state.backup_restore_result = (False, str(exc), exc.safety_path, exc.safety_fingerprint)
             except BackupError as exc:
                 bar.empty()
-                st.error(str(exc))
+                st.error(text(str(exc)))
             except (OSError, sqlite3.Error):
                 bar.empty()
                 st.error("Restore stopped before commit. Check access to the database and safety backup folder.")
@@ -119,7 +120,7 @@ def render_backup_settings(st: Any, orch: TradingOrchestrator) -> None:
 
     if result := state.get("backup_restore_result"):
         success, message, safety_path, safety_fingerprint = result
-        (st.success if success else st.error)(message)
+        (st.success if success else st.error)(text(message))
         if safety_path is not None:
             st.caption("Safety backup saved on this computer")
             st.code(str(safety_path), language=None)

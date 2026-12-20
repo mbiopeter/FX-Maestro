@@ -6,6 +6,7 @@ import streamlit as st
 
 from fx_trading_platform.application.orchestrator import TradingOrchestrator
 from fx_trading_platform.application import terminal
+from fx_trading_platform.dashboard.presentation import text
 from fx_trading_platform.dashboard.pages_impl import render_dashboard
 
 
@@ -24,7 +25,7 @@ def show_service_notifications(orch: TradingOrchestrator) -> None:
         for index, message in enumerate(history):
             if message is last:
                 for new_message in history[index + 1:]:
-                    st.toast(f"{new_message.title}: {new_message.body}")
+                    st.toast(f"{text(new_message.title)} · {text(new_message.body)}")
                 break
     if history:
         st.session_state.last_service_notification = history[-1]

@@ -101,10 +101,11 @@ def preview(st, orch):
     st.caption("Currency exposure counts estimated stop loss on each leg. Actual losses can exceed estimates. "
                "Instrument minimum volume and margin may prevent all entries.")
     changes = {k: v for k, v in proposal.model_dump().items() if v != getattr(orch.settings.risk, k)}
-    st.json(changes)
+    from fx_trading_platform.dashboard.presentation import risk_comparison, table
+    risk_comparison(st, orch.settings.risk, changes)
     examples = list(sizing_examples(orch, account, proposal))
     if examples:
-        st.dataframe(examples, hide_index=True)
+        table(st, examples, hide_index=True)
     else:
         st.caption("No current confirmed setups available for broker sizing.")
     signature = (account.ledger_identity, profile, proposal.model_dump_json(), account.balance)

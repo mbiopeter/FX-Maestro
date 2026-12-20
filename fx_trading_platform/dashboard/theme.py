@@ -244,19 +244,35 @@ SHELL_CSS = """
     [data-testid="stColumn"] { min-width: 0; }
     .detail-fields {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
         gap: .3rem;
         margin: .2rem 0 .6rem;
     }
     .detail-fields > div {
         min-width: 0;
         border: 1px solid var(--line, #a9a2b7);
-        border-top: 2px solid var(--accent, #ff2e93);
+        border-radius: .45rem;
         background: var(--raise, Canvas);
-        padding: .25rem .42rem;
+        padding: .5rem .65rem;
+        font-variant-numeric: tabular-nums;
+        overflow-wrap: anywhere;
     }
     .detail-fields dt { color: var(--muted, inherit); font-size: .78rem; font-weight: 650; }
     .detail-fields dd { margin: .2rem 0 0; overflow-wrap: anywhere; }
+    .detail-fields > .group { grid-column: 1 / -1; background: transparent; }
+    .detail-fields > .group > dt { color: var(--ink, inherit); font-size: .88rem; }
+    .evidence-list { margin: 0; padding-inline-start: 1.2rem; }
+    .evidence-list li { padding: .12rem 0; overflow-wrap: anywhere; }
+    .evidence-list li::marker { color: var(--muted); }
+    .detail-fields .detail-fields .group, .evidence-list .evidence-list {
+        border: 0; padding-inline: 0; list-style: none;
+    }
+    .evidence-badge {
+        display: inline-block; padding: .08rem .45rem; font-weight: 650;
+        font-size: .8rem; border: 1px solid currentColor; border-radius: .45rem;
+        background: color-mix(in srgb, currentColor 6%, transparent);
+    }
+    .evidence-badge.status-warn { color: light-dark(#945300, #ffc566); }
     .detail-fields dd > :is(dl, ul) { margin-block: .25rem 0; }
     .detail-fields > div:has(dd > :is(dl, ul)) { grid-column: 1 / -1; }
     [data-testid="stToast"] {

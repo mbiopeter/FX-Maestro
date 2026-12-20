@@ -1,13 +1,13 @@
 """Interactive performance dashboard backed by the recorded DEMO and LIVE ledgers."""
 
 from datetime import datetime, time, timedelta, timezone
-import json
 from math import isinf
 from statistics import mean
 
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
+from fx_trading_platform.dashboard.presentation import local_time, record, table, text
 from fx_trading_platform.reporting.analytics import (
     SESSIONS, PerformanceAnalytics, PerformanceFilters, management_breakdown, periodic_returns,
     signal_breakdown, signal_summary, trade_breakdown, trade_curve, trade_summary,
@@ -73,7 +73,7 @@ def _table(st, rows):
         "Spread points", "Slippage points", "Send ms", "Order check ms", "Quote age (s)",
         "Spread cost estimate", "Signed slippage cost",
     ) if name in labels}
-    st.dataframe(formatted, hide_index=True, width="stretch", column_config=numeric)
+    table(st, formatted, hide_index=True, width="stretch", column_config=numeric)
 
 
 def _filters(st, analytics, active_mode):
@@ -154,9 +154,9 @@ def _trades(st, analytics, filters, currency):
             fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[.64, .36], vertical_spacing=.12)
             for index, (name, color) in enumerate((("Cumulative P&L", POSITIVE), ("Drawdown", NEGATIVE)), start=1):
                 fig.add_trace(go.Scatter(
-                    x=time_values, y=[0.0, *(row[name] for row in curve)], name=name,
+                    x=[local_time(value) for value in time_values], y=[0.0, *(row[name] for row in curve)], name=name,
                     line=dict(color=color, shape="hv"), fill="tozeroy", mode="lines",
-                    hovertemplate="%{x|%Y-%m-%d %H:%M UTC}<br>%{y:,.2f}<extra>%{fullData.name}</extra>",
+                    hovertemplate="%{x|%Y-%m-%d %H:%M EAT}<br>%{y:,.2f}<extra>%{fullData.name}</extra>",
                 ), row=index, col=1)
                 fig.update_yaxes(title_text=axis, automargin=True, row=index, col=1)
             _plot(st, fig, "realized", "Cumulative realized profit and peak-to-trough drawdowns by close time", height=390)
@@ -187,9 +187,9 @@ def _trades(st, analytics, filters, currency):
         else:
             fig = go.Figure()
             for name, color in (("equity", ACCENT), ("balance", SECONDARY)):
-                fig.add_scatter(x=[row["at"] for row in snapshots], y=[row[name] for row in snapshots],
+                fig.add_scatter(x=[local_time(row["at"]) for row in snapshots], y=[row[name] for row in snapshots],
                                 name=name.title(), line_color=color, mode="lines+markers" if len(snapshots) == 1 else "lines",
-                                hovertemplate="%{x|%Y-%m-%d %H:%M UTC}<br>%{y:,.2f}<extra>%{fullData.name}</extra>")
+                                hovertemplate="%{x|%Y-%m-%d %H:%M EAT}<br>%{y:,.2f}<extra>%{fullData.name}</extra>")
             _plot(st, fig, "equity", "Recorded full-account balance and equity over time", money_axis=axis)
 
 
@@ -206,7 +206,7 @@ def _trade_breakdowns(st, trades, currency):
         data = _breakdown_labels(trade_breakdown(trades, key), key, name)
         display = list(reversed(data[:10] + data[-10:])) if len(data) > 20 else list(reversed(data))
         fig = go.Figure(go.Bar(
-            x=[row["Net P&L"] for row in display], y=[row[name] for row in display], orientation="h",
+            x=[row["Net P&L"] for row in display], y=[text(row[name]) for row in display], orientation="h",
             marker_color=[POSITIVE if row["Net P&L"] >= 0 else NEGATIVE for row in display],
             customdata=[[row["Trades"], row["Win rate %"]] for row in display],
             hovertemplate="%{y}<br>%{x:+,.2f}<br>%{customdata[0]} trades · %{customdata[1]:.1f}% wins<extra></extra>",
@@ -264,9 +264,9 @@ def _executions(st, analytics, filters, currency):
         return
     rows = []
     for event in executions:
-        quality = json.loads(event["quality"]) if event["quality"] else {}
+        quality = record(event["quality"])
         rows.append({
-            "At (UTC)": event["at"], "Instrument": event["symbol"], "Status": event["status"],
+            "At (EAT)": local_time(event["at"]), "Instrument": event["symbol"], "Status": event["status"],
             "Broker code": event["retcode"], "Spread points": quality.get("spread_points"),
             "Slippage points": quality.get("adverse_slippage_points"),
             "Spread cost estimate": quality.get("spread_cost_estimate"),
@@ -286,9 +286,9 @@ def _executions(st, analytics, filters, currency):
     if slip:
         observed = [row for row in fills if row["Slippage points"] is not None]
         fig = go.Figure(go.Scatter(
-            x=[row["At (UTC)"] for row in observed], y=[row["Slippage points"] for row in observed],
+            x=[row["At (EAT)"] for row in observed], y=[row["Slippage points"] for row in observed],
             text=[row["Instrument"] for row in observed], mode="markers", marker_color=ACCENT,
-            hovertemplate="%{text}<br>%{x|%Y-%m-%d %H:%M UTC}<br>%{y:+.2f} pts<extra></extra>",
+            hovertemplate="%{text}<br>%{x|%Y-%m-%d %H:%M EAT}<br>%{y:+.2f} pts<extra></extra>",
         ))
         fig.add_hline(y=0, line_color=SECONDARY)
         st.markdown("#### Fill slippage over time")
