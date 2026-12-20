@@ -31,6 +31,18 @@ def behavior(row, bars, now):
                 touched=float((side*(good-row.tp1_price) >= 0).any()))
 
 
+def components(sample):
+    """Descriptive scores on unique setups with a complete bid path."""
+    for name, group in sample.dropna(subset=["move", "components"]).groupby("strategy_name"):
+        values = pd.json_normalize(group.components.map(json.loads))
+        move = group.move.reset_index(drop=True)
+        for key, series in values.items():
+            levels = series.nunique()
+            yield dict(strategy=name, component=key, n=series.count(), levels=levels,
+                       minimum=series.min(), maximum=series.max(),
+                       movement_corr=series.corr(move) if levels > 1 and move.nunique() > 1 else None)
+
+
 def export(source, dest):
     dest.mkdir(mode=0o700, parents=True, exist_ok=False)
     now = pd.Timestamp.now(tz="UTC")
@@ -44,7 +56,7 @@ def export(source, dest):
             EXISTS(SELECT 1 FROM trade_executions t WHERE t.signal_id=s.signal_id
                 AND action_type='OPEN_DEAL' AND status='FILLED') AS filled,
             json_extract(evidence_json,'$.strategy_setup.setup_key') AS setup,
-            json_extract(evidence_json,'$.demo_candidates') AS candidate_filters,
+            json_extract(evidence_json,'$.candidate_filters') AS candidate_filters,
             json_extract(evidence_json,'$.strategy_dispositions') AS dispositions,
             json_extract(evidence_json,'$.score_breakdown') AS components,
             json_extract(evidence_json,'$.market_condition') AS regime,
@@ -67,6 +79,7 @@ def export(source, dest):
         sample[key] = [result.get(key, np.nan) for result in results]
     sample["band"] = (sample.score//5)*5
     sample.to_csv(dest/"bid_behavior.csv", index=False)
+    pd.DataFrame(components(sample)).to_csv(dest/"components.csv", index=False)
     sample.groupby(["strategy_name", "decision", "band"]).agg(
         setups=("score", "size"), complete=("move", "count"), move=("move", "mean"),
         adverse=("adverse", "mean"), favorable=("favorable", "mean"), touched=("touched", "mean")

@@ -105,7 +105,6 @@ class SignalEngine:
         results = []
         dispositions = {}
         probes = {}
-        diagnostics = {"demo_candidates": probes} if mode == TradingMode.DEMO else {}
         for strategy in self.strategies:
             result = strategy.evaluate(mtf, snapshot.tick.mid, StrategyContext(now, relative_strength))
             if result.direction == "NONE":
@@ -157,21 +156,20 @@ class SignalEngine:
             else:
                 decision, reason = SignalDecision(result.direction), f"APPROVED {result.direction} via {result.strategy_name}"
             dispositions[strategy.name] = decision.value if decision in (SignalDecision.BUY, SignalDecision.SELL) else reason
-            if mode == TradingMode.DEMO:
-                # Only observe the completed decision. Never feed probes into ranking or sizing.
-                probes[strategy.name] = dict(
-                    setup=context.get("setup_key"), side=result.direction, decision=decision.value,
-                    expires=context["expires_at"], entry=entry, stop=sl, target=tp, rr=net_rr,
-                    invalidation=result.invalidation_price, spread=snapshot.tick.ask-snapshot.tick.bid,
-                    bracket_failure=failure or None, unexpired=now < datetime.fromisoformat(context["expires_at"]),
-                    invalidation_intact=bool(side*(quote-result.invalidation_price) > 0),
-                    reclaim_intact=None if context.get("reclaim") is None else
-                    bool(side*(snapshot.tick.bid-context["reclaim"]) > 0),
-                    fundamental=fundamental.outlook if fundamental.has_data else None,
-                    news_covered=fundamental.news_quality_score > 0, blackout=bool(blackout[0]),
-                    regime=mtf.overall_condition.value, rr_floor=floor, score=score, threshold=threshold,
-                    components=breakdown.copy(), failures=list(failures),
-                )
+            # Only observe the completed decision. Never feed probes into ranking or sizing.
+            probes[strategy.name] = dict(
+                setup=context.get("setup_key"), side=result.direction, decision=decision.value,
+                expires=context["expires_at"], entry=entry, stop=sl, target=tp, rr=net_rr,
+                invalidation=result.invalidation_price, spread=snapshot.tick.ask-snapshot.tick.bid,
+                bracket_failure=failure or None, unexpired=now < datetime.fromisoformat(context["expires_at"]),
+                invalidation_intact=bool(side*(quote-result.invalidation_price) > 0),
+                reclaim_intact=None if context.get("reclaim") is None else
+                bool(side*(snapshot.tick.bid-context["reclaim"]) > 0),
+                fundamental=fundamental.outlook if fundamental.has_data else None,
+                news_covered=fundamental.news_quality_score > 0, blackout=bool(blackout[0]),
+                regime=mtf.overall_condition.value, rr_floor=floor, score=score, threshold=threshold,
+                components=breakdown.copy(), failures=list(failures),
+            )
             evidence = {
                 "strategy_setup": context, "lead_evidence": result.evidence, "score_breakdown": breakdown,
                 "daily_bias": mtf.daily_bias, "htf_bias": mtf.htf_bias, "entry_bias": mtf.entry_bias,
@@ -204,7 +202,7 @@ class SignalEngine:
             if not opposing or rank - max(other for _, other in opposing) >= rules.direction_margin:
                 same = [signal.strategy_name for signal, _ in ranked if signal.direction == best.direction]
                 return replace(best, agreeing_strategies=same, evidence={
-                    **best.evidence, **diagnostics, "agreeing_strategies": same, "strategy_dispositions": dispositions,
+                    **best.evidence, "candidate_filters": probes, "agreeing_strategies": same, "strategy_dispositions": dispositions,
                     "opposing_strategies": [signal.strategy_name for signal, _ in opposing],
                 })
             reason = "WAIT: Opposing valid strategies have materially similar evidence."
@@ -213,4 +211,4 @@ class SignalEngine:
         return UnifiedSignal(**base, direction="NONE", decision=SignalDecision.WAIT, score=0., confidence=0.,
                              strategy_name="none", entry_price=None, sl_price=None, tp1_price=None, tp2_price=None,
                              risk_reward=None, timeframe="H1", score_breakdown={},
-                             evidence={**diagnostics, "strategy_dispositions": dispositions}, reason=reason)
+                             evidence={"candidate_filters": probes, "strategy_dispositions": dispositions}, reason=reason)
