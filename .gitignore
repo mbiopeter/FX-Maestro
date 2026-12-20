@@ -44,3 +44,4 @@ fx_trading_platform/data/*.db*
 .idea/
 Thumbs.db
 .DS_Store
+/.forward-key

@@ -17,6 +17,7 @@ from fx_trading_platform.gold_analysis.gold_engine import GoldIntelligenceReport
 from fx_trading_platform.market_data.data_service import MarketSnapshot
 from fx_trading_platform.strategies import enabled_strategies
 from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
+from fx_trading_platform.signals.forward_feed import publish
 from fx_trading_platform.signals.strategy_entry import executable_bracket, native_scores, strategy_prices
 from fx_trading_platform.strategies.market import StrategyContext
 from fx_trading_platform.technical_analysis.mtf_analyzer import MarketCondition, MTFAnalysisResult
@@ -92,9 +93,12 @@ class SignalEngine:
         now = now_utc or datetime.now(timezone.utc)
         now_iso = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         sig_id = f"sig-{defn.canonical}-{uuid.uuid4().hex[:10]}"
-        return self._native(snapshot, mtf, fundamental_ctx, currency_strength_diff, gold_report,
+        signal = self._native(snapshot, mtf, fundamental_ctx, currency_strength_diff, gold_report,
                             news_blackout, min_risk_reward, mode, now, now_iso, sig_id,
                             relative_strength or {}, risk_settings or RiskSettings(), strategy_history or {})
+
+        publish(signal, snapshot, mtf, fundamental_ctx, news_blackout, relative_strength or {})
+        return signal
 
     def _native(self, snapshot, mtf, fundamental, strength, gold, blackout, floor, mode,
                 now, now_iso, sig_id, relative_strength, risk, history):
@@ -125,6 +129,17 @@ class SignalEngine:
             threshold = self.settings.countertrend_min_score if counter or fund_conflict else self.settings.min_signal_score
             breakdown = native_scores(result, mtf, fundamental, strength, gold, self.settings.weights, net_rr, floor)
             score = round(min(100., sum(breakdown.values())), 2)
+            # Keep legacy authorization and ranking unchanged. Report the remaining
+            # context separately, never as an empirical win probability.
+            excluded = {"entry_confirmation", "strategy_confirmation"}
+            if result.strategy_name in ("donchian_turtle", "compression", "opening_range"):
+                excluded.update(("market_structure", "momentum_volatility"))
+            if result.strategy_name == "currency_momentum":
+                excluded.add("currency_strength")
+            included = set(breakdown)-excluded
+            possible = sum(getattr(self.settings.weights, key) for key in sorted(included))
+            support = sum(breakdown[key] for key in sorted(included))
+            confidence = max(0., min(1., support / possible)) if possible > 0 else 0.
             failures = [failure] if failure else []
             quote = snapshot.tick.bid if side > 0 else snapshot.tick.ask
             if side * (quote - result.invalidation_price) <= 0:
@@ -171,6 +186,9 @@ class SignalEngine:
                 components=breakdown.copy(), failures=list(failures),
             )
             evidence = {
+                "confidence_basis": dict(version="context-v1", kind="heuristic", probability=None,
+                                         excluded=sorted(excluded), macro_available=bool(fundamental.has_data),
+                                         net_rr=net_rr, cost_gate=failure or None),
                 "strategy_setup": context, "lead_evidence": result.evidence, "score_breakdown": breakdown,
                 "daily_bias": mtf.daily_bias, "htf_bias": mtf.htf_bias, "entry_bias": mtf.entry_bias,
                 "entry_atr": context["entry_atr"], "market_condition": mtf.overall_condition.value,
@@ -189,7 +207,7 @@ class SignalEngine:
             historical_priority = max(-2., min(2., lesson or 0.))
             rank = score + min(3., max(0., net_rr - floor)) + historical_priority
             results.append((UnifiedSignal(
-                **base, direction=result.direction, decision=decision, score=score, confidence=score / 100.,
+                **base, direction=result.direction, decision=decision, score=score, confidence=confidence,
                 strategy_name=result.strategy_name, entry_price=entry, sl_price=sl, tp1_price=tp, tp2_price=tp2,
                 risk_reward=net_rr, timeframe=result.timeframe, score_breakdown=breakdown,
                 evidence=evidence, reason=reason, agreeing_strategies=[result.strategy_name],
