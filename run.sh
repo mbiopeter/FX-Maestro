@@ -65,6 +65,7 @@ if [ "$#" -eq 0 ]; then
 fi
 if [ "$linux" = true ]; then
     if [ -n "${FX_MAESTRO_STOP_FILE_UNIX:-}" ]; then
+        export FX_MAESTRO_DEMO_SCAN_CAP="${FX_MAESTRO_DEMO_SCAN_CAP:-30}"
         # Report the checkout actually used by this boot. Packaged installs can omit Git.
         revision=unversioned
         if command -v git >/dev/null 2>&1 && git rev-parse --verify HEAD >/dev/null 2>&1; then

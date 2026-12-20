@@ -16,6 +16,9 @@ from typing import Any
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from fx_trading_platform.application.events import MarketStream
+from fx_trading_platform.application.sampling import Refresh, Sampler, cadence
+from fx_trading_platform.pipeline import profile, span
+from fx_trading_platform.backtesting.frozen import verify
 from fx_trading_platform.application.lease import try_lease
 
 from fx_trading_platform.charting import ChartScreenshotGenerator
@@ -182,6 +185,8 @@ class TradingOrchestrator:
         self._scheduler_lock = Lock()
         self._cycle_lock = Lock()
         self._auxiliary = None
+        self._feeds = Refresh()
+        self._sampler = Sampler()
         self._auxiliary_slots = BoundedSemaphore(48)
         self.scan_interval_seconds = 60
         self.start_error: str | None = None
@@ -250,7 +255,10 @@ class TradingOrchestrator:
         self.position_monitor.reconcile(manage=False)
         self._review_closed_trades(datetime.now(timezone.utc))
         self.news_service.instruments = {key: value.definition for key, value in self.symbol_mapper.mapped_symbols.items()}
-        self.refresh_intelligence()
+        if self._boot_account and follow_mt5_account:
+            self._feeds.start(self, datetime.now(timezone.utc))
+        else:
+            self.refresh_intelligence()
         if persist_control_state:
             self._persist_control_state()
         return True
@@ -291,6 +299,8 @@ class TradingOrchestrator:
                     self.mt5_client.bind_account(account)
                     if interval_seconds is not None:
                         self.scan_interval_seconds = interval_seconds
+                    self.scan_interval_seconds = cadence(self.scan_interval_seconds, self.settings.trading_mode.value)
+                    logger.info("Effective scan interval %ds", self.scan_interval_seconds)
                     scheduler = BackgroundScheduler(timezone="UTC")
                     now = datetime.now(timezone.utc)
                     boundary = now.replace(second=2, microsecond=0) + timedelta(minutes=1)
@@ -347,6 +357,7 @@ class TradingOrchestrator:
         if self.status == BotStatus.STOPPED:
             return
         if not self._cycle_lock.acquire(blocking=False):
+            logging.getLogger("fx_trading_platform.pipeline").info("Position poll deferred to scan owner")
             return False
         try:
             path = self.repository.db_path
@@ -355,9 +366,14 @@ class TradingOrchestrator:
                 return False
             with lease:
                 self._reconcile_broker(datetime.now(timezone.utc))
+                try:
+                    self._sampler.sample(self)
+                except Exception:
+                    logger.exception("Supplemental sampling failed")
         finally:
             self._cycle_lock.release()
 
+    @profile("poll")
     def _reconcile_broker(self, now):
         """Called under the cycle lease, including between symbols of a long scan."""
         if self.stream and not self.mt5_client.ensure_connected():
@@ -442,6 +458,7 @@ class TradingOrchestrator:
                 self._scheduler_lease.close()
                 self._scheduler_lease = None
             self._persist_control_state()
+            self._feeds.close(wait)
             self.notifier.notify("Bot Stopped", "Trading desk stopped cleanly", "INFO")
 
     def emergency_stop(self) -> None:
@@ -491,6 +508,7 @@ class TradingOrchestrator:
         self.position_monitor.reconcile(manage=False)
         return results
 
+    @profile("intelligence")
     def refresh_intelligence(self, now_utc: datetime | None = None) -> None:
         ref_now = now_utc or datetime.now(timezone.utc)
         self.news_service.refresh(now_utc=ref_now)
@@ -533,6 +551,7 @@ class TradingOrchestrator:
             0, 0, 0, 0, 0, ["A scan is already in progress."],
         )
 
+    @profile("scan")
     def _run_cycle(
         self, ref_now: datetime, instruments_limit: list[str] | None, *, scheduled: bool,
         execution_time: datetime | None = None,
@@ -559,7 +578,8 @@ class TradingOrchestrator:
         if self.risk_manager.history_error:
             errors.append(f"Drawdown verification pending: {self.risk_manager.history_error}")
         self.executor.reconcile_entry(acct)
-        rec = self.position_monitor.reconcile(now_utc=ref_now, manage=False)
+        with span("positions"):
+            rec = self.position_monitor.reconcile(now_utc=ref_now, manage=False)
 
         previous_map = self.symbol_mapper.mapped_symbols
         self.symbol_mapper.refresh(acct, ref_now, self.settings.discovery_refresh_seconds)
@@ -580,7 +600,10 @@ class TradingOrchestrator:
             or (ref_now - self._last_news_refresh).total_seconds() >= self.settings.news.refresh_interval_minutes * 60
         ):
             try:
-                self.refresh_intelligence(now_utc=ref_now)
+                if scheduled:
+                    self._feeds.start(self, ref_now)
+                else:
+                    self.refresh_intelligence(now_utc=ref_now)
             except Exception as exc:
                 errors.append(f"Intelligence refresh error: {exc}")
 
@@ -642,14 +665,17 @@ class TradingOrchestrator:
         data_skips = Counter()
         frame_coverage = Counter()
         tick_ages = []
-        from fx_trading_platform.market_data.eligibility import activity
+        evaluation_latency_ms = {}
 
+        service_positions()
         has_news, active_news = self.news_service.get_active_news(now_utc=ref_now)
         self._latest_news_headlines = [f"[{a['source']}] {a['title']}" for a in active_news[:5]]
         econ_events = self.repository.get_economic_events(limit=200)
         fund_outlooks = self.fundamental_engine.analyze_currencies(active_news, econ_events, has_news_coverage=has_news, persist=True, as_of=ref_now)
+        service_positions()
         mode = self.settings.trading_mode.value
         version = policy_version(self.settings)
+        self.signal_engine.forward_policy = version
         mode_lessons = {}
         quantitative_rows = []
         calibration = None
@@ -690,12 +716,17 @@ class TradingOrchestrator:
             if mapped is None:
                 continue
             try:
-                snap = self.market_data.get_live_snapshot(mapped, now_utc=datetime.now(timezone.utc) if scheduled else ref_now)
+                snap = self.market_data.get_live_snapshot(
+                    mapped, now_utc=datetime.now(timezone.utc) if scheduled else ref_now,
+                    screening=mapped.broker_symbol not in held_symbols,
+                )
                 if snap is None:
                     screening[sym] = "quote or symbol specification unavailable"
                     data_skips[screening[sym]] += 1
                     continue
                 self._latest_snapshots[sym] = snap
+                if scheduled:
+                    self._sampler.note(snap)
                 if (snap.is_stale or not snap.market_open) and mapped.broker_symbol not in held_symbols:
                     screening[sym] = "stale quote" if snap.is_stale else "market closed"
                     data_skips[screening[sym]] += 1
@@ -728,7 +759,7 @@ class TradingOrchestrator:
                     continue
                 bars = self.market_data.sync_ohlcv(mapped, "M15", bars=120, closed_only=True,
                                                    now_utc=ref_now, reuse_closed_cache=True)
-                quality, reason = activity(bars, snap.spread_price, self.settings.signals.strategy_rules.spread_atr_fraction)
+                quality, reason = self.market_data.screen(sym, bars, snap.spread_price, self.settings.signals.strategy_rules.spread_atr_fraction)
                 if quality and not 900 <= (ref_now - bars.timestamp.iloc[-1]).total_seconds() < 1800:
                     quality, reason = 0., "stale M15 history"
                 screening[sym] = reason
@@ -758,7 +789,7 @@ class TradingOrchestrator:
                     continue
                 frame_coverage.update(dfs_by_tf.keys())
                 self._latest_dfs[sym] = dfs_by_tf
-                mtf = self.mtf_analyzer.analyze_all(sym, dfs_by_tf)
+                mtf = self.mtf_analyzer.analyze_all(sym, dfs_by_tf, checkpoint=service_positions)
                 self._latest_mtf[sym] = mtf
                 fresh_analysis.add(sym)
 
@@ -787,6 +818,7 @@ class TradingOrchestrator:
                 errors.append(f"{sym} analysis failed: {exc}")
                 logger.exception("Error analyzing %s", sym)
 
+        service_positions()
         # News, Fundamental, and Currency Strength
         strength_map = self.strength_engine.compute(
             {symbol: self._latest_mtf[symbol] for symbol in fresh_analysis}, fund_outlooks, persist=True,
@@ -827,7 +859,7 @@ class TradingOrchestrator:
                     data_skips["current H1 history unavailable at evaluation"] += 1
                     continue
                 self._latest_dfs[sym] = frames
-                mtf = self.mtf_analyzer.analyze_all(sym, frames)
+                mtf = self.mtf_analyzer.analyze_all(sym, frames, checkpoint=service_positions)
                 self._latest_mtf[sym] = mtf
 
             defn = mapped.definition
@@ -838,6 +870,7 @@ class TradingOrchestrator:
                     sym, self.financial_director.structure.regimes.evaluate(mtf).primary, session_at(decision_at),
                 ), {}),
             )
+            evaluation_latency_ms[sym] = round((decision_at-snap.tick.time).total_seconds()*1000)
             sig, fund_ctx, gold_report, cs_diff, blackout = evaluate(snap, mtf, decision_at)
             for strategy, disposition in sig.evidence.get("strategy_dispositions", {}).items():
                 evaluations[strategy][disposition] += 1
@@ -1015,6 +1048,9 @@ class TradingOrchestrator:
         self._submit_report(self._review_closed_trades, ref_now, mode)
 
         diagnostics = {
+            "decision_quote_age_ms": evaluation_latency_ms,
+            "policy": version,
+            "frozen_policy_match": version == verify(),
             "elapsed_seconds": round(perf_counter() - started, 3),
             "catalogue_targets": len(target_symbols),
             "eligible": sum(reason == "eligible" for reason in screening.values()),
