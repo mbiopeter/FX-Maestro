@@ -67,3 +67,15 @@ def publish(signal, market, mtf, fundamental, blackout, strength):
     except Exception:
         # Lost observations are preferable to delaying or changing an operational decision.
         return
+
+
+def publish_path(rows):
+    """Distinct authenticated envelope. Path samples never drive strategy evaluation."""
+    try:
+        link = channel()
+        if link:
+            sender, secret = link
+            data = b"PATH1"+json.dumps(rows, allow_nan=False, separators=(",",":")).encode()
+            sender.sendto(hmac.digest(secret, data, "sha256")+data, ("127.0.0.1",37942))
+    except (OSError, ValueError, TypeError):
+        return

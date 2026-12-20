@@ -1,0 +1,14 @@
+{
+  "policy": "entry-v1/b0844ab46de83593",
+  "files": {
+    "backtesting/forward.py": "b52db8004cdd60c025107618bccaa20116d5ccac86ae5d8c0d7ed62a7d373542",
+    "backtesting/opportunities.py": "e131410455c22ef8ff941becf197ba0ae85f124e713b1381d4d7bff134433041",
+    "backtesting/market_context.py": "0073ce1a45432fcdc8528a94f9cdefea9c8b7111be4bcad9bc4b5f4990bb2775",
+    "backtesting/context_observer.py": "60a77ab0b445a1618b802192ce8b1081c3b332109540d859a856e39fe4b8d792",
+    "strategies/production.py": "939410f60c3b1ebc67ecd7794af4327667d1ce0a052041c0e8d6b83cdba0b5f0",
+    "strategies/market.py": "d51855d71a747ec6d1e193c4890f72e8cd7b343693da181c703c0f8f5d1539d2",
+    "signals/strategy_entry.py": "d2b2e64f74c27239248b4a9eabf0451f63607fea3a2e6d7b07c7c4eb02ec80a4",
+    "signals/signal_engine.py": "5d14c855540e9253a8ab0ac7653e8f8e21be7e39e5293faba684b8753a9d747d",
+    "config/strategy_rules.py": "e85f8b1bbcfc64356c6f9dcf896754ddcde201711d4bafe50fbc272259c2964f"
+  }
+}

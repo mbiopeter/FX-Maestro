@@ -9,6 +9,8 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any
 
+from fx_trading_platform.pipeline import timed
+from fx_trading_platform.backtesting.frozen import verify
 from fx_trading_platform.config.instruments import InstrumentDefinition
 from fx_trading_platform.config.settings import RiskSettings, SignalSettings, TradingMode
 from fx_trading_platform.financial_engineering.setup_thesis import entry_thesis
@@ -73,6 +75,7 @@ class SignalEngine:
     def strategies(self):
         return enabled_strategies(self.settings)
 
+    @timed("strategy")
     def evaluate(
         self,
         defn: InstrumentDefinition,
@@ -97,7 +100,19 @@ class SignalEngine:
                             news_blackout, min_risk_reward, mode, now, now_iso, sig_id,
                             relative_strength or {}, risk_settings or RiskSettings(), strategy_history or {})
 
-        publish(signal, snapshot, mtf, fundamental_ctx, news_blackout, relative_strength or {})
+        # Production keeps its existing learned ranking. Shadow input is
+        # evaluated against the inception history (no settled DEMO trades).
+        policy = getattr(self, "forward_policy", None)
+        if mode == TradingMode.DEMO and (policy is None or policy == verify()):
+            reference = signal
+            if strategy_history:
+                try:
+                    reference = self._native(snapshot, mtf, fundamental_ctx, currency_strength_diff, gold_report,
+                                             news_blackout, min_risk_reward, mode, now, now_iso, sig_id,
+                                             relative_strength or {}, risk_settings or RiskSettings(), {})
+                except Exception:
+                    return signal
+            publish(reference, snapshot, mtf, fundamental_ctx, news_blackout, relative_strength or {})
         return signal
 
     def _native(self, snapshot, mtf, fundamental, strength, gold, blackout, floor, mode,

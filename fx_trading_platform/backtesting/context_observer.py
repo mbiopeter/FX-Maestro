@@ -11,7 +11,7 @@ import threading
 import time
 import zlib
 
-from fx_trading_platform.backtesting import forward
+from fx_trading_platform.backtesting import forward, path_audit
 from fx_trading_platform.backtesting.market_context import describe, select, thesis
 
 VERSION = "market-context-v2"
@@ -161,6 +161,7 @@ def record(db, wall, payload):
 def archive(path, queue):
     db = sqlite3.connect(path)
     initialize(db)
+    path_audit.initialize(db)
     heartbeat = 0
     with db:
         db.execute("INSERT INTO health VALUES(?, 'start', 1)", (time.time(),))
@@ -178,7 +179,9 @@ def archive(path, queue):
             with db:
                 if dropped:
                     db.execute("INSERT INTO health VALUES(?, 'dropped', ?)", (wall,dropped))
-                if packet is not None:
+                if packet is not None and packet.startswith(b"PATH1"):
+                    path_audit.append(db,wall,packet)
+                elif packet is not None:
                     record(db, wall, packet)
                 else:
                     db.execute("INSERT INTO health VALUES(?, 'bad_auth', 1)", (wall,))
@@ -189,7 +192,8 @@ def archive(path, queue):
 
 def dispatch(db, packet, secret, now, queue, dropped):
     try:
-        forward.receive(db, packet, secret, now)
+        if packet[32:37] != b"PATH1":
+            forward.receive(db, packet, secret, now)
     except (ValueError, TypeError, KeyError, ArithmeticError, IndexError):
         print("Rejected invalid v1 observation", flush=True)
     payload = packet[32:]
