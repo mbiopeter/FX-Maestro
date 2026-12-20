@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from math import exp, isfinite, sqrt
 from statistics import mean, pstdev
 from typing import Iterable
+from zoneinfo import ZoneInfo
 
 import numpy as np
 
@@ -79,14 +80,22 @@ def spread_band(fraction):
 
 
 def session_at(at: datetime) -> str:
-    hour = at.astimezone(timezone.utc).hour
-    if 12 <= hour < 16:
+    """Eight-hour research sessions from local 08:00, including staggered DST changes."""
+    if at.utcoffset() is None:
+        raise ValueError("Session timestamp must be timezone-aware")
+    london = at.astimezone(ZoneInfo("Europe/London"))
+    new_york = at.astimezone(ZoneInfo("America/New_York"))
+    in_london = london.weekday() < 5 and 8 <= london.hour < 16
+    in_new_york = new_york.weekday() < 5 and 8 <= new_york.hour < 16
+    if in_london and in_new_york:
         return "LONDON_NY_OVERLAP"
-    if 7 <= hour < 12:
+    if in_london:
         return "LONDON"
-    if 16 <= hour < 21:
+    if in_new_york:
         return "NEW_YORK"
-    return "ROLLOVER" if hour >= 21 else "ASIA"
+    if at.astimezone(timezone.utc).hour >= 21:
+        return "ROLLOVER"
+    return "ASIA" if london.hour < 8 and london.weekday() < 5 else "OTHER"
 
 
 class QuantitativeEdgeEngine:

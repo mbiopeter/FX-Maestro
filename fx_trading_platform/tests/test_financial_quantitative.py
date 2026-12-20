@@ -68,3 +68,14 @@ def test_uncertainty_and_new_dimensions_require_observed_data():
         metric = cohorts[key]
         low, high = metric.expectancy_interval_95
         assert low < metric.expectancy < high
+
+
+def test_session_cohorts_follow_each_local_clock():
+    from fx_trading_platform.financial_engineering.quantitative import session_at
+    def session(month, day, hour):
+        return session_at(datetime(2026, month, day, hour, tzinfo=timezone.utc))
+    assert session(1, 12, 12) == "LONDON"
+    assert session(1, 12, 13) == "LONDON_NY_OVERLAP"
+    assert session(3, 16, 15) == "LONDON_NY_OVERLAP"
+    assert session(7, 13, 15) == "NEW_YORK"
+    assert session(7, 13, 7) == "LONDON"
