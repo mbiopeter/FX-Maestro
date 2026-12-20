@@ -3,7 +3,7 @@ Description=FX-Maestro isolated forward DEMO observer
 
 [Service]
 WorkingDirectory=%h/FX-Maestro
-ExecStart=/usr/bin/python3 -B -m fx_trading_platform.backtesting.forward %h/.local/state/fx-maestro-shadow
+ExecStart=/usr/bin/python3 -B -m fx_trading_platform.backtesting.context_observer %h/.local/state/fx-maestro-shadow
 Restart=on-failure
 RestartSec=30
 UMask=0077
