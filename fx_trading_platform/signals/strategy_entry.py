@@ -77,10 +77,13 @@ def native_scores(result, mtf, fundamental, strength, gold, weights, net_rr, flo
         "time_series_momentum": {"BULLISH", "BEARISH", "STRONGLY_BULLISH", "STRONGLY_BEARISH"},
         "currency_momentum": {"BULLISH", "BEARISH", "STRONGLY_BULLISH", "STRONGLY_BEARISH"},
     }
-    preferred = condition in preferences[result.strategy_name]
+    directional_regimes = {"BULLISH", "BEARISH", "STRONGLY_BULLISH", "STRONGLY_BEARISH"}
+    preferred = condition in preferences[result.strategy_name] and (
+        condition not in directional_regimes or condition in (expected, "STRONGLY_" + expected)
+    )
     reversal = result.strategy_name in ("rsi_reversion", "mean_reversion")
     regime_fit = 1. if preferred else .9
-    alignment = 1. if context == expected or preferred else (.92 if reversal or context == "NEUTRAL" else .8)
+    alignment = 1. if context == expected else (.92 if reversal or context == "NEUTRAL" else .8)
     structure = 1. if ref and ref.structure.trend == expected else .9
     if not fundamental.has_data:
         fund, news = 0., 0.
@@ -90,6 +93,8 @@ def native_scores(result, mtf, fundamental, strength, gold, weights, net_rr, flo
         fund, news = .55, max(.4, fundamental.news_quality_score)
     else:
         fund, news = .1, .2
+    if fundamental.news_quality_score <= 0:
+        news = 0.
     if result.strategy_name == "currency_momentum":
         currency = .5  # Relative divergence already qualifies the strategy.
     elif gold:

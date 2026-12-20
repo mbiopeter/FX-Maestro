@@ -243,3 +243,24 @@ def test_conflicting_native_signals_abstain_and_agreement_does_not_inflate(monke
     conflict = engine.evaluate(*data, now_utc=NOW)
     assert conflict.decision == SignalDecision.WAIT
     assert "Opposing valid strategies" in conflict.reason
+
+
+@pytest.mark.parametrize("direction,expected,opposing", [
+    ("BUY", "BULLISH", "BEARISH"), ("SELL", "BEARISH", "BULLISH"),
+])
+def test_regime_cannot_supply_alignment_or_reward_opposite_trend(direction, expected, opposing):
+    from fx_trading_platform.signals.strategy_entry import native_scores
+    result = SimpleNamespace(direction=direction, timeframe="M15", strategy_name="ma_trend", confidence=.88)
+    fund = SimpleNamespace(has_data=True, outlook="NEUTRAL", news_quality_score=0.)
+    def scores(bias, regime):
+        mtf = SimpleNamespace(timeframes={}, primary_bias=bias,
+                              overall_condition=MarketCondition["STRONGLY_"+regime])
+        return native_scores(result, mtf, fund, 0., None, SignalSettings().weights, 2., 1.5)
+
+    aligned = scores(expected, expected)
+    conflicting = scores(opposing, expected)
+    opposite = scores(opposing, opposing)
+    assert aligned["higher_timeframe_alignment"] > conflicting["higher_timeframe_alignment"]
+    assert conflicting["higher_timeframe_alignment"] == opposite["higher_timeframe_alignment"]
+    assert conflicting["momentum_volatility"] > opposite["momentum_volatility"]
+    assert aligned["news_quality_impact"] == 0.
