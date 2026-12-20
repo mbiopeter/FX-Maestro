@@ -1,0 +1,126 @@
+{
+  "scans": 6,
+  "at_least_0": {
+    "intervals": 5,
+    "median_gap": 31.0,
+    "max_gap": 31.0,
+    "over300": 0,
+    "timed_late": 0,
+    "late_work_over300": 0,
+    "late_idle_at_least299": 0,
+    "late_wait_299_to_301": 0,
+    "median_work": 0.886
+  },
+  "intelligence": {
+    "n": 1,
+    "median_ms": 16132.427,
+    "max_ms": 16132.427,
+    "median_cpu_ms": 5520.0,
+    "max_interval_s": null,
+    "calls": {
+      "calendar": {
+        "n": 1,
+        "mean_ms": 341.189,
+        "worst_ms": 341.189
+      },
+      "news": {
+        "n": 1,
+        "mean_ms": 15790.982,
+        "worst_ms": 15790.982
+      },
+      "sqlite": {
+        "n": 2,
+        "mean_ms": 28.044,
+        "worst_ms": 31.17
+      }
+    }
+  },
+  "poll": {
+    "n": 21,
+    "median_ms": 110.079,
+    "max_ms": 195.528,
+    "median_cpu_ms": 40.0,
+    "max_interval_s": 10.022,
+    "calls": {
+      "account": {
+        "n": 147,
+        "mean_ms": 1.027,
+        "worst_ms": 8.247
+      },
+      "deals": {
+        "n": 21,
+        "mean_ms": 3.572,
+        "worst_ms": 7.614
+      },
+      "positions": {
+        "n": 21,
+        "mean_ms": 2.48,
+        "worst_ms": 13.82
+      },
+      "sqlite": {
+        "n": 147,
+        "mean_ms": 13.813,
+        "worst_ms": 60.44
+      },
+      "terminal": {
+        "n": 42,
+        "mean_ms": 3.338,
+        "worst_ms": 10.458
+      },
+      "tick": {
+        "n": 21,
+        "mean_ms": 0.641,
+        "worst_ms": 2.852
+      }
+    }
+  },
+  "scan": {
+    "n": 6,
+    "median_ms": 918.079,
+    "max_ms": 1098.763,
+    "median_cpu_ms": 330.0,
+    "max_interval_s": 31.208,
+    "calls": {
+      "account": {
+        "n": 72,
+        "mean_ms": 0.744,
+        "worst_ms": 3.104
+      },
+      "deals": {
+        "n": 6,
+        "mean_ms": 2.659,
+        "worst_ms": 6.645
+      },
+      "positions": {
+        "n": 24,
+        "mean_ms": 11.632,
+        "worst_ms": 80.163
+      },
+      "snapshot": {
+        "n": 486,
+        "mean_ms": 2.405,
+        "worst_ms": 16.503
+      },
+      "spec": {
+        "n": 12,
+        "mean_ms": 1.034,
+        "worst_ms": 5.137
+      },
+      "sqlite": {
+        "n": 204,
+        "mean_ms": 19.783,
+        "worst_ms": 68.228
+      },
+      "terminal": {
+        "n": 504,
+        "mean_ms": 1.802,
+        "worst_ms": 12.19
+      },
+      "tick": {
+        "n": 486,
+        "mean_ms": 0.545,
+        "worst_ms": 7.147
+      }
+    }
+  }
+}

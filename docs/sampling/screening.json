@@ -1,0 +1,109 @@
+{
+  "before": {
+    "symbols": 5,
+    "cold_ms": 1807.1564750025573,
+    "warm_median_ms": 143.90342649858212,
+    "warm_total_cpu_ms": 1729.4858810000005,
+    "warm_repeats": 12,
+    "calls": {
+      "symbol_info_tick": 60,
+      "symbol_info": 60,
+      "connections": 120
+    },
+    "results": [
+      [
+        "EURUSD",
+        [
+          3.125411699381586,
+          "eligible"
+        ],
+        "BULLISH"
+      ],
+      [
+        "GBPUSD",
+        [
+          3.0817089548553946,
+          "eligible"
+        ],
+        "BULLISH"
+      ],
+      [
+        "USDJPY",
+        [
+          2.9417699570435576,
+          "eligible"
+        ],
+        "CONSOLIDATING"
+      ],
+      [
+        "XAUUSD",
+        [
+          3.138297095535236,
+          "eligible"
+        ],
+        "BULLISH"
+      ],
+      [
+        "XAGUSD",
+        [
+          3.0187375826360032,
+          "eligible"
+        ],
+        "BULLISH"
+      ]
+    ]
+  },
+  "cache": {
+    "symbols": 5,
+    "cold_ms": 1932.19436200161,
+    "warm_median_ms": 10.277944000335992,
+    "warm_total_cpu_ms": 131.8400689999999,
+    "warm_repeats": 12,
+    "calls": {
+      "symbol_info_tick": 60,
+      "symbol_info": 60
+    },
+    "results": [
+      [
+        "EURUSD",
+        [
+          3.125411699381586,
+          "eligible"
+        ],
+        "BULLISH"
+      ],
+      [
+        "GBPUSD",
+        [
+          3.0817089548553946,
+          "eligible"
+        ],
+        "BULLISH"
+      ],
+      [
+        "USDJPY",
+        [
+          2.9417699570435576,
+          "eligible"
+        ],
+        "CONSOLIDATING"
+      ],
+      [
+        "XAUUSD",
+        [
+          3.138297095535236,
+          "eligible"
+        ],
+        "BULLISH"
+      ],
+      [
+        "XAGUSD",
+        [
+          3.0187375826360032,
+          "eligible"
+        ],
+        "BULLISH"
+      ]
+    ]
+  }
+}

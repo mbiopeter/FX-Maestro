@@ -1,0 +1,14 @@
+{
+  "scans": 6,
+  "at_least_1": {
+    "intervals": 5,
+    "median_gap": 302.0,
+    "max_gap": 322.0,
+    "over300": 5,
+    "timed_late": 5,
+    "late_work_over300": 0,
+    "late_idle_at_least299": 5,
+    "late_wait_299_to_301": 5,
+    "median_work": 2.189
+  }
+}

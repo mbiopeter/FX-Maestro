@@ -1,12 +1,14 @@
 """Read existing rotated log files offline. No broker requests or ledger writes."""
 import argparse
+from collections import Counter, defaultdict
+import csv
 from datetime import datetime
 import json
 from pathlib import Path
 from statistics import median
 
 
-def summarize(path, start, end):
+def summarize(path, start, end, symbols=None):
     scans, profiles, current = [], [], {}
     for line in path.read_text(errors="replace").splitlines():
         try:
@@ -23,7 +25,23 @@ def summarize(path, start, end):
         if "Pipeline {" in line:
             profiles.append(json.loads(line.split("Pipeline ",1)[1]))
     out = dict(scans=len(scans))
-    for n in (1,2):
+    if symbols:
+        by_symbol = defaultdict(list)
+        for at,_,detail in scans:
+            for symbol, reason in detail.get("screening",{}).items():
+                by_symbol[symbol].append((at.timestamp(), reason))
+        with symbols.open("w",newline="") as f:
+            writer = csv.writer(f,lineterminator="\n")
+            writer.writerow(["symbol","screens","stale","eligible","monitoring","inactive",
+                             "other","median_scan_gap_s","max_scan_gap_s","missed_m1","missed_m5"])
+            for sym, items in sorted(by_symbol.items()):
+                counts = Counter(reason for _,reason in items)
+                gaps = [y[0]-x[0] for x,y in zip(items,items[1:])]
+                missed = [sum(max(0,int(y[0]//n-x[0]//n)-1) for x,y in zip(items,items[1:])) for n in (60,300)]
+                named = [counts[k] for k in ("stale quote","eligible","position monitoring","inactive M15 prices")]
+                writer.writerow([sym,len(items),*named,len(items)-sum(named),
+                                 median(gaps) if gaps else None,max(gaps,default=None),*missed])
+    for n in (0,1,2):
         pairs = [((b-a).total_seconds(),y.get("elapsed_seconds")) for (a,i,x),(b,j,y) in zip(scans,scans[1:])
                  if min(i,j)>=n and a.date()==b.date() and a<b]
         gaps = [g for g,_ in pairs]
@@ -57,5 +75,6 @@ if __name__ == "__main__":
     parser.add_argument("log",type=Path)
     parser.add_argument("start",type=datetime.fromisoformat)
     parser.add_argument("end",type=datetime.fromisoformat)
+    parser.add_argument("--symbols",type=Path)
     args = parser.parse_args()
-    print(json.dumps(summarize(args.log,args.start,args.end),indent=2))
+    print(json.dumps(summarize(args.log,args.start,args.end,args.symbols),indent=2))

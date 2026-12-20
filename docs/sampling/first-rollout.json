@@ -1,0 +1,196 @@
+{
+  "scans": 456,
+  "at_least_1": {
+    "intervals": 455,
+    "median_gap": 31.0,
+    "max_gap": 47.0,
+    "over300": 0,
+    "timed_late": 0,
+    "late_work_over300": 0,
+    "late_idle_at_least299": 0,
+    "late_wait_299_to_301": 0,
+    "median_work": 1.251
+  },
+  "intelligence": {
+    "n": 16,
+    "median_ms": 19961.934,
+    "max_ms": 28059.703,
+    "median_cpu_ms": 5030.0,
+    "max_interval_s": 925.941,
+    "calls": {
+      "calendar": {
+        "n": 16,
+        "mean_ms": 601.445,
+        "worst_ms": 879.621
+      },
+      "news": {
+        "n": 16,
+        "mean_ms": 19404.848,
+        "worst_ms": 27553.98
+      },
+      "sqlite": {
+        "n": 32,
+        "mean_ms": 34.155,
+        "worst_ms": 53.368
+      }
+    }
+  },
+  "poll": {
+    "n": 1390,
+    "median_ms": 420.04650000000004,
+    "max_ms": 810.452,
+    "median_cpu_ms": 200.0,
+    "max_interval_s": 20.022,
+    "calls": {
+      "account": {
+        "n": 9730,
+        "mean_ms": 0.962,
+        "worst_ms": 16.708
+      },
+      "candles": {
+        "n": 5484,
+        "mean_ms": 59.053,
+        "worst_ms": 277.887
+      },
+      "deals": {
+        "n": 1390,
+        "mean_ms": 3.378,
+        "worst_ms": 24.427
+      },
+      "indicator_miss": {
+        "n": 1,
+        "mean_ms": 17.569,
+        "worst_ms": 17.569
+      },
+      "mtf": {
+        "n": 450,
+        "mean_ms": 0.352,
+        "worst_ms": 17.697
+      },
+      "positions": {
+        "n": 1390,
+        "mean_ms": 2.437,
+        "worst_ms": 25.002
+      },
+      "rates": {
+        "n": 5484,
+        "mean_ms": 4.071,
+        "worst_ms": 48.094
+      },
+      "snapshot": {
+        "n": 1390,
+        "mean_ms": 2.674,
+        "worst_ms": 20.043
+      },
+      "spec": {
+        "n": 1390,
+        "mean_ms": 0.475,
+        "worst_ms": 10.148
+      },
+      "sqlite": {
+        "n": 30752,
+        "mean_ms": 12.398,
+        "worst_ms": 195.576
+      },
+      "terminal": {
+        "n": 9654,
+        "mean_ms": 2.21,
+        "worst_ms": 24.795
+      },
+      "tick": {
+        "n": 1390,
+        "mean_ms": 0.447,
+        "worst_ms": 8.111
+      }
+    }
+  },
+  "scan": {
+    "n": 456,
+    "median_ms": 1286.653,
+    "max_ms": 1905.149,
+    "median_cpu_ms": 520.0,
+    "max_interval_s": 46.647,
+    "calls": {
+      "account": {
+        "n": 5487,
+        "mean_ms": 0.539,
+        "worst_ms": 9.25
+      },
+      "advisory": {
+        "n": 451,
+        "mean_ms": 1.25,
+        "worst_ms": 5.296
+      },
+      "candles": {
+        "n": 3199,
+        "mean_ms": 57.746,
+        "worst_ms": 405.382
+      },
+      "deals": {
+        "n": 456,
+        "mean_ms": 1.956,
+        "worst_ms": 17.475
+      },
+      "discovery": {
+        "n": 15,
+        "mean_ms": 119.71,
+        "worst_ms": 186.178
+      },
+      "http_enqueue": {
+        "n": 15,
+        "mean_ms": 0.189,
+        "worst_ms": 0.733
+      },
+      "indicator_miss": {
+        "n": 8,
+        "mean_ms": 22.967,
+        "worst_ms": 25.719
+      },
+      "mtf": {
+        "n": 456,
+        "mean_ms": 2.271,
+        "worst_ms": 184.622
+      },
+      "positions": {
+        "n": 1824,
+        "mean_ms": 8.288,
+        "worst_ms": 125.516
+      },
+      "rates": {
+        "n": 3198,
+        "mean_ms": 3.671,
+        "worst_ms": 55.186
+      },
+      "snapshot": {
+        "n": 36941,
+        "mean_ms": 1.658,
+        "worst_ms": 20.095
+      },
+      "spec": {
+        "n": 2117,
+        "mean_ms": 0.332,
+        "worst_ms": 3.449
+      },
+      "sqlite": {
+        "n": 28758,
+        "mean_ms": 15.425,
+        "worst_ms": 240.332
+      },
+      "strategy": {
+        "n": 451,
+        "mean_ms": 51.771,
+        "worst_ms": 149.284
+      },
+      "terminal": {
+        "n": 41507,
+        "mean_ms": 1.285,
+        "worst_ms": 34.68
+      },
+      "tick": {
+        "n": 38141,
+        "mean_ms": 0.362,
+        "worst_ms": 10.178
+      }
+    }
+  }
+}
