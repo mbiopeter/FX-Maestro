@@ -1,0 +1,18 @@
+[Unit]
+Description=FX-Maestro isolated forward DEMO observer
+
+[Service]
+WorkingDirectory=%h/FX-Maestro
+ExecStart=/usr/bin/python3 -B -m fx_trading_platform.backtesting.forward %h/.local/state/fx-maestro-shadow
+Restart=on-failure
+RestartSec=30
+UMask=0077
+Nice=15
+CPUQuota=10%
+MemoryMax=128M
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET
+LimitCORE=0
+
+[Install]
+WantedBy=default.target
