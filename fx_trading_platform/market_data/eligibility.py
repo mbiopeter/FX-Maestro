@@ -4,7 +4,7 @@ import numpy as np
 from fx_trading_platform.technical_analysis.indicators import compute_indicator_series
 
 
-def activity(frame, spread, limit):
+def activity(frame, spread, limit, *, compute=compute_indicator_series):
     if len(frame) < 40 or not frame.timestamp.is_monotonic_increasing or frame.timestamp.duplicated().any():
         return 0., "insufficient or unordered M15 history"
     recent = frame.tail(21)
@@ -16,7 +16,7 @@ def activity(frame, spread, limit):
     gaps = recent.timestamp.diff().dropna().dt.total_seconds()
     if not gaps.eq(900).all():
         return 0., "missing or irregular recent M15 candles"
-    indicators = compute_indicator_series(frame)
+    indicators = compute(frame)
     volatility = indicators.atr_14
     scale = volatility.iloc[-1]
     if not isfinite(scale) or scale <= 0 or (recent.high < recent.low).any():

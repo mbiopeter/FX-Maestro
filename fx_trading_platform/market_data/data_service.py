@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -41,6 +42,37 @@ class MarketDataService:
         self._mt5 = mt5_client
         self._repo = repository
         self._max_tick_age_seconds = max_tick_age_seconds
+
+        self._screening = OrderedDict()
+        self._closed = OrderedDict()
+
+    @staticmethod
+    def _remember(cache, key, value):
+        cache[key] = value
+        cache.move_to_end(key)
+        if len(cache) > 256:
+            cache.popitem(last=False)
+
+    def screen(self, symbol, frame, spread, limit):
+        """Reuse only exact closed-frame inputs. Reprice when the spread changes."""
+        from fx_trading_platform.market_data.eligibility import activity
+        from fx_trading_platform.technical_analysis.indicators import compute_indicator_series
+
+        previous = self._screening.get(symbol)
+        if previous and previous[0].equals(frame):
+            if previous[1:3] == (spread, limit):
+                return previous[3]
+            indicators = previous[4]
+        else:
+            indicators = None
+        def compute(data):
+            nonlocal indicators
+            if indicators is None:
+                indicators = compute_indicator_series(data)
+            return indicators
+        result = activity(frame, spread, limit, compute=compute)
+        self._remember(self._screening, symbol, (frame.copy(), spread, limit, result, indicators))
+        return result
 
     def get_live_snapshot(self, mapped: MappedSymbol, now_utc: datetime | None = None) -> MarketSnapshot | None:
         """Fetch live tick and validate freshness & market state. Never invents prices."""
@@ -90,12 +122,23 @@ class MarketDataService:
         """Fetch incremental OHLCV bars from MT5, cache in SQLite, and return clean DataFrame."""
         tf = timeframe.upper()
         tf_sec = TIMEFRAME_SECONDS[tf]
-        latest_cached_iso = self._repo.get_latest_bar_timestamp(mapped.definition.canonical, tf)
         ref_now = now_utc or datetime.now(timezone.utc)
+        key = (mapped.definition.canonical, mapped.broker_symbol, tf, bars,
+               getattr(self._mt5, "connection_generation", 0))
+        reuse = reuse_closed_cache and closed_only and tf == "M15"
+        if reuse and key in self._closed:
+            cached = self._closed[key]
+            if tf_sec <= (ref_now-cached.timestamp.iloc[-1]).total_seconds() < 2*tf_sec:
+                return cached.copy()
+        if not reuse and tf == "M15":
+            self._closed.clear()
+        latest_cached_iso = self._repo.get_latest_bar_timestamp(mapped.definition.canonical, tf)
         if reuse_closed_cache and closed_only and latest_cached_iso:
             through = ref_now - timedelta(seconds=tf_sec)
             cached = self._repo.get_market_data(mapped.definition.canonical, tf, limit=bars, through=through)
             if len(cached) == bars and timedelta(seconds=tf_sec) <= ref_now - cached.timestamp.iloc[-1] < 2 * timedelta(seconds=tf_sec):
+                if reuse:
+                    self._remember(self._closed, key, cached.copy())
                 return cached
 
         # Determine incremental pull count (at least 5 bars to update latest forming/closed bar, or full `bars`)
@@ -122,6 +165,8 @@ class MarketDataService:
 
         if len(df) > bars:
             df = df.iloc[-bars:].reset_index(drop=True)
+        if reuse and len(df) == bars:
+            self._remember(self._closed, key, df.copy())
         return df
 
     @staticmethod
