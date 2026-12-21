@@ -447,7 +447,6 @@ TERMINAL_CSS += """
     :root {
         --fx-line: light-dark(#dce2e9, #343e4b);
         --fx-panel: light-dark(#ffffff, #101215);
-        --fx-metric: light-dark(#f4f7fa, #101215);
         --fx-muted: light-dark(#536477, #aab7c7);
         --fx-ink: light-dark(#182b40, #ecf1f7);
     }
@@ -461,7 +460,7 @@ TERMINAL_CSS += """
     .detail-fields {
         gap: .75rem; padding: .75rem; margin: .5rem 0 1rem;
         border: 1px solid var(--line);
-        background: var(--raise);
+        background: var(--panel);
         grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
     }
     .detail-fields > div {
@@ -480,7 +479,7 @@ TERMINAL_CSS += """
     .evidence-badge { padding: .15rem .5rem; line-height: 1.4; max-width: 100%; overflow-wrap: anywhere; }
     .status-warn { color: var(--warning); }
     .status-critical { color: var(--critical); }
-    .fx-card, .fx-alert { margin-block: .75rem; padding: 1rem; border: 1px solid var(--line); background: var(--raise); min-width: 0; overflow-wrap: anywhere; }
+    .fx-card, .fx-alert { margin-block: .75rem; padding: 1rem; border: 1px solid var(--line); background: var(--panel); min-width: 0; overflow-wrap: anywhere; }
     .fx-card h4, .fx-alert h4 { margin: 0 0 .55rem; font-size: .9rem; font-weight: 650; }
     .fx-card > .detail-fields { margin-bottom: 0; }
     .fx-alert { border-inline-start: 3px solid currentColor; margin-block: .5rem; }
@@ -491,7 +490,7 @@ TERMINAL_CSS += """
     /* Every scalar field remains a card, including deeply nested records. */
     .detail-fields > .fact, .fx-metric, .account-grid > div, [data-testid="stMetric"] {
         border: 1px solid var(--line); border-radius: 0;
-        background: var(--fx-metric); padding: .85rem 1rem; min-width: 0;
+        background: var(--panel); padding: .85rem 1rem; min-width: 0;
         box-sizing: border-box;
     }
     .detail-fields > .fact > dd { font-size: 1.05rem; font-weight: 600; }
