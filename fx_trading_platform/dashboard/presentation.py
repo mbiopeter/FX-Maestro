@@ -185,6 +185,7 @@ def table(st, rows, **options):
             cells[key] = value
         formatted.append(cells)
     options.setdefault("width", "stretch")
+    options.setdefault("height", "content")
     st.dataframe(formatted, column_config=config, **options)
 
 
@@ -205,4 +206,4 @@ def risk_comparison(st, current, changes):
     st.dataframe([{"Limit": label(key.removesuffix("_pct")),
                    "Current": display(key, getattr(current, key)),
                    "Proposed": display(key, value)} for key, value in changes.items()],
-                 hide_index=True, width="stretch")
+                 hide_index=True, width="stretch", height="content")

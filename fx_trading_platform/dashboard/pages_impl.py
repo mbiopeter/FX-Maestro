@@ -364,7 +364,7 @@ def _paged_table(
             table = table.map(signed_style, subset=[column])
 
     st.dataframe(
-        table, width="stretch", height=min(len(table.data), page_size) * 24 + 30,
+        table, width="stretch", height="content",
         row_height=24, hide_index=True, column_config=column_config,
     )
     if pages > 1:
