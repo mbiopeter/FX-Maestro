@@ -446,8 +446,8 @@ TERMINAL_CSS += """
 <style>
     :root {
         --fx-line: light-dark(#dce2e9, #343e4b);
-        --fx-panel: light-dark(#ffffff, #1a2029);
-        --fx-metric: light-dark(#f4f7fa, #222b36);
+        --fx-panel: light-dark(#ffffff, #101215);
+        --fx-metric: light-dark(#f4f7fa, #101215);
         --fx-muted: light-dark(#536477, #aab7c7);
         --fx-ink: light-dark(#182b40, #ecf1f7);
     }
