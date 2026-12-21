@@ -26,9 +26,6 @@ def streamlit_theme() -> dict[str, str]:
 SHELL_CSS = """
 <style>
     [data-testid="stHeader"] { display: none; }
-    .stApp :where(*, *::before, *::after),
-    [data-baseweb="popover"], [data-baseweb="popover"] *,
-    [data-baseweb="menu"], [data-baseweb="menu"] * { border-radius: 0 !important; }
     [data-testid="stMainBlockContainer"] { padding: 0 .55rem 2.2rem; max-width: none; }
     /* Streamlit dims the previous values while a refresh is in flight. */
     .stApp [data-testid="stElementContainer"][data-stale="true"] { opacity: 1 !important; }
@@ -435,5 +432,77 @@ TERMINAL_CSS = """
     }
     [data-testid="stMetricValue"] { font: 650 1.18rem var(--mono); color: var(--ink); }
     [data-testid="stDataFrame"] { overflow: hidden; }
+</style>
+"""
+
+# Shared visual treatment for every route and Streamlit's portal-based dialogs.
+TERMINAL_CSS += """
+<style>
+    :root {
+        --fx-line: light-dark(#dce2e9, #343e4b);
+        --fx-panel: light-dark(#ffffff, #1a2029);
+        --fx-muted: light-dark(#536477, #aab7c7);
+        --fx-ink: light-dark(#182b40, #ecf1f7);
+    }
+    .stApp, [data-testid="stDialog"], [data-testid="stPopoverBody"] {
+        --line: var(--fx-line); --raise: var(--fx-panel);
+        --muted: var(--fx-muted); --ink: var(--fx-ink);
+        --warning: light-dark(#8b5700, #f5c065);
+        --critical: light-dark(#b42337, #ff8792);
+        font-variant-numeric: tabular-nums;
+    }
+    .detail-fields {
+        gap: 0; padding: .35rem; margin: .5rem 0 1rem;
+        border: 1px solid var(--line); border-radius: .7rem;
+        background: var(--raise);
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+    }
+    .detail-fields > div {
+        border: 0; border-radius: 0; background: transparent;
+        padding: .8rem .9rem; min-width: 0;
+    }
+    .detail-fields dt { font-size: .76rem; font-weight: 500; line-height: 1.5; }
+    .detail-fields dd { margin-top: .35rem; font-size: .94rem; line-height: 1.6; color: var(--ink); }
+    .detail-fields > .group { border-top: 1px solid var(--line); }
+    .detail-fields > .group:first-child { border-top: 0; }
+    .detail-fields > .group > dt { font-size: .85rem; font-weight: 650; }
+    .detail-fields .detail-fields { border: 0; margin: .25rem 0 0; padding: 0; background: transparent; }
+    .detail-fields .detail-fields > .fact { padding-inline-start: 0; }
+    .evidence-list { padding-inline-start: 1.15rem; line-height: 1.65; }
+    .evidence-list > li { padding: .3rem .2rem; }
+    .evidence-list > li + li { border-top: 1px solid var(--line); }
+    .evidence-badge { border-radius: .4rem; padding: .15rem .5rem; line-height: 1.4; max-width: 100%; overflow-wrap: anywhere; }
+    .status-warn { color: var(--warning); }
+    .status-critical { color: var(--critical); }
+    .fx-card, .fx-alert { margin-block: .75rem; padding: 1rem; border: 1px solid var(--line); border-radius: .7rem; background: var(--raise); min-width: 0; overflow-wrap: anywhere; }
+    .fx-card h4, .fx-alert h4 { margin: 0 0 .55rem; font-size: .9rem; font-weight: 650; }
+    .fx-card > .detail-fields { margin-bottom: 0; }
+    .fx-alert { border-inline-start: 3px solid currentColor; margin-block: .5rem; }
+    .fx-alert .fx-alert-body { color: var(--ink); line-height: 1.6; }
+    .compact-row { padding-block: .55rem; gap: .3rem .65rem; overflow-wrap: anywhere; }
+    .compact-row > * { min-width: 0; }
+    .st-key-overview_grid [data-testid="stColumn"] { border-radius: .65rem; }
+    .fx-metric-grid, .account-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: .75rem; align-items: stretch; }
+    .fx-metric, .account-grid > div, [data-testid="stMetric"] { border: 1px solid var(--line); border-radius: .65rem; background: var(--raise); padding: .85rem 1rem; min-width: 0; }
+    .fx-metric > small, .fx-metric > span, .account-grid small, .account-grid span { display: block; color: var(--muted); font-size: .76rem; line-height: 1.5; overflow-wrap: anywhere; }
+    .fx-metric strong, .account-grid strong { display: block; margin: .4rem 0; font-size: clamp(1.05rem, 1.4vw, 1.4rem); font-weight: 650; line-height: 1.4; overflow-wrap: anywhere; }
+    [data-testid="stMetricValue"], [data-testid="stMetricValue"] > div { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; line-height: 1.4; }
+    [data-testid="stMetricLabel"] { color: var(--muted); }
+    [data-testid="stExpander"], [data-testid="stForm"], [data-testid="stVerticalBlockBorderWrapper"],
+    [data-testid="stVerticalBlock"][style*="border"], [data-testid="stDialog"] [role="dialog"], [data-testid="stPopoverBody"] {
+        border-radius: .7rem; border-color: var(--line); min-width: 0;
+    }
+    [data-testid="stExpander"] details { border-radius: .7rem; border-color: var(--line); }
+    [data-testid="stExpander"] summary { padding-block: .75rem; font-weight: 600; }
+    [data-testid="stAlert"] { border-radius: .65rem; border-inline-start: 3px solid currentColor; line-height: 1.6; overflow-wrap: anywhere; }
+    [data-testid="stTable"], [data-testid="stDataFrame"] { border-radius: .55rem; }
+    .st-key-performance_metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: .75rem; }
+    .st-key-performance_metrics > * { width: auto !important; min-width: 0; }
+    .st-key-performance_metrics [data-testid="stMetric"] { border: 0; background: transparent; padding: .25rem; }
+    @media (max-width: 640px) {
+        .detail-fields > div { padding: .65rem; }
+        .fx-metric-grid, .account-grid { gap: .5rem; }
+        .fx-card, .fx-alert { padding: .75rem; }
+    }
 </style>
 """

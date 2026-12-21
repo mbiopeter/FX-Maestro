@@ -31,8 +31,9 @@ LABELS = {
 }
 ACRONYMS = set("id mt5 pnl atr rsi adx macd ema sma sl tp mfe mae utc r fx api vwap h1 h4 d1 m1 m5 m15 m30".split())
 TONES = {
-    "up": {"BUY", "LONG / BUY", "BULLISH", "APPROVED", "ELIGIBLE", "ACTIVE", "HEALTHY", "STRENGTHENING", "ONLINE"},
+    "up": {"BUY", "LONG / BUY", "BULLISH", "APPROVED", "ELIGIBLE", "ACTIVE", "HEALTHY", "STRENGTHENING", "ONLINE", "SUCCESS", "SUCCESSFUL", "PASSED"},
     "down": {"SELL", "SHORT / SELL", "BEARISH", "REJECT", "REJECTED", "INVALIDATED", "FAILED", "OFFLINE"},
+    "critical": {"CRITICAL", "ERROR", "FATAL"},
     "warn": {"WARNING", "DETERIORATING", "STALE QUOTE", "WEAKENING", "PENDING", "UNCERTAIN", "BLOCKED"},
     "demo": {"WAIT", "COMPLETED", "FILLED", "CLOSED", "NEUTRAL"},
     "muted": {"UNAVAILABLE", "UNKNOWN", "INACTIVE", "INACTIVE M15 PRICES", "—"},
@@ -114,7 +115,7 @@ def text(value, key=""):
         return timestamp(value)
     if isinstance(value, (int, float)):
         if str(key).endswith("_pct"):
-            return f"{value:,.2f}%"
+            return f"{value:,.2f}%" if round(value, 2) == value else f"{value:,}%"
         if str(key).endswith(("_r", "_ms", "_seconds")):
             unit = "R" if str(key).endswith("_r") else " ms" if str(key).endswith("_ms") else " s"
             return f"{value:,}{unit}"
@@ -159,6 +160,11 @@ def details(value, key=""):
             child = unpack(item)
             nested = isinstance(child, (Mapping, list, tuple, set))
             unit = key if str(key).endswith(("_pct", "_ms", "_seconds")) else name
+            severity = str(name).lower().replace("_", " ")
+            if severity in {"error", "errors", "warning", "warnings", "critical"} and child:
+                severity = "critical" if severity == "critical" else "error" if severity.startswith("error") else "warning"
+                parts.append(f'<div class="group"><dt>{escape(label(name))}</dt><dd>{alert(name, child, severity=severity)}</dd></div>')
+                continue
             part = details(child, unit)
             style = "group" if nested else "fact"
             parts.append(f'<div class="{style}"><dt>{escape(label(name))}</dt><dd>{part}</dd></div>')
@@ -167,9 +173,41 @@ def details(value, key=""):
         items = "".join(f"<li>{details(item, key)}</li>" for item in value)
         return f'<ul class="evidence-list">{items}</ul>' if items else "None recorded"
     rendered = text(value, key)
+    return status(rendered)
+
+
+def status(value):
+    """A textual status badge. Unknown values retain their full readable text."""
+    rendered = text(value)
     tone = next((tone for tone, states in TONES.items() if rendered.upper() in states), None)
     safe = escape(rendered).replace("\n", "<br>")
     return f'<span class="evidence-badge status-{tone}">{safe}</span>' if tone else safe
+
+
+def card(title, value):
+    """One named information panel using the shared nested-data renderer."""
+    return f'<section class="fx-card"><h4>{escape(label(title))}</h4>{details(value)}</section>'
+
+
+def alert(title, value, *, severity="warning"):
+    """Dedicated, non-interrupting alert with a visible severity label."""
+    tone = {"warning": "warn", "critical": "critical", "error": "critical",
+            "success": "up", "info": "demo"}.get(severity, "warn")
+    heading = label(title) if str(title).lower().rstrip("s") == severity else f"{label(severity)} · {label(title)}"
+    return (f'<section class="fx-alert status-{tone}" role="note">'
+            f'<h4>{escape(heading)}</h4>'
+            f'<div class="fx-alert-body">{details(value)}</div></section>')
+
+
+def metrics(items):
+    """Responsive metric group. Values are supplied by the existing page logic."""
+    cards = []
+    for title, value, hint, tone in items:
+        tone = tone if tone in {*TONES, "flat"} else "flat"
+        cards.append(f'<div class="fx-metric"><small>{escape(label(title))}</small>'
+                     f'<strong class="status-{tone}">{status(value)}</strong>'
+                     f'<span>{escape(text(hint))}</span></div>')
+    return '<div class="fx-metric-grid">' + ''.join(cards) + '</div>'
 
 
 def table(st, rows, **options):

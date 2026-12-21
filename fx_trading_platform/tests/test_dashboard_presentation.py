@@ -112,3 +112,38 @@ def test_auto_configuration_shows_exact_preview_without_applying():
     limits = app.dataframe[0].value
     assert list(limits) == ["Limit", "Current", "Proposed"]
     assert "0.4381%" in limits["Proposed"].tolist()
+
+
+def test_shared_cards_keep_nested_values_and_safe_status_labels():
+    from fx_trading_platform.dashboard.presentation import alert, card, metrics, status
+
+    payload = {"confidence_basis": {"observations": [0, False, None],
+                                    "entry_price": 1.123456789012345,
+                                    "risk_pct": 0.438123456789},
+               "warnings": ["<script>unavailable</script>"]}
+    original = deepcopy(payload)
+    rendered = card("Strategy setup", payload)
+    assert "1.123456789012345" in rendered
+    assert "0.438123456789%" in rendered
+    assert "Confidence basis" in rendered
+    assert "fx-alert" in rendered and "Warning" in rendered
+    assert "&lt;script&gt;" in rendered and "<script>" not in rendered
+    assert payload == original
+    for value in ("SUCCESS", "REJECTED", "PENDING", "UNAVAILABLE", "WARNING", "CRITICAL"):
+        assert value in status(value) and "evidence-badge" in status(value)
+    assert "role=\"note\"" in alert("Connection", "No reply", severity="error")
+    grid = metrics([("Balance", "123456789012345.123456789", "Account <value>", "flat")])
+    assert "123456789012345.123456789" in grid and "Account &lt;value&gt;" in grid
+
+
+def test_tables_expand_to_content_and_keep_numeric_cells():
+    from types import SimpleNamespace
+    from fx_trading_platform.dashboard.presentation import table
+
+    rendered = []
+    table(SimpleNamespace(dataframe=lambda data, **kwargs: rendered.append((data, kwargs))),
+          [{"entry_price": 1.123456789012345, "evidence": {"status": "PENDING"}}])
+    data, options = rendered[0]
+    assert options["height"] == "content"
+    assert data[0]["entry_price"] == 1.123456789012345
+    assert data[0]["evidence"] == "Status — PENDING"

@@ -21,7 +21,7 @@ from fx_trading_platform.strategies import ALL_STRATEGIES, DEFAULT_SELECTION
 from fx_trading_platform.dashboard.charts import (
     BUY, PRICE_HISTORY, SELL, chart_panel, historical_candles, live_candles, render_price_chart, render_tradingview_chart,
 )
-from fx_trading_platform.dashboard.presentation import details as _detail_fields, label, table, text, unpack
+from fx_trading_platform.dashboard.presentation import details as _detail_fields, label, table, text, unpack, metrics, alert, card
 from fx_trading_platform.dashboard.performance import render_performance
 from fx_trading_platform.dashboard.skeletons import loading_page
 from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
@@ -506,12 +506,9 @@ def _page_overview(st: Any, orch: TradingOrchestrator, ov: dict[str, Any]) -> No
         ("Open Risk", f"{ov['open_risk_pct']:.2f}%", f"{ov['active_positions']} bot positions", "flat"),
         ("Win Rate", f"{ov['win_rate']:.1f}%" if ov["closed_trades"] else "—", f"{ov['closed_trades']} closed trades", "flat"),
     )
-    cards_html = "".join(
-        f'<div><small>{label}</small><strong class="status-{tone}">'
-        f'{escape(value) if ov["account_available"] or label not in ("Equity", "Balance", "Floating P/L") else "—"}'
-        f'</strong><span>{hint}</span></div>' for label, value, hint, tone in cards
-    )
-    st.markdown(f'<div class="account-grid">{cards_html}</div>', unsafe_allow_html=True)
+    st.markdown(metrics((title, value if ov["account_available"] or title not in
+                         ("Equity", "Balance", "Floating P/L") else "—", hint, tone)
+                        for title, value, hint, tone in cards), unsafe_allow_html=True)
     if not ov["account_available"]:
         st.caption("MT5 account data unavailable.")
     settlements = getattr(orch.risk_manager, "settlements", None)
@@ -659,7 +656,7 @@ def _page_signals(st: Any, orch: TradingOrchestrator) -> None:
                 with st.expander("Score Components", expanded=True):
                     st.markdown(_detail_fields(weights), unsafe_allow_html=True)
         with st.expander("Analysis Evidence"):
-            st.markdown(_detail_fields(evidence), unsafe_allow_html=True)
+            st.markdown(card("Evidence details", evidence), unsafe_allow_html=True)
     shots = orch.repository.get_screenshots(signal_id=selected_id)
     for sh in shots:
         if Path(sh["file_path"]).exists():
@@ -1149,7 +1146,7 @@ def _journal_rationale(st: Any, trade: dict, signal: dict | None, observations: 
             st.markdown(_detail_fields(observations), unsafe_allow_html=True)
         if isinstance(evidence, dict) and evidence:
             with st.expander("Recorded Analysis Details"):
-                st.markdown(_detail_fields(evidence), unsafe_allow_html=True)
+                st.markdown(card("Evidence details", evidence), unsafe_allow_html=True)
 
 
 def _page_system_health(st: Any, orch: TradingOrchestrator) -> None:
@@ -1208,7 +1205,9 @@ def _page_system_health(st: Any, orch: TradingOrchestrator) -> None:
             st.caption("No scans completed yet.")
     with st.expander("Recent Errors"):
         for error in errors:
-            _compact_row(st, str(error["module"]), str(error["message"]), _nairobi_time(error["created_at"]), tone="down")
+            st.markdown(alert(str(error["module"]), {
+                "Message": error["message"], "Recorded at": _nairobi_time(error["created_at"]),
+            }, severity="error"), unsafe_allow_html=True)
             details = _stored_details(error.get("details_json"))
             if details is not None:
                 st.markdown(_detail_fields(details), unsafe_allow_html=True)
