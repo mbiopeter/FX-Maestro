@@ -446,6 +446,7 @@ TERMINAL_CSS += """
     :root {
         --fx-line: light-dark(#dce2e9, #343e4b);
         --fx-panel: light-dark(#ffffff, #1a2029);
+        --fx-metric: light-dark(#f4f7fa, #222b36);
         --fx-muted: light-dark(#536477, #aab7c7);
         --fx-ink: light-dark(#182b40, #ecf1f7);
     }
@@ -457,7 +458,7 @@ TERMINAL_CSS += """
         font-variant-numeric: tabular-nums;
     }
     .detail-fields {
-        gap: 0; padding: .35rem; margin: .5rem 0 1rem;
+        gap: .75rem; padding: .75rem; margin: .5rem 0 1rem;
         border: 1px solid var(--line);
         background: var(--raise);
         grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
@@ -472,7 +473,6 @@ TERMINAL_CSS += """
     .detail-fields > .group:first-child { border-top: 0; }
     .detail-fields > .group > dt { font-size: .85rem; font-weight: 650; }
     .detail-fields .detail-fields { border: 0; margin: .25rem 0 0; padding: 0; background: transparent; }
-    .detail-fields .detail-fields > .fact { padding-inline-start: 0; }
     .evidence-list { padding-inline-start: 1.15rem; line-height: 1.65; }
     .evidence-list > li { padding: .3rem .2rem; }
     .evidence-list > li + li { border-top: 1px solid var(--line); }
@@ -487,7 +487,15 @@ TERMINAL_CSS += """
     .compact-row { padding-block: .55rem; gap: .3rem .65rem; overflow-wrap: anywhere; }
     .compact-row > * { min-width: 0; }
     .fx-metric-grid, .account-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: .75rem; align-items: stretch; }
-    .fx-metric, .account-grid > div, [data-testid="stMetric"] { border: 1px solid var(--line); background: var(--raise); padding: .85rem 1rem; min-width: 0; }
+    /* Every scalar field remains a card, including deeply nested records. */
+    .detail-fields > .fact, .fx-metric, .account-grid > div, [data-testid="stMetric"] {
+        border: 1px solid var(--line); border-radius: 0;
+        background: var(--fx-metric); padding: .85rem 1rem; min-width: 0;
+        box-sizing: border-box;
+    }
+    .detail-fields > .fact > dd { font-size: 1.05rem; font-weight: 600; }
+    .detail-fields > .fact > dt { color: var(--muted); font-weight: 500; }
+
     .fx-metric > small, .fx-metric > span, .account-grid small, .account-grid span { display: block; color: var(--muted); font-size: .76rem; line-height: 1.5; overflow-wrap: anywhere; }
     .fx-metric strong, .account-grid strong { display: block; margin: .4rem 0; font-size: clamp(1.05rem, 1.4vw, 1.4rem); font-weight: 650; line-height: 1.4; overflow-wrap: anywhere; }
     [data-testid="stMetricValue"], [data-testid="stMetricValue"] > div { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; line-height: 1.4; }
@@ -501,7 +509,6 @@ TERMINAL_CSS += """
     [data-testid="stAlert"] { border-inline-start: 3px solid currentColor; line-height: 1.6; overflow-wrap: anywhere; }
     .st-key-performance_metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: .75rem; }
     .st-key-performance_metrics > * { width: auto !important; min-width: 0; }
-    .st-key-performance_metrics [data-testid="stMetric"] { border: 0; background: transparent; padding: .25rem; }
     @media (max-width: 640px) {
         .detail-fields > div { padding: .65rem; }
         .fx-metric-grid, .account-grid { gap: .5rem; }
