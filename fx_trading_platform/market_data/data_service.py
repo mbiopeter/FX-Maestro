@@ -55,7 +55,7 @@ class MarketDataService:
             cache.popitem(last=False)
 
     @timed("screen")
-    def screen(self, symbol, frame, spread, limit):
+    def screen(self, symbol, frame, spread, limit, *, details=None):
         """Reuse only exact closed-frame inputs. Reprice when the spread changes."""
         from fx_trading_platform.market_data.eligibility import activity
         from fx_trading_platform.technical_analysis.indicators import compute_indicator_series
@@ -63,7 +63,15 @@ class MarketDataService:
         previous = self._screening.get(symbol)
         if previous and previous[0].equals(frame):
             if previous[1:3] == (spread, limit):
-                return previous[3]
+                result = previous[3]
+                if details is not None:
+                    if len(previous) > 5 and previous[5] is not None:
+                        details.update(previous[5])
+                    else:
+                        activity(frame, spread, limit, compute=lambda _: previous[4], details=details)
+                        details["reason"] = result[1]
+                        details["outcome"] = "pass" if result[1] == "eligible" else "fail"
+                return result
             indicators = previous[4]
         else:
             indicators = None
@@ -72,8 +80,9 @@ class MarketDataService:
             if indicators is None:
                 indicators = compute_indicator_series(data)
             return indicators
-        result = activity(frame, spread, limit, compute=compute)
-        self._remember(self._screening, symbol, (frame.copy(), spread, limit, result, indicators))
+        result = activity(frame, spread, limit, compute=compute, details=details)
+        self._remember(self._screening, symbol, (frame.copy(), spread, limit, result, indicators,
+                                                 dict(details) if details is not None else None))
         return result
 
     def fresh(self, tick: TickData, now: datetime) -> bool:

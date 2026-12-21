@@ -21,6 +21,7 @@ from fx_trading_platform.strategies import enabled_strategies
 from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
 from fx_trading_platform.signals.forward_feed import publish
 from fx_trading_platform.signals.strategy_entry import executable_bracket, native_scores, strategy_prices
+from fx_trading_platform.financial_engineering.quantitative import session_at
 from fx_trading_platform.strategies.market import StrategyContext
 from fx_trading_platform.technical_analysis.mtf_analyzer import MarketCondition, MTFAnalysisResult
 
@@ -92,13 +93,17 @@ class SignalEngine:
         relative_strength: dict | None = None,
         risk_settings: RiskSettings | None = None,
         strategy_history: dict | None = None,
+        scan_id: str | None = None,
+        prior_spread_checks: dict | None = None,
     ) -> UnifiedSignal:
         now = now_utc or datetime.now(timezone.utc)
         now_iso = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         sig_id = f"sig-{defn.canonical}-{uuid.uuid4().hex[:10]}"
         signal = self._native(snapshot, mtf, fundamental_ctx, currency_strength_diff, gold_report,
                             news_blackout, min_risk_reward, mode, now, now_iso, sig_id,
-                            relative_strength or {}, risk_settings or RiskSettings(), strategy_history or {})
+                            relative_strength or {}, risk_settings or RiskSettings(), strategy_history or {},
+                            scan_id=scan_id, prior_spread_checks=prior_spread_checks,
+                            emit_spread_telemetry=True)
 
         # Production keeps its existing learned ranking. Shadow input is
         # evaluated against the inception history (no settled DEMO trades).
@@ -116,9 +121,14 @@ class SignalEngine:
         return signal
 
     def _native(self, snapshot, mtf, fundamental, strength, gold, blackout, floor, mode,
-                now, now_iso, sig_id, relative_strength, risk, history):
+                now, now_iso, sig_id, relative_strength, risk, history, *, scan_id=None,
+                prior_spread_checks=None, emit_spread_telemetry=False):
         rules = self.settings.strategy_rules
         floor = max(floor, gold.min_rr_required if gold else floor)
+        try:
+            market_session = session_at(now)
+        except Exception:
+            market_session = None
         base = dict(signal_id=sig_id, canonical_symbol=snapshot.canonical_symbol, broker_symbol=snapshot.broker_symbol,
                     mode=mode.value, created_at=now_iso)
         results = []
@@ -136,7 +146,15 @@ class SignalEngine:
             context["expires_at"] = (datetime.fromisoformat(context["confirmed_at"]) + timedelta(
                 seconds=TIMEFRAME_SECONDS[context["confirmation_tf"]])).isoformat()
             sl, tp, tp2 = strategy_prices(result, snapshot.spec)
-            entry, net_rr, failure = executable_bracket(snapshot, result.direction, sl, tp, risk, rules, context, floor)
+            entry, net_rr, failure = executable_bracket(
+                snapshot, result.direction, sl, tp, risk, rules, context, floor,
+                telemetry={
+                    "evaluation_id": sig_id, "scan_id": scan_id, "strategy": result.strategy_name,
+                    "strategy_timeframe": result.timeframe, "evaluation_timestamp": now_iso,
+                    "market_session": market_session,
+                    "prior_checks": (prior_spread_checks or {}).copy(),
+                } if emit_spread_telemetry else None,
+            )
             context.update(invalidation=result.invalidation_price, expected_net_rr=net_rr)
             opposing = "BEARISH" if side > 0 else "BULLISH"
             counter = (mtf.primary_bias == opposing and result.strategy_name in ("rsi_reversion", "mean_reversion"))

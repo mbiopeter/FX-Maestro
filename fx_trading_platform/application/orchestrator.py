@@ -565,6 +565,7 @@ class TradingOrchestrator:
         started = perf_counter()
 
         if not self.mt5_client.ensure_connected():
+        scan_id = "scan-" + ref_now.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
             self.notifier.notify("MT5 Disconnected", "Halting new entries; preserving open positions", "CRITICAL")
             summary = CycleSummary(ref_now.strftime("%Y-%m-%dT%H:%M:%SZ"), False, 0, 0, 0, 0, 0, ["MT5 unavailable"])
             self._last_cycle = summary
@@ -716,6 +717,7 @@ class TradingOrchestrator:
         screening = {}
         held_symbols = {p.symbol for p in bot_pos}
         for sym in target_symbols:
+        spread_gate_contexts = {}
             service_positions()
             mapped = mapped_items.get(sym)
             if mapped is None:
@@ -746,6 +748,15 @@ class TradingOrchestrator:
                 definition = mapped.definition
                 legs = {definition.base_currency, definition.quote_currency}
                 if definition.is_metal:
+                absolute_limit = definition.max_spread_pips_or_points
+                absolute_value = snap.spread_pips_or_points
+                absolute_check = {
+                    "gate": "absolute_instrument_spread", "measured": absolute_value,
+                    "unit": "price" if definition.is_metal else "pips",
+                    "limit": absolute_limit,
+                    "outcome": "fail" if absolute_value > absolute_limit else "pass",
+                    "quote_timestamp": snap.tick.time.isoformat(),
+                }
                     legs.add("USD")
                 missing = [leg for leg in sorted(legs) if leg not in fund_outlooks or not fund_outlooks[leg].has_data]
                 reason = None
@@ -764,7 +775,11 @@ class TradingOrchestrator:
                     continue
                 bars = self.market_data.sync_ohlcv(mapped, "M15", bars=120, closed_only=True,
                                                    now_utc=ref_now, reuse_closed_cache=True)
-                quality, reason = self.market_data.screen(sym, bars, snap.spread_price, self.settings.signals.strategy_rules.spread_atr_fraction)
+                m15_check = {}
+                quality, reason = self.market_data.screen(
+                    sym, bars, snap.spread_price, self.settings.signals.strategy_rules.spread_atr_fraction,
+                    details=m15_check,
+                )
                 if quality and not 900 <= (ref_now - bars.timestamp.iloc[-1]).total_seconds() < 1800:
                     quality, reason = 0., "stale M15 history"
                 screening[sym] = reason
@@ -773,6 +788,16 @@ class TradingOrchestrator:
                     continue
                 self._latest_dfs.setdefault(sym, {})["M15"] = bars
                 coverage = min(len(fund_outlooks[leg].drivers) for leg in legs)
+                spread_gate_contexts[sym] = {
+                    "absolute_spread": absolute_check,
+                    "m15_activity": {
+                        **m15_check, "threshold_price": (
+                            m15_check.get("atr_price") * m15_check.get("fraction")
+                            if m15_check.get("atr_price") is not None else None
+                        ),
+                        "quote_timestamp": snap.tick.time.isoformat(),
+                    },
+                }
                 session_edges = [weight for (symbol, _, session), effects in history_by_market.items()
                                  if symbol == sym and session == session_at(ref_now)
                                  for (strategy, _, _), weight in effects.items() if strategy in enabled_strategies]
@@ -873,6 +898,7 @@ class TradingOrchestrator:
                 active_news=active_news, has_news=has_news, relative_strength=relative.get(sym, {}),
                 strategy_history=history_by_market.get((
                     sym, self.financial_director.structure.regimes.evaluate(mtf).primary, session_at(decision_at),
+                scan_id=scan_id, prior_spread_checks=spread_gate_contexts.get(sym, {}),
                 ), {}),
             )
             evaluation_latency_ms[sym] = round((decision_at-snap.tick.time).total_seconds()*1000)
@@ -1110,7 +1136,8 @@ class TradingOrchestrator:
                 frames[timeframe] = frame
         return frames
 
-    def _evaluate_entry(self, mapped, snap, mtf, now, *, strength_map, fund_outlooks, active_news, has_news, relative_strength=None, strategy_history=None):
+    def _evaluate_entry(self, mapped, snap, mtf, now, *, strength_map, fund_outlooks, active_news, has_news,
+                        relative_strength=None, strategy_history=None, scan_id=None, prior_spread_checks=None):
         defn = mapped.definition
         gold_report = None
         if defn.is_gold:
@@ -1153,6 +1180,8 @@ class TradingOrchestrator:
         return sig, fund_ctx, gold_report, cs_diff, blackout
 
     def _revalidate_entry(self, mapped, evaluate, mode_lessons, original, snapshot, now):
+            scan_id=scan_id,
+            prior_spread_checks=prior_spread_checks,
         frames = self._entry_frames(mapped, now, refresh_entry=True)
         initial = self._latest_mtf[mapped.definition.canonical]
         setup = original.evidence.get("strategy_setup")

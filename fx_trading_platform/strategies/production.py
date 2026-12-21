@@ -33,6 +33,7 @@ class RuleStrategy(BaseStrategy):
         return results[0] if len(results) == 1 else self.no_signal(self.name)
 
     def result(self, side, timeframe, frame, price, invalidation, volatility, target, *,
+               atr_source_frame=None, atr_source_offset=None,
                confirmation_frame=None, confirmation_tf=None, key=None, conviction=.88, **evidence):
         confirmation_frame = frame if confirmation_frame is None else confirmation_frame
         confirmation_tf = confirmation_tf or timeframe
@@ -47,7 +48,15 @@ class RuleStrategy(BaseStrategy):
             evidence={
                 "native_setup": True, "setup_key": str(key if key is not None else frame.timestamp.iloc[-1]),
                 "confirmed_at": closed_at.isoformat(), "confirmation_tf": confirmation_tf,
-                "entry_atr": float(volatility), **evidence,
+                "entry_atr": float(volatility),
+                "entry_atr_timeframe": timeframe,
+                "entry_atr_source_timestamp": (
+                    atr_source_frame.timestamp.iloc[-1-atr_source_offset].isoformat()
+                    if atr_source_frame is not None and atr_source_offset is not None
+                    and len(atr_source_frame) > atr_source_offset else None
+                ),
+                "entry_atr_closed_candle_offset": atr_source_offset,
+                **evidence,
             },
         )
 
@@ -87,7 +96,8 @@ class OpeningRange(RuleStrategy):
                 continue
             top, bottom = float(opening.high.iloc[0]), float(opening.low.iloc[0])
             span = top - bottom
-            vol = atr(m5.loc[m5.timestamp < start]).iloc[-1] if (m5.timestamp < start).sum() >= 15 else 0
+            atr_frame = m5.loc[m5.timestamp < start]
+            vol = atr(atr_frame).iloc[-1] if len(atr_frame) >= 15 else 0
             if not 0 < span <= self.rules.opening_max_atr * vol:
                 continue
             boundary = top if side > 0 else bottom
@@ -130,7 +140,8 @@ class OpeningRange(RuleStrategy):
                 previous_level = upper if side > 0 else lower
                 if 0 < side * (previous_level - price) < side * (target - price):
                     target = previous_level
-            return self.result(side, "M5", m5, price, stop, vol, target, confirmation_frame=entry,
+            return self.result(side, "M5", m5, price, stop, vol, target, atr_source_frame=atr_frame,
+                               atr_source_offset=0, confirmation_frame=entry,
                                confirmation_tf=tf, key=f"{session}/{start.isoformat()}", session=session,
                                range_high=top, range_low=bottom, reclaim=boundary, previous_session_ranges=previous_ranges)
         return None
@@ -180,6 +191,7 @@ class MeanReversion(RuleStrategy):
             return self.reject(side, "candle")
         stop = min((boundary, extreme), key=lambda p: side * p)
         return self.result(side, "M15", m15, price, stop, vol, (top + bottom) / 2,
+                           atr_source_frame=m15, atr_source_offset=2,
                            confirmation_frame=m5, confirmation_tf="M5", key=m15.timestamp.iloc[-2],
                            second_target=float(top if side > 0 else bottom), range_adx=reference.indicators.adx_14)
 
@@ -237,7 +249,8 @@ class FibonacciTrend(RuleStrategy):
                 continue
             if side * (extreme - price) <= .2 * vol:
                 continue
-            return self.result(side, tf, frame, price, stop, vol, extreme, confirmation_frame=entry,
+            return self.result(side, tf, frame, price, stop, vol, extreme,
+                               atr_source_frame=frame, atr_source_offset=1, confirmation_frame=entry,
                                confirmation_tf=entry_tf, key=frame.timestamp.iloc[end], retracement=float(depth),
                                second_target=float(extreme + side * .272 * impulse))
         return None
@@ -276,7 +289,8 @@ class DonchianTurtle(RuleStrategy):
                 stop = extreme((float(lows.iloc[-1]), last.close - side * self.rules.donchian_stop_atr * vol))
                 risk = side * (price - stop) + self.rules.stop_buffer_atr * vol
                 target = price + side * 4 * risk
-                return self.result(side, tf, frame, price, stop, vol, target, reclaim=float(boundary),
+                return self.result(side, tf, frame, price, stop, vol, target,
+                                   atr_source_frame=frame, atr_source_offset=1, reclaim=float(boundary),
                                    channel_entry=horizon, channel_exit=exit_period)
         return None
 
@@ -315,6 +329,7 @@ class MovingAverageTrend(RuleStrategy):
         stop = min(low.tail(6), key=lambda x: side*x)
         risk = side*(price-stop) + self.rules.stop_buffer_atr*vol
         return self.result(side, "M15", m, price, stop, vol, price+side*3*risk,
+                           atr_source_frame=m, atr_source_offset=1,
                            confirmation_frame=lower, confirmation_tf="M5",
                            reclaim=float(boundary if self.momentum else line),
                            roc_12=float(m.close.iloc[-1]/m.close.iloc[-13]-1))
@@ -362,6 +377,7 @@ class CompressionBreakout(RuleStrategy):
             return self.reject(side, "range_width")
         risk = side*(price-stop)+self.rules.stop_buffer_atr*vol
         return self.result(side, "M15", m, price, stop, vol, price+side*3*risk,
+                           atr_source_frame=m, atr_source_offset=1,
                            confirmation_frame=lower, confirmation_tf="M5", reclaim=float(level))
 
 
@@ -388,6 +404,7 @@ class CurrencyMomentum(RuleStrategy):
             if not .15 * vol <= risk <= 2.5 * vol:
                 continue
             return self.result(side, tf, frame, price, stop, vol, price + side * 3 * risk,
+                               atr_source_frame=frame, atr_source_offset=1,
                                confirmation_frame=entry, confirmation_tf=entry_tf, relative_horizon=horizon,
                                strength_gap=strength["gap"], previous_gap=strength["previous_gap"])
         return None

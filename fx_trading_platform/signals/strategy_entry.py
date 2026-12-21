@@ -1,8 +1,12 @@
 """Strategy-native brackets and quote-sensitive transaction cost checks."""
 
+import json
+import logging
 from math import isfinite
 
 from fx_trading_platform.signals.sl_tp_calculator import entry_reward_to_risk, round_behind_level
+
+logger = logging.getLogger("fx_trading_platform.signals.spread")
 
 
 def quote_cost(spec, risk, side, holding_days):
@@ -22,7 +26,7 @@ def quote_cost(spec, risk, side, holding_days):
     return commission + 2 * risk.stop_slippage_points * spec.point + financing
 
 
-def executable_bracket(snapshot, direction, stop, target, risk, rules, evidence, minimum_rr):
+def executable_bracket(snapshot, direction, stop, target, risk, rules, evidence, minimum_rr, *, telemetry=None):
     side = 1 if direction == "BUY" else -1
     spec = snapshot.spec
     bid, ask = snapshot.tick.bid, snapshot.tick.ask
@@ -34,6 +38,36 @@ def executable_bracket(snapshot, direction, stop, target, risk, rules, evidence,
         return entry, 0., "Stale market data or market closed"
     vol = evidence["entry_atr"]
     spread = ask - bid
+    if telemetry is not None:
+        try:
+            threshold = rules.spread_atr_fraction * vol
+            outcome = ("negative_spread" if spread < 0 else "zero_spread" if spread == 0
+                       else "above_threshold" if spread > threshold else "pass")
+            event = {
+                "event": "strategy_spread_check", "evaluation_id": telemetry.get("evaluation_id"),
+                "scan_id": telemetry.get("scan_id"), "canonical_symbol": snapshot.canonical_symbol,
+                "broker_symbol": snapshot.broker_symbol, "strategy": telemetry.get("strategy"),
+                "direction": direction, "strategy_timeframe": telemetry.get("strategy_timeframe"),
+                "bid": bid, "ask": ask, "raw_spread_price": spread,
+                "snapshot_spread_price": snapshot.spread_price,
+                "quote_timestamp": snapshot.tick.time.isoformat(),
+                "evaluation_timestamp": telemetry.get("evaluation_timestamp"),
+                "quote_age_seconds": snapshot.tick_age_seconds, "quote_fresh": not snapshot.is_stale,
+                "entry_atr_price": vol, "atr_timeframe": evidence.get("entry_atr_timeframe"),
+                "atr_source_timestamp": evidence.get("entry_atr_source_timestamp"),
+                "atr_closed_candle_offset": evidence.get("entry_atr_closed_candle_offset"),
+                "atr_provenance_present": bool(evidence.get("entry_atr_timeframe")
+                                                 and evidence.get("entry_atr_source_timestamp") is not None
+                                                 and evidence.get("entry_atr_closed_candle_offset") is not None),
+                "fraction": rules.spread_atr_fraction, "threshold_price": threshold,
+                "spread_to_atr": spread / vol if vol else None, "outcome": outcome,
+                "market_session": telemetry.get("market_session"),
+                "prior_checks": telemetry.get("prior_checks", {}),
+            }
+            logger.info("Spread check %s", json.dumps(event, separators=(",", ":"), sort_keys=True))
+        except Exception:
+            # Diagnostics must never change a bracket result or prevent its evaluation.
+            pass
     if not 0 < spread <= rules.spread_atr_fraction * vol:
         return entry, 0., "Spread exceeds strategy volatility allowance"
     try:
