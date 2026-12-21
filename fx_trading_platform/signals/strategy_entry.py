@@ -41,6 +41,8 @@ def executable_bracket(snapshot, direction, stop, target, risk, rules, evidence,
     if telemetry is not None:
         try:
             threshold = rules.spread_atr_fraction * vol
+            spread_check_passed = (isfinite(bid) and isfinite(ask) and bid > 0 and ask > 0
+                                   and vol > 0 and 0 <= spread <= threshold)
             outcome = ("negative_spread" if spread < 0 else "zero_spread" if spread == 0
                        else "above_threshold" if spread > threshold else "pass")
             event = {
@@ -61,6 +63,7 @@ def executable_bracket(snapshot, direction, stop, target, risk, rules, evidence,
                                                  and evidence.get("entry_atr_closed_candle_offset") is not None),
                 "fraction": rules.spread_atr_fraction, "threshold_price": threshold,
                 "spread_to_atr": spread / vol if vol else None, "outcome": outcome,
+                "spread_check_passed": spread_check_passed,
                 "market_session": telemetry.get("market_session"),
                 "prior_checks": telemetry.get("prior_checks", {}),
             }
@@ -68,7 +71,9 @@ def executable_bracket(snapshot, direction, stop, target, risk, rules, evidence,
         except Exception:
             # Diagnostics must never change a bracket result or prevent its evaluation.
             pass
-    if not 0 < spread <= rules.spread_atr_fraction * vol:
+    if not (isfinite(bid) and isfinite(ask) and bid > 0 and ask > 0
+            and vol > 0
+            and 0 <= spread <= rules.spread_atr_fraction * vol):
         return entry, 0., "Spread exceeds strategy volatility allowance"
     try:
         if not stop or not target or not isfinite(stop) or not isfinite(target):

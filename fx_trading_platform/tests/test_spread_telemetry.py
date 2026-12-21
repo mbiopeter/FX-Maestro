@@ -39,7 +39,7 @@ class _Spec:
 
 def _check(caplog, *, canonical="EURUSD", broker="EURUSD.a", bid=1.1, ask=1.1002,
            digits=5, point=.00001, tick_size=.00001, stale=False, evidence=None,
-           fraction=.2, prior_checks=None):
+           fraction=.2, prior_checks=None, commission=0.):
     caplog.set_level(logging.INFO, logger="fx_trading_platform.signals.spread")
     spread = ask - bid
     snapshot = SimpleNamespace(
@@ -52,7 +52,7 @@ def _check(caplog, *, canonical="EURUSD", broker="EURUSD.a", bid=1.1, ask=1.1002
     supplied = {"entry_atr": .001, "holding_days": 0}
     supplied.update(evidence or {})
     result = executable_bracket(
-        snapshot, "BUY", 1.099, 1.102, SimpleNamespace(commission_per_lot=0., stop_slippage_points=0.),
+        snapshot, "BUY", 1.099, 1.102, SimpleNamespace(commission_per_lot=commission, stop_slippage_points=0.),
         rules, supplied, 1.0,
         telemetry={"evaluation_id": "eval-1", "scan_id": "scan-1", "strategy": "ma_trend",
                    "strategy_timeframe": "M15", "evaluation_timestamp": "2026-12-21T00:00:01Z",
@@ -75,12 +75,29 @@ def test_threshold_boundary_and_above_preserve_bracket_decision(caplog, ask, out
         assert result[2] != "Spread exceeds strategy volatility allowance"
 
 
-@pytest.mark.parametrize("ask,outcome", [(1.1, "zero_spread"), (1.0999, "negative_spread")])
-def test_zero_and_negative_raw_spread_are_distinguished(caplog, ask, outcome):
-    _, event = _check(caplog, ask=ask)
+@pytest.mark.parametrize("ask,outcome,passed", [
+    (1.1, "zero_spread", True), (1.0999, "negative_spread", False),
+])
+def test_zero_and_negative_raw_spread_are_distinguished(caplog, ask, outcome, passed):
+    result, event = _check(caplog, ask=ask)
     assert event["outcome"] == outcome
     assert event["raw_spread_price"] == pytest.approx(ask - 1.1)
     assert event["snapshot_spread_price"] == 0.0
+    assert event["spread_check_passed"] is passed
+    assert (result[2] == "Spread exceeds strategy volatility allowance") is (not passed)
+
+
+def test_zero_spread_with_invalid_zero_price_is_rejected(caplog):
+    result, event = _check(caplog, bid=0.0, ask=0.0)
+    assert event["outcome"] == "zero_spread"
+    assert event["spread_check_passed"] is False
+    assert result[2] == "Spread exceeds strategy volatility allowance"
+
+
+def test_zero_spread_still_obeys_reward_to_execution_cost_guard(caplog):
+    result, event = _check(caplog, ask=1.1, commission=1000.)
+    assert event["spread_check_passed"] is True
+    assert result[2] == "Projected reward is too small relative to execution costs"
 
 
 @pytest.mark.parametrize("canonical,broker,bid,ask,digits,point,tick", [
