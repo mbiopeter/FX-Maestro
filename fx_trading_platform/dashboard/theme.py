@@ -186,12 +186,11 @@ SHELL_CSS = """
     }
     .terminal-ticker {
         anchor-name: --terminal-ticker;
-        overflow-x: auto; border-block: 1px solid var(--line);
+        overflow: hidden; border-block: 1px solid var(--line);
         background: var(--panel, Canvas); font: .77rem var(--mono, monospace); color: var(--ink, CanvasText);
     }
-    .ticker-track { animation: none; display: flex; width: max-content; }
+    .ticker-track { animation: ticker-slide 85s linear infinite; display: flex; width: max-content; }
     .ticker-track > div { display: flex; }
-    .ticker-track > [aria-hidden="true"] { display: none; }
     .ticker-track span { padding: .29rem .72rem; white-space: nowrap; border-right: 1px solid var(--line); }
     .ticker-track .ticker-strength b { color: var(--cyan); }
     .ticker-track b { color: var(--gold); margin-right: .35rem; }
