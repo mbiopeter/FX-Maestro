@@ -15,6 +15,7 @@ from fx_trading_platform.strategies import ALL_STRATEGIES
 ZONE = ZoneInfo("Africa/Nairobi")
 STRATEGIES = {strategy.name: strategy.title for strategy in ALL_STRATEGIES}
 LABELS = {
+    "confirmation_tf": "Confirmation Timeframe", "entry_atr": "Entry ATR", "expected_net_rr": "Expected Net R:R",
     "sl": "Stop loss", "tp": "Take profit", "sl_price": "Stop loss", "tp_price": "Target",
     "tp1_price": "First target", "risk_reward": "Reward / risk", "strategy_name": "Strategy",
     "open_risk_pct": "Open risk (%)", "volume": "Volume (lots)", "r_multiple": "Realized R",
@@ -31,8 +32,11 @@ LABELS = {
 }
 ACRONYMS = set("id mt5 pnl atr rsi adx macd ema sma sl tp mfe mae utc r fx api vwap h1 h4 d1 m1 m5 m15 m30".split())
 TONES = {
-    "up": {"BUY", "LONG / BUY", "BULLISH", "APPROVED", "ELIGIBLE", "ACTIVE", "HEALTHY", "STRENGTHENING", "ONLINE", "SUCCESS", "SUCCESSFUL", "PASSED"},
-    "down": {"SELL", "SHORT / SELL", "BEARISH", "REJECT", "REJECTED", "INVALIDATED", "FAILED", "OFFLINE"},
+    "buy": {"BUY", "LONG / BUY", "BULLISH"},
+    "sell": {"SELL", "SHORT / SELL", "BEARISH"},
+    "info": {"INFO", "INFORMATION"},
+    "up": {"APPROVED", "ELIGIBLE", "ACTIVE", "HEALTHY", "STRENGTHENING", "ONLINE", "SUCCESS", "SUCCESSFUL", "PASSED", "RUNNING", "CONNECTED"},
+    "down": {"REJECT", "REJECTED", "INVALIDATED", "FAILED", "OFFLINE", "DISCONNECTED"},
     "critical": {"CRITICAL", "ERROR", "FATAL"},
     "warn": {"WARNING", "DETERIORATING", "STALE QUOTE", "WEAKENING", "PENDING", "UNCERTAIN", "BLOCKED"},
     "demo": {"WAIT", "COMPLETED", "FILLED", "CLOSED", "NEUTRAL"},
@@ -173,7 +177,10 @@ def details(value, key=""):
         items = "".join(f"<li>{details(item, key)}</li>" for item in value)
         return f'<ul class="evidence-list">{items}</ul>' if items else "None recorded"
     rendered = text(value, key)
-    return status(rendered)
+    html = status(rendered)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return f'<span class="fx-number" tabindex="0">{html}</span>'
+    return html
 
 
 def status(value):
@@ -186,28 +193,28 @@ def status(value):
 
 def card(title, value):
     """One named information panel using the shared nested-data renderer."""
-    return f'<section class="fx-card"><h4>{escape(label(title))}</h4>{details(value)}</section>'
+    return f'<section class="fx-card"><div class="fx-card-title" role="heading" aria-level="4">{escape(label(title))}</div>{details(value)}</section>'
 
 
 def alert(title, value, *, severity="warning"):
     """Dedicated, non-interrupting alert with a visible severity label."""
     tone = {"warning": "warn", "critical": "critical", "error": "critical",
-            "success": "up", "info": "demo"}.get(severity, "warn")
+            "success": "up", "info": "info"}.get(severity, "warn")
     heading = label(title) if str(title).lower().rstrip("s") == severity else f"{label(severity)} · {label(title)}"
     return (f'<section class="fx-alert status-{tone}" role="note">'
-            f'<h4>{escape(heading)}</h4>'
+            f'<div class="fx-card-title" role="heading" aria-level="4">{escape(heading)}</div>'
             f'<div class="fx-alert-body">{details(value)}</div></section>')
 
 
-def metrics(items):
+def metrics(items, title="Account overview"):
     """Responsive metric group. Values are supplied by the existing page logic."""
     cards = []
-    for title, value, hint, tone in items:
+    for metric_title, value, hint, tone in items:
         tone = tone if tone in {*TONES, "flat"} else "flat"
-        cards.append(f'<div class="fx-metric"><small>{escape(label(title))}</small>'
+        cards.append(f'<div class="fx-metric"><small>{escape(label(metric_title))}</small>'
                      f'<strong class="status-{tone}">{status(value)}</strong>'
                      f'<span>{escape(text(hint))}</span></div>')
-    return '<div class="fx-metric-grid">' + ''.join(cards) + '</div>'
+    return '<section class="fx-card"><div class="fx-card-title" role="heading" aria-level="4">' + escape(title) + '</div><div class="fx-metric-grid">' + ''.join(cards) + '</div></section>'
 
 
 def table(st, rows, **options):
@@ -245,3 +252,11 @@ def risk_comparison(st, current, changes):
                    "Current": display(key, getattr(current, key)),
                    "Proposed": display(key, value)} for key, value in changes.items()],
                  hide_index=True, width="stretch", height="content")
+
+
+def metric_section(st, title, items):
+    """Native Streamlit metrics with a shared section header and bordered parent."""
+    with st.container(border=True, gap="small"):
+        st.markdown(f"#### {title}")
+        for column, (name, value) in zip(st.columns(len(items)), items):
+            column.metric(name, value)

@@ -7,6 +7,7 @@ from statistics import mean
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
+from fx_trading_platform.dashboard.design_tokens import PALETTES, style_plot
 from fx_trading_platform.dashboard.presentation import local_time, record, table, text
 from fx_trading_platform.reporting.analytics import (
     SESSIONS, PerformanceAnalytics, PerformanceFilters, management_breakdown, periodic_returns,
@@ -14,10 +15,10 @@ from fx_trading_platform.reporting.analytics import (
 )
 
 UTC = timezone.utc
-POSITIVE = "#128879"
-NEGATIVE = "#ce5171"
-ACCENT = "#6c66ce"
-SECONDARY = "#7e899b"
+POSITIVE = PALETTES["dark"]["mint"]
+NEGATIVE = PALETTES["dark"]["rose"]
+ACCENT = PALETTES["dark"]["accent"]
+SECONDARY = PALETTES["dark"]["muted"]
 EMPTY = "—"
 SESSION_NAMES = {"LONDON_NY_OVERLAP": "London / New York overlap", "NEW_YORK": "New York"}
 
@@ -42,10 +43,12 @@ def _label(value):
 
 
 def _metric_grid(st, metrics):
-    with st.container(key="performance_metrics", horizontal=True, gap="small"):
-        for label, value, help_text in metrics:
-            with st.container(border=True, gap=None, width=190):
-                st.metric(label, value, help=help_text)
+    with st.container(border=True, gap="small"):
+        st.markdown("#### Performance metrics")
+        with st.container(key="performance_metrics", horizontal=True, gap="small"):
+            for label, value, help_text in metrics:
+                with st.container(border=False, gap=None, width="stretch"):
+                    st.metric(label, value, help=help_text)
 
 
 def _plot(st, figure, key, alt, *, height=305, money_axis=None):
@@ -56,6 +59,7 @@ def _plot(st, figure, key, alt, *, height=305, money_axis=None):
     if money_axis:
         figure.update_yaxes(title_text=money_axis, automargin=True)
     figure.update_xaxes(automargin=True)
+    style_plot(figure, st)
     st.plotly_chart(
         figure, key=f"performance_chart_{key}", width="stretch", alt=alt,
         config={"displaylogo": False, "responsive": True, "modeBarButtonsToRemove": ["lasso2d", "select2d"]},

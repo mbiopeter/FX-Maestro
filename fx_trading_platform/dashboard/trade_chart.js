@@ -15,41 +15,35 @@ const crosshairTime = nairobiFormat({
     hour: "2-digit", minute: "2-digit", hourCycle: "h23",
 });
 const layerOrder = [
-    ["position", "Long / short", "#50d49a"],
-    ["zones", "ICT / SMC zones", "#73a9e2"],
-    ["structure", "Support / resistance", "#ff2e93"],
-    ["trend", "Trend / EMAs", "#ad9ad4"],
-    ["volume", "Volume", "#87929d"],
+    ["position", "Long / short", terminalPalettes.dark.mint],
+    ["zones", "ICT / SMC zones", terminalPalettes.dark.cyan],
+    ["structure", "Support / resistance", terminalPalettes.dark.accent],
+    ["trend", "Trend / EMAs", terminalPalettes.dark.sell],
+    ["volume", "Volume", terminalPalettes.dark.muted],
 ];
 
 function appearance(dark) {
+    const p = terminalPalettes[dark ? "dark" : "light"];
     return {
-        layout: {
-            background: { type: "solid", color: dark ? "#101215" : "#ffffff" },
-            textColor: dark ? "#b6bec8" : "#394554",
-            fontFamily: "Consolas, monospace",
-            attributionLogo: true,
-        },
-        grid: {
-            vertLines: { color: dark ? "#252a31" : "#e8edf2" },
-            horzLines: { color: dark ? "#252a31" : "#e8edf2" },
-        },
+        layout: { background: { type: "solid", color: p.panel }, textColor: p.ink,
+                  fontFamily: terminalFont, attributionLogo: true },
+        grid: { vertLines: { color: p.line }, horzLines: { color: p.line } },
+        crosshair: { vertLine: { color: p.muted, labelBackgroundColor: p.header },
+                     horzLine: { color: p.muted, labelBackgroundColor: p.header } },
     };
 }
 
 function candleColors(dark) {
-    const upColor = dark ? "#50d49a" : "#16724e";
-    const downColor = dark ? "#ff6b76" : "#b42337";
+    const p = terminalPalettes[dark ? "dark" : "light"];
+    const upColor = p.mint, downColor = p.rose;
     return { upColor, wickUpColor: upColor, downColor, wickDownColor: downColor };
 }
 
-const lightOverlayColors = new Map([
-    ["#50d49a", "#16724e"], ["#ff6b76", "#b42337"], ["#ff2e93", "#a2125a"],
-    ["#73a9e2", "#245e91"], ["#ad9ad4", "#664d93"],
-]);
-
 function overlayColor(color, dark) {
-    return dark ? color : lightOverlayColors.get(color) ?? color;
+    const alias = terminalOverlayTokens[color];
+    if (alias) return terminalPalettes[dark ? "dark" : "light"][alias[0]] + alias[1];
+    const key = Object.keys(terminalPalettes.dark).find(key => terminalPalettes.dark[key] === color);
+    return key ? terminalPalettes[dark ? "dark" : "light"][key] : color;
 }
 
 function createState(node, tv, key, fallbackDark) {
@@ -72,7 +66,7 @@ function createState(node, tv, key, fallbackDark) {
         ...candleColors(dark), borderVisible: false,
     });
     const state = { key, dark, chart, candles, bars: [], visibility: new Map(), clearLayers: [], generation: 0 };
-    const onChange = event => updateAppearance(state, event.matches, tv);
+    const onChange = event => updateAppearance(state, state.selectedTheme ? state.selectedTheme === "dark" : event.matches, tv);
     preference?.addEventListener("change", onChange);
     state.dispose = () => {
         preference?.removeEventListener("change", onChange);
@@ -87,6 +81,7 @@ function updateAppearance(state, dark, tv) {
     state.chart.applyOptions(appearance(dark));
     state.candles.applyOptions(candleColors(dark));
     syncLayers(state, state.data, tv);
+    setupLegend(state.legend, state, state.data, tv);
 }
 
 function syncCandles(state, bars) {
@@ -103,7 +98,8 @@ function syncCandles(state, bars) {
     state.bars = bars;
 }
 
-function positionPrimitive(chart, candles, position) {
+function positionPrimitive(chart, candles, position, dark) {
+    const palette = terminalPalettes[dark ? "dark" : "light"];
     const start = position.start;
     const end = position.end;
     const prices = [position.entry, position.stop, position.target].filter(Number.isFinite);
@@ -117,8 +113,8 @@ function positionPrimitive(chart, candles, position) {
                     const entryY = candles.priceToCoordinate(position.entry);
                     if (x1 === null || x2 === null || entryY === null) return;
                     for (const [price, fill, border] of [
-                        [position.target, "rgba(80,212,154,.16)", "rgba(80,212,154,.65)"],
-                        [position.stop, "rgba(255,107,118,.15)", "rgba(255,107,118,.65)"],
+                        [position.target, palette.mint + "29", palette.mint + "a6"],
+                        [position.stop, palette.rose + "26", palette.rose + "a6"],
                     ]) {
                         if (!Number.isFinite(price)) continue;
                         const y = candles.priceToCoordinate(price);
@@ -155,9 +151,10 @@ function syncLayers(state, data, tv) {
 
     if (visible("zones") && data.candles.length > 1) {
         for (const zone of data.zones) {
+            const fill = overlayColor(zone.fill, state.dark);
             const band = chart.addSeries(tv.BaselineSeries, {
                 baseValue: { type: "price", price: zone.bottom },
-                topFillColor1: zone.fill, topFillColor2: zone.fill, topLineColor: zone.fill, lineWidth: 1,
+                topFillColor1: fill, topFillColor2: fill, topLineColor: fill, lineWidth: 1,
                 lastValueVisible: false, priceLineVisible: false,
             });
             band.setSeriesOrder(0);
@@ -169,7 +166,7 @@ function syncLayers(state, data, tv) {
         }
     }
     if (visible("position") && data.position) {
-        const primitive = positionPrimitive(chart, candles, data.position);
+        const primitive = positionPrimitive(chart, candles, data.position, state.dark);
         candles.attachPrimitive(primitive);
         state.clearLayers.push(() => candles.detachPrimitive(primitive));
     }
@@ -185,7 +182,7 @@ function syncLayers(state, data, tv) {
             priceLineVisible: false, lastValueVisible: false,
         });
         volume.priceScale().applyOptions({ scaleMargins: { top: .84, bottom: 0 } });
-        volume.setData(data.volumes);
+        volume.setData(data.volumes.map(bar => ({ ...bar, color: overlayColor(bar.color, state.dark) })));
         state.clearLayers.push(() => chart.removeSeries(volume));
     }
     if (visible("trend")) {
@@ -214,7 +211,7 @@ function setupLegend(legend, state, data, tv) {
     if (data.zones.length) available.add("zones");
     if (data.emas.length) available.add("trend");
     if (data.volumes.length) available.add("volume");
-    const signature = [...available].sort().join();
+    const signature = [state.dark, ...[...available].sort()].join();
     if (state.legend === legend && state.legendSignature === signature) return;
     state.legend = legend;
     state.legendSignature = signature;
@@ -238,7 +235,7 @@ function setupLegend(legend, state, data, tv) {
             toggle.setAttribute("aria-pressed", String(show));
             syncLayers(state, state.data, tv);
         });
-        toggle.style.setProperty("--layer-color", color);
+        toggle.style.setProperty("--layer-color", overlayColor(color, state.dark));
         toggle.setAttribute("aria-pressed", String(state.visibility.get(name) !== false));
         toggles.set(name, toggle);
     }
@@ -263,6 +260,8 @@ export default function render({ parentElement, data, key }) {
     }
     const generation = ++state.generation;
     state.data = data;
+    state.selectedTheme = data.theme;
+    if (data.theme) updateAppearance(state, data.theme === "dark", tv);
     if (state.precision !== data.precision) {
         state.precision = data.precision;
         state.candles.applyOptions({

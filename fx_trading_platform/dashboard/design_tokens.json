@@ -1,0 +1,65 @@
+{
+  "font": "\"JetBrains Mono\", \"IBM Plex Mono\", \"Cascadia Code\", Consolas, \"Liberation Mono\", monospace",
+  "palettes": {
+    "dark": {
+      "bg": "#0B0E0C",
+      "panel": "#111610",
+      "card": "#171D16",
+      "header": "#252E21",
+      "line": "#414D3D",
+      "ink": "#E8EBDC",
+      "muted": "#9CA795",
+      "accent": "#8BE66B",
+      "mint": "#72D572",
+      "rose": "#F87171",
+      "warning": "#F5C451",
+      "cyan": "#7CB8E8",
+      "sell": "#D6ADF0"
+    },
+    "light": {
+      "bg": "#F4F5F0",
+      "panel": "#FFFFFF",
+      "card": "#EDF0E9",
+      "header": "#DDE5D8",
+      "line": "#B5BFB0",
+      "ink": "#1B2418",
+      "muted": "#596453",
+      "accent": "#2D6E23",
+      "mint": "#216C30",
+      "rose": "#B91C1C",
+      "warning": "#835900",
+      "cyan": "#245D9C",
+      "sell": "#754296"
+    }
+  },
+  "overlayTokens": {
+    "#7d8795": [
+      "muted",
+      ""
+    ],
+    "#facc15": [
+      "warning",
+      ""
+    ],
+    "#73a9e2": [
+      "cyan",
+      ""
+    ],
+    "rgba(16,185,129,.14)": [
+      "mint",
+      "24"
+    ],
+    "rgba(239,68,68,.14)": [
+      "rose",
+      "24"
+    ],
+    "rgba(56,189,248,.12)": [
+      "cyan",
+      "1f"
+    ],
+    "rgba(244,63,94,.12)": [
+      "sell",
+      "1f"
+    ]
+  }
+}

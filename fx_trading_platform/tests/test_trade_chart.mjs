@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-const source = await readFile(new URL("../dashboard/trade_chart.js", import.meta.url));
+const tokens = JSON.parse(await readFile(new URL("../dashboard/design_tokens.json", import.meta.url), "utf8"));
+const rawSource = await readFile(new URL("../dashboard/trade_chart.js", import.meta.url));
+const source = Buffer.from(`const terminalPalettes = ${JSON.stringify(tokens.palettes)}; const terminalFont = ${JSON.stringify(tokens.font)}; const terminalOverlayTokens = ${JSON.stringify(tokens.overlayTokens)};\n${rawSource}`);
 const { default: render } = await import(`data:text/javascript;base64,${source.toString("base64")}`);
 
 test("live refresh updates one canvas and only unmount disposes it", async () => {
@@ -84,11 +86,11 @@ test("the system appearance recolors the same chart and removes its listener on 
         key: "appearance",
         data: { candles: [], height: 420, precision: 5, dark: true, zones: [], levels: [], markers: [], emas: [], volumes: [] },
     });
-    assert.equal(layouts[0].background.color, "#ffffff");
-    assert.equal(candleOptions[0].upColor, "#16724e");
+    assert.equal(layouts[0].background.color, tokens.palettes.light.panel);
+    assert.equal(candleOptions[0].upColor, tokens.palettes.light.mint);
     listener({ matches: true });
     listener({ matches: false });
-    assert.deepEqual(layouts.map(layout => layout.background.color), ["#ffffff", "#101215", "#ffffff"]);
+    assert.deepEqual(layouts.map(layout => layout.background.color), [tokens.palettes.light.panel, tokens.palettes.dark.panel, tokens.palettes.light.panel]);
     assert.equal(mounts, 1);
     assert.equal(disposals, 0);
     node.isConnected = false;
@@ -124,7 +126,7 @@ test("a short position shades reward below the fill and risk above it", () => {
     };
     primitive.paneViews()[0].renderer().draw({ useMediaCoordinateSpace: draw => draw({ context }) });
     assert.deepEqual(rectangles, [
-        ["rgba(80,212,154,.16)", 500, 50],
-        ["rgba(255,107,118,.15)", 450, 50],
+        [tokens.palettes.dark.mint + "29", 500, 50],
+        [tokens.palettes.dark.rose + "26", 450, 50],
     ]);
 });

@@ -4,7 +4,7 @@ from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from typing import Any
 
-from fx_trading_platform.dashboard.presentation import details, local_time, record, table, text, timestamp
+from fx_trading_platform.dashboard.presentation import details, local_time, record, table, text, timestamp, metric_section
 from fx_trading_platform.reporting import PerformanceAnalytics
 from fx_trading_platform.application.orchestrator import TradingOrchestrator
 from fx_trading_platform.financial_engineering.experience import EXECUTION_MODES, learn_setups, policy_version
@@ -38,6 +38,7 @@ def render_market_intelligence(st: Any, orch: TradingOrchestrator) -> None:
     report = reports[symbol]
     regime, narrative, macro = (report[key] for key in ("regime", "narrative", "macro"))
     with st.container(border=True, gap="small"):
+        st.markdown("#### Market assessment")
         columns = st.columns(4)
         for column, label, value in zip(
             columns, ("Regime", "Advisory recommendation", "Signal decision", "Signal score"),
@@ -244,11 +245,11 @@ def render_thesis_health(st: Any, orch: TradingOrchestrator) -> None:
                 f'current policy {text(shadow["baseline"]["action"])} · candidate {text(shadow["candidate"]["action"])}. '
                 f'{text(shadow["expectation"])}. {text(shadow["candidate"]["reason"])}.'
             )
-        summary = st.columns(3)
-        summary[0].metric("Health", thesis.get("state", "Unavailable").title())
-        summary[1].metric("Evidence confidence", f'{thesis["confidence"]}/100' if thesis.get("confidence") is not None else "—")
-        summary[2].metric("Proposed action", decision.get("action", "Awaiting assessment").replace("_", " ").title())
-        st.caption(f'Last observation · {position["observed_at"]}')
+        metric_section(st, "Position assessment", [
+            ("Health", thesis.get("state", "Unavailable").title()),
+            ("Evidence confidence", f'{thesis["confidence"]}/100' if thesis.get("confidence") is not None else "—"),
+            ("Proposed action", decision.get("action", "Awaiting assessment").replace("_", " ").title()),
+        ])
         if decision and observed:
             st.write(text(decision.get("reason")))
             st.markdown(details({"Current R": text(decision.get("current_r"), "current_r"),

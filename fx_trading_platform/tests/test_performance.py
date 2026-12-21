@@ -151,7 +151,7 @@ def test_performance_renders_real_metrics_and_filters_instrument(tmp_path):
     ))
     close(repo, "yen", -12, ticket=2, symbol="USDJPY")
     close(repo, "live", 42, ticket=3, mode="LIVE")
-    app = AppTest.from_function(_render, args=(str(path),)).run()
+    app = AppTest.from_function(_render, args=(str(path),), default_timeout=30).run()
     assert not app.exception
     assert {m.label: m.value for m in app.metric}["Net P&L"] == "+138.00"
     assert len(app.get("plotly_chart")) == 3

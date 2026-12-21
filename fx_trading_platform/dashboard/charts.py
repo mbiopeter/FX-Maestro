@@ -4,14 +4,17 @@ from contextlib import contextmanager
 from functools import lru_cache
 from datetime import timedelta
 from pathlib import Path
+import json
+
+from fx_trading_platform.dashboard.design_tokens import PALETTES, FONT, TOKEN_CSS, OVERLAY_TOKENS
 
 import pandas as pd
 
 from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
 
-BUY = "#50d49a"
-SELL = "#ff6b76"
-ACCENT = "#ff2e93"
+BUY = PALETTES["dark"]["mint"]
+SELL = PALETTES["dark"]["rose"]
+ACCENT = PALETTES["dark"]["accent"]
 PRICE_HISTORY = timedelta(days=90)
 
 
@@ -82,7 +85,7 @@ def chart_data(
     analyzed = ordered if pd.isna(start) else ordered.loc[ordered["timestamp"] >= start]
     emas = []
     if analysis is not None:
-        for span, color in ((20, "#73a9e2"), (50, ACCENT), (200, "#ad9ad4")):
+        for span, color in ((20, PALETTES["dark"]["cyan"]), (50, ACCENT), (200, PALETTES["dark"]["sell"])):
             values = analyzed["close"].ewm(span=span, adjust=False).mean()
             emas.append({
                 "title": f"EMA {span}", "color": color,
@@ -123,7 +126,7 @@ def chart_data(
     volumes = []
     if analysis is not None and volume_column in ordered:
         volumes = [
-            {"time": candle["time"], "value": value, "color": "#325345" if candle["close"] >= candle["open"] else "#673e47"}
+            {"time": candle["time"], "value": value, "color": BUY if candle["close"] >= candle["open"] else SELL}
             for candle, value in zip(candles, ordered[volume_column].fillna(0))
         ]
     prices = [candle[field] for candle in candles for field in ("open", "high", "low", "close")]
@@ -147,13 +150,14 @@ def _chart_component():
         "fx_lightweight_chart",
         html='<div class="chart-layers" role="group" aria-label="Chart layers and zoom" hidden></div>'
              '<div class="price-chart" aria-label="Financial candlestick chart"></div>',
-        css="""
+        css=TOKEN_CSS.replace(":root", ":host") + """
+            :host { color-scheme: inherit; }
             .price-chart { width: 100%; position: relative; }
             .chart-layers:not([hidden]) { display: flex; flex-wrap: wrap; gap: .35rem; padding-block: .25rem .55rem; }
             .chart-layers button {
-                background: transparent; color: var(--st-text-color, CanvasText);
-                border: 1px solid #68717e; border-radius: 0; padding: .3rem .6rem;
-                font: 600 .75rem system-ui; cursor: pointer;
+                background: transparent; color: var(--ink);
+                border: 1px solid var(--line); border-radius: 0; padding: .3rem .6rem;
+                font: 600 .75rem var(--mono); cursor: pointer;
             }
             .chart-layers button[aria-pressed="true"] { border-color: var(--layer-color); }
             .chart-layers button[aria-pressed]::before {
@@ -162,7 +166,7 @@ def _chart_component():
             }
             .chart-layers button[aria-pressed="false"]::before { opacity: .3; }
         """,
-        js=library + "\n" + module,
+        js=library + "\nconst terminalPalettes = " + json.dumps(PALETTES) + ";\nconst terminalFont = " + json.dumps(FONT) + ";\nconst terminalOverlayTokens = " + json.dumps(OVERLAY_TOKENS) + ";\n" + module,
     )
 
 
@@ -174,6 +178,7 @@ def render_price_chart(bars: pd.DataFrame, *, key: str, height: int, dark: bool 
                       analysis=analysis, show_layers=show_layers)
     import streamlit as st
 
+    data["theme"] = st.context.theme.type
     if panel:
         with chart_panel(st, key):
             _chart_component()(data=data, key=key, height="content")
@@ -205,7 +210,7 @@ def _tradingview_component():
                 const error = parentElement.querySelector('.fx-tradingview-error');
                 const preference = window.matchMedia('(prefers-color-scheme: dark)');
                 function syncTheme() {
-                    const theme = preference.matches ? 'dark' : 'light';
+                    const theme = data.theme ?? (preference.matches ? 'dark' : 'light');
                     const signature = JSON.stringify([data, theme]);
                     if (viewport.dataset.signature === signature) return;
                     viewport.dataset.signature = signature;
@@ -244,8 +249,10 @@ def _tradingview_component():
 def render_tradingview_chart(symbol: str, timeframe: str) -> None:
     intervals = {"M1": "1", "M5": "5", "M15": "15", "M30": "30",
                  "H1": "60", "H4": "240", "D1": "D"}
+    import streamlit as st
+
     _tradingview_component()(
-        data={"symbol": f"FX_IDC:{symbol}", "interval": intervals[timeframe]},
+        data={"symbol": f"FX_IDC:{symbol}", "interval": intervals[timeframe], "theme": st.context.theme.type},
         key="workspace_tradingview", height="content",
     )
 

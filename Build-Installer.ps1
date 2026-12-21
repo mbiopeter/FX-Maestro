@@ -108,9 +108,10 @@ $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $brand = Join-Path $root 'fx_trading_platform\dashboard\assets'
 $appIcon = Join-Path $brand 'fx-maestro.ico'
 Copy-Item -LiteralPath (Join-Path $brand 'fx-maestro.png') -Destination $desktop
+Copy-Item -LiteralPath (Join-Path $root 'fx_trading_platform\dashboard\design_tokens.json') -Destination $desktop
 Invoke-Tool $compiler @('/nologo', '/target:winexe', '/platform:x64',
     "/out:$desktop\FX-Maestro.exe", "/win32icon:$appIcon", "/reference:$core", "/reference:$forms",
-    '/reference:System.Net.Http.dll', '/reference:System.ServiceProcess.dll',
+    '/reference:System.Net.Http.dll', '/reference:System.ServiceProcess.dll', '/reference:System.Web.Extensions.dll',
     (Join-Path $packaging 'Desktop.cs'), (Join-Path $packaging 'StartupScreen.cs'))
 
 $wrapper = Get-BuildDownload 'https://github.com/winsw/winsw/releases/download/v2.12.0/WinSW-x64.exe' 'WinSW-2.12.0-x64.exe'

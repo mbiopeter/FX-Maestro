@@ -1,20 +1,16 @@
-﻿using System;
-using System.Diagnostics;
+using System;
+using System.Collections.Generic;
 using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.IO;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 internal sealed class StartupScreen : Control
 {
-    private static readonly Color Ink = Color.FromArgb(234, 243, 255);
-    private static readonly Color Muted = Color.FromArgb(161, 181, 201);
-    private static readonly Color Mint = Color.FromArgb(101, 230, 189);
-    private static readonly Color Rose = Color.FromArgb(243, 132, 157);
+    private static readonly Dictionary<string, object> Tokens = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(
+        File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "design_tokens.json")));
     private static readonly string[] Stages = { "Market data", "Signal analysis", "Risk checks", "Trade monitoring" };
-    private static readonly int[] Prices = { 38, 45, 42, 55, 63, 51, 58, 72, 68, 83, 77, 90, 86, 98 };
-    private readonly Stopwatch clock = Stopwatch.StartNew();
-    private readonly Timer frames = new Timer { Interval = 33 };
     private readonly Image logo = Image.FromFile(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "fx-maestro.png"));
     private string title;
     private string detail;
@@ -22,31 +18,49 @@ internal sealed class StartupScreen : Control
     internal StartupScreen()
     {
         AccessibleName = "FX-Maestro startup";
-        BackColor = Color.FromArgb(9, 17, 31);
         DoubleBuffered = true;
         ResizeRedraw = true;
-        frames.Tick += (sender, args) => Invalidate();
-        VisibleChanged += (sender, args) => UpdateAnimation();
+        ApplyAppearance();
+        SystemEvents.UserPreferenceChanged += AppearanceChanged;
+    }
+
+    private static Color ThemeColor(string token)
+    {
+        bool light = false;
+        using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
+            light = key != null && Convert.ToInt32(key.GetValue("AppsUseLightTheme", 0)) == 1;
+        var palettes = (Dictionary<string, object>)Tokens["palettes"];
+        var palette = (Dictionary<string, object>)palettes[light ? "light" : "dark"];
+        if (SystemInformation.HighContrast)
+            return token == "ink" || token == "muted" || token == "line" ? SystemColors.WindowText : SystemColors.Window;
+        return ColorTranslator.FromHtml((string)palette[token]);
+    }
+
+    private void AppearanceChanged(object sender, UserPreferenceChangedEventArgs args)
+    {
+        if (IsHandleCreated && !IsDisposed)
+            BeginInvoke((Action)ApplyAppearance);
+    }
+
+    private void ApplyAppearance()
+    {
+        BackColor = ThemeColor("bg");
+        ForeColor = ThemeColor("ink");
+        Invalidate();
     }
 
     internal void ShowMessage(string message, string description)
     {
         title = message;
         detail = description;
-        UpdateAnimation();
+        AccessibleDescription = message + ". " + description;
+        Invalidate();
     }
 
     internal void ShowAnimation()
     {
-        if (title == null && frames.Enabled)
-            return;
         title = detail = null;
-        UpdateAnimation();
-    }
-
-    private void UpdateAnimation()
-    {
-        frames.Enabled = Visible && title == null && SystemInformation.IsMenuAnimationEnabled;
+        AccessibleDescription = "Opening FX-Maestro. Illustrated trading workflow.";
         Invalidate();
     }
 
@@ -54,70 +68,58 @@ internal sealed class StartupScreen : Control
     {
         base.OnPaint(args);
         var graphics = args.Graphics;
-        graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
-
-        int width = Math.Min(620, ClientSize.Width - 54);
-        int top = Math.Max(12, (ClientSize.Height - 400) / 2);
+        int width = Math.Min(720, ClientSize.Width - 40);
         int left = (ClientSize.Width - width) / 2;
-        if (width <= 0)
-            return;
-
-        graphics.DrawImage(logo, (ClientSize.Width - 60) / 2, top, 60, 60);
-        DrawText(graphics, title ?? "Opening FX-Maestro", new Rectangle(left, top + 70, width, 37), 22, Ink, true);
-        DrawText(graphics, detail ?? "Illustrated trading workflow",
-            new Rectangle(left, top + 112, width, 48), 11, Muted, false);
-
-        var chart = new Rectangle(left, top + 172, width, 155);
-        using (var background = new SolidBrush(Color.FromArgb(15, 27, 46)))
-        using (var grid = new Pen(Color.FromArgb(36, 54, 75)))
+        int top = Math.Max(16, (ClientSize.Height - 320) / 2);
+        if (width <= 0) return;
+        graphics.DrawImage(logo, left, top, 48, 48);
+        DrawText(graphics, "FX-MAESTRO", new Rectangle(left + 60, top, width - 60, 48), 19, ThemeColor("ink"), true);
+        var panel = new Rectangle(left, top + 68, width, 142);
+        using (var fill = new SolidBrush(ThemeColor("panel")))
+        using (var header = new SolidBrush(ThemeColor("header")))
+        using (var border = new Pen(ThemeColor("line")))
         {
-            graphics.FillRectangle(background, chart);
-            for (int row = 1; row < 5; row++)
-                graphics.DrawLine(grid, chart.Left, chart.Top + row * 31, chart.Right, chart.Top + row * 31);
-        }
-
-        double seconds = frames.Enabled ? clock.Elapsed.TotalSeconds : 2.0;
-        float spacing = (width - 32f) / Prices.Length;
-        int active = Math.Min(Prices.Length - 1, (int)(seconds % 8 * 2.4));
-        for (int index = 1; index < Prices.Length; index++)
-        {
-            float x = chart.Left + 14 + index * spacing;
-            int open = chart.Bottom - 16 - Prices[index - 1];
-            int close = chart.Bottom - 16 - Prices[index];
-            Color color = Prices[index] >= Prices[index - 1] ? Mint : Rose;
-            color = Color.FromArgb(index <= active ? 255 : 48, color);
-            using (var wick = new Pen(color, 2))
-            using (var body = new SolidBrush(color))
+            graphics.FillRectangle(fill, panel);
+            graphics.FillRectangle(header, new Rectangle(panel.Left, panel.Top, panel.Width, 46));
+            graphics.DrawRectangle(border, panel);
+            graphics.DrawLine(border, panel.Left, panel.Top + 46, panel.Right, panel.Top + 46);
+            DrawText(graphics, (title ?? "Opening FX-Maestro").ToUpperInvariant(),
+                new Rectangle(left + 14, panel.Top + 5, width - 28, 36), 12, ThemeColor("ink"), true);
+            DrawText(graphics, detail ?? "Illustrated trading workflow. Waiting for the dashboard to become available.",
+                new Rectangle(left + 14, panel.Top + 58, width - 28, 70), 11, ThemeColor("muted"), false);
+            int columns = width >= 600 ? 4 : 2;
+            for (int index = 0; index < Stages.Length; index++)
             {
-                graphics.DrawLine(wick, x, Math.Min(open, close) - 11, x, Math.Max(open, close) + 10);
-                graphics.FillRectangle(body, x - spacing / 5, Math.Min(open, close),
-                    spacing * .4f, Math.Max(3, Math.Abs(open - close)));
+                int cardWidth = (width - (columns - 1) * 10) / columns;
+                var card = new Rectangle(left + (index % columns) * (cardWidth + 10),
+                    panel.Bottom + 16 + (index / columns) * 66, cardWidth, 56);
+                using (var cardFill = new SolidBrush(ThemeColor("card")))
+                    graphics.FillRectangle(cardFill, card);
+                graphics.DrawRectangle(border, card);
+                DrawText(graphics, Stages[index], new Rectangle(card.Left + 12, card.Top + 8, card.Width - 24, 40),
+                    10, ThemeColor("muted"), false);
             }
-        }
-
-        int stage = (int)(seconds / 2) % Stages.Length;
-        for (int index = 0; index < Stages.Length; index++)
-        {
-            var label = new Rectangle(left + index * width / Stages.Length, chart.Bottom + 18, width / Stages.Length, 32);
-            DrawText(graphics, Stages[index], label, 10, index == stage ? Mint : Muted, index == stage);
         }
     }
 
     private static void DrawText(Graphics graphics, string text, Rectangle area, float size, Color color, bool bold)
     {
-        using (var font = new Font("Segoe UI", size, bold ? FontStyle.Bold : FontStyle.Regular))
+        string family = FontFamily.GenericMonospace.Name;
+        foreach (string candidate in ((string)Tokens["font"]).Split(','))
         {
-            TextRenderer.DrawText(graphics, text, font, area, color,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
+            string name = candidate.Trim().Trim('"');
+            if (Array.Exists(FontFamily.Families, installed => installed.Name == name)) { family = name; break; }
         }
+        using (var font = new Font(family, size, bold ? FontStyle.Bold : FontStyle.Regular))
+            TextRenderer.DrawText(graphics, text, font, area, color,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
     }
 
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
-            frames.Dispose();
+            SystemEvents.UserPreferenceChanged -= AppearanceChanged;
             logo.Dispose();
         }
         base.Dispose(disposing);

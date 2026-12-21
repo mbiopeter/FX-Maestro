@@ -21,7 +21,8 @@ from fx_trading_platform.strategies import ALL_STRATEGIES, DEFAULT_SELECTION
 from fx_trading_platform.dashboard.charts import (
     BUY, PRICE_HISTORY, SELL, chart_panel, historical_candles, live_candles, render_price_chart, render_tradingview_chart,
 )
-from fx_trading_platform.dashboard.presentation import details as _detail_fields, label, table, text, unpack, metrics, alert, card
+from fx_trading_platform.dashboard.design_tokens import PALETTES, TOKEN_CSS, style_plot, active_palette
+from fx_trading_platform.dashboard.presentation import details as _detail_fields, label, table, text, unpack, metrics, alert, card, metric_section
 from fx_trading_platform.dashboard.performance import render_performance
 from fx_trading_platform.dashboard.skeletons import loading_page
 from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
@@ -347,14 +348,16 @@ def _paged_table(
             column_config[name] = st.column_config.NumberColumn(label(name), format=pattern)
     table = visible.style
 
+    palette = active_palette(st)
+
     def decision_style(value: str) -> str:
-        color = {"BUY": BUY, "SELL": SELL, "REJECT": SELL, "WAIT": "#ff2e93"}.get(value)
+        color = {"BUY": palette["cyan"], "SELL": palette["sell"], "REJECT": palette["rose"], "WAIT": palette["warning"]}.get(value)
         return f"color: {color}; font-weight: 700" if color else ""
 
     def signed_style(value: float) -> str:
         if pd.isna(value) or value == 0:
             return ""
-        return f"color: {BUY if value > 0 else SELL}; font-weight: 650"
+        return f"color: {palette['mint'] if value > 0 else palette['rose']}; font-weight: 650"
 
     for column in ("Latest Signal", "decision", "direction"):
         if column in frame:
@@ -423,8 +426,8 @@ def _render_gold(st: Any, orch: TradingOrchestrator, metals: pd.DataFrame) -> No
         window = [times.iloc[-len(recent)], times.iloc[-1]] if len(recent) > 1 else None
         fig = go.Figure(go.Scatter(
             x=times, y=bars["close"], mode="lines",
-            line={"color": "#ff2e93", "width": 2}, fill="tozeroy",
-            fillcolor="rgba(255, 46, 147, .10)", hovertemplate="%{x|%d %b %H:%M EAT}<br>" + unit + " %{y:,.2f}<extra></extra>",
+            line={"color": PALETTES["dark"]["accent"], "width": 2}, fill="tozeroy",
+            fillcolor="rgba(0,0,0,0)", hovertemplate="%{x|%d %b %H:%M EAT}<br>" + unit + " %{y:,.2f}<extra></extra>",
         ))
         fig.update_layout(
             height=110, margin=dict(l=0, r=0, t=6, b=20),
@@ -433,15 +436,16 @@ def _render_gold(st: Any, orch: TradingOrchestrator, metals: pd.DataFrame) -> No
             xaxis={"range": window, "showgrid": False, "nticks": 4},
             yaxis={"range": [low - padding, high + padding], "side": "right", "nticks": 4},
         )
+        style_plot(fig, st)
         with chart_panel(st, "gold_overview") as expanded:
             st.plotly_chart(fig, width="stretch", height="stretch" if expanded else "content",
                             config={"displayModeBar": False})
     else:
         st.caption("Hourly chart history appears after a scan.")
-    c1, c2 = st.columns(2)
-    for column, label, key in ((c1, "Spread", "Spread"), (c2, "H1 ATR", "H1 ATR")):
-        value = quote[key]
-        column.metric(label, f"${value:.2f}" if pd.notna(value) else "—")
+    metric_section(st, "Gold market metrics", [
+        (name, f"${quote[key]:.2f}" if pd.notna(quote[key]) else "—")
+        for name, key in (("Spread", "Spread"), ("H1 ATR", "H1 ATR"))
+    ])
 
 
 def _market_chart(
@@ -643,7 +647,10 @@ def _page_signals(st: Any, orch: TradingOrchestrator) -> None:
             "Strategy": sel["strategy_name"], "Timeframe": sel["timeframe"],
             "Entry": sel["entry_price"], "Stop Loss": sel["sl_price"], "Target": sel["tp1_price"],
         }), unsafe_allow_html=True)
-        st.caption(text(sel["reason"]))
+        if sel["decision"] == "REJECT":
+            st.error(text(sel["reason"]))
+        else:
+            st.caption(text(sel["reason"]))
         evidence = _stored_details(sel.get("evidence_json"))
         if isinstance(evidence, dict):
             evidence = dict(evidence)
@@ -684,8 +691,9 @@ def _calendar_items(events: list[dict], news: list[dict]) -> list[dict]:
 
 
 
-def _calendar_table(days: list, items: list[dict]) -> str:
+def _calendar_table(days: list, items: list[dict], *, theme=None) -> str:
     """Build a semantic weekly table; event data is escaped before embedding."""
+    appearance = f":root {{ color-scheme: {theme}; }}" if theme in ("dark", "light") else ""
     headers = "".join(f'<th scope="col">{day:%a %d %b}</th>' for day in days)
     cells = []
     for hour in range(24):
@@ -704,24 +712,22 @@ def _calendar_table(days: list, items: list[dict]) -> str:
                     )
             row.append('<td>' + ''.join(entries) + '</td>')
         cells.append(''.join(row) + '</tr>')
-    return """<!doctype html><html><head><meta name="color-scheme" content="light dark"><style>
-        :root { color-scheme: light dark; font-family: "Segoe UI", sans-serif;
-            --bg: light-dark(#fff, #15181d); --text: light-dark(#182331, #ecedf0);
-            --line: light-dark(#d1d8e0, #343941); --button: light-dark(#f7f8fa, #252a30); }
+    return """<!doctype html><html><head><meta name="color-scheme" content="light dark"><style>""" + TOKEN_CSS + appearance + """
+        :root { font-family: var(--mono); --text: var(--ink); --button: var(--card); }
         * { box-sizing: border-box; border-radius: 0; }
         body { margin: 0; background: var(--bg); color: var(--text); }
         .scroll { height: 590px; overflow: auto; border: 1px solid var(--line); }
         table { border-collapse: collapse; table-layout: fixed; width: 100%; min-width: 850px; font-size: .8rem; }
         th, td { border: 1px solid var(--line); padding: .25rem; text-align: left; vertical-align: top; }
-        th:first-child { width: 5%; } thead th { position: sticky; top: 0; background: var(--bg); z-index: 1;
-            box-shadow: inset 0 -1px 0 var(--line); }
+        th:first-child { width: 5%; } thead th { position: sticky; top: 0; background: var(--header); z-index: 1;
+            border-bottom: 1px solid var(--line); }
         tbody tr { height: 2.7rem; } tbody th { font-weight: normal; white-space: nowrap; }
         .event { display: block; width: 100%; text-align: left; margin: 0 0 .2rem; padding: .25rem;
             background: var(--button); color: var(--text); border: 1px solid var(--line);
             overflow-wrap: anywhere; font: inherit; }
-        .event-high { background: light-dark(#ffdadd, #54272d); border-color: light-dark(#b42337, #ef7f89); }
-        .event-medium { background: light-dark(#fff0b3, #51431d); border-color: light-dark(#997000, #e1be59); }
-        .event-low { background: light-dark(#d4f1df, #1b4932); border-color: light-dark(#16724e, #70c993); }
+        .event-high { background: var(--card); border-color: var(--rose); }
+        .event-medium { background: var(--card); border-color: var(--warning); }
+        .event-low { background: var(--card); border-color: var(--mint); }
         .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     </style></head><body><div class="scroll"><table><thead><tr><th scope="col">EAT</th>""" + headers + """</tr></thead><tbody>""" + ''.join(cells) + """</tbody></table></div>
     </body></html>"""
@@ -747,7 +753,7 @@ def _render_intelligence_calendar(st: Any, events: list[dict], news: list[dict])
     start = selected - timedelta(days=selected.weekday())
     days = [start + timedelta(days=i) for i in range(7)]
     st.markdown(f"**{start:%d %b %Y} – {days[-1]:%d %b %Y}**")
-    components.html(_calendar_table(days, items), height=600, scrolling=False)
+    components.html(_calendar_table(days, items, theme=st.context.theme.type), height=600, scrolling=False)
 
 
 def _load_open_positions(orch: TradingOrchestrator) -> list[dict[str, Any]] | None:
