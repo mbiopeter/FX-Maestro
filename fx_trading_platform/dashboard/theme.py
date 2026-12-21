@@ -242,6 +242,7 @@ SHELL_CSS = """
     [data-testid="stButton"] button, [data-testid="stPopover"] button {
         min-height: 1.75rem; padding: .11rem .52rem;
     }
+    .st-key-overview_settlement_details { margin-top: .5rem; }
     .st-key-refresh_intelligence { margin-top: .25rem; }
     [data-testid="stColumn"] { min-width: 0; }
     .detail-fields {

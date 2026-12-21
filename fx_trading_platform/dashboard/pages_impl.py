@@ -514,7 +514,7 @@ def _page_overview(st: Any, orch: TradingOrchestrator, ov: dict[str, Any]) -> No
     settlements = getattr(orch.risk_manager, "settlements", None)
     diagnostics = getattr(getattr(orch, "_last_cycle", None), "diagnostics", None) or {}
     if settlements or diagnostics.get("screening"):
-        with st.expander("Settlement and scan details"):
+        with st.expander("Settlement and scan details", key="overview_settlement_details"):
             if settlements:
                 st.caption(f"Last reconciled broker history in {ov['account_currency']}. Outflows are negative.")
                 st.markdown(_detail_fields({
