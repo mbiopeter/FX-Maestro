@@ -517,10 +517,21 @@ class TradingRepository:
                 ),
             )
             if result.rowcount and broker_deals:
+                last = conn.execute("""SELECT e.observed_at,e.state,e.action,e.evidence_json
+                    FROM position_management_events e JOIN trades t USING(trade_id)
+                    WHERE e.trade_id=? AND julianday(e.observed_at)<=julianday(t.closed_at)
+                    AND json_valid(e.evidence_json) ORDER BY e.id DESC LIMIT 1""", (trade_id,)).fetchone()
+                completion = dict(state="COMPLETED", reason=close_reason, close_price=close_price,
+                                  realized_r=r_multiple, net=round(profit+commission+swap, 8),
+                                  profit=profit, commission=commission, swap=swap, deal_count=len(broker_deals))
+                if last:
+                    evidence = json.loads(last["evidence_json"])
+                    completion["last_assessment"] = dict(observed_at=last["observed_at"], state=last["state"],
+                        action=last["action"], reason=evidence.get("management", {}).get("reason"),
+                        thesis=evidence.get("thesis"))
                 conn.execute("""INSERT INTO financial_thesis_events (trade_id, observed_at, state, thesis_json)
-                    SELECT trade_id, ?, 'COMPLETED', ? FROM position_intelligence WHERE trade_id=?""",
-                    (closed_at or _utc_now_iso(), _to_json(dict(state="COMPLETED", reason=close_reason,
-                     close_price=close_price, realized_r=r_multiple, net=profit+commission+swap)), trade_id))
+                    SELECT trade_id, closed_at, 'COMPLETED', ? FROM trades WHERE trade_id=?""",
+                    (_to_json(completion), trade_id))
             return result.rowcount == 1
 
     def update_trade_live_state(
@@ -692,29 +703,44 @@ class TradingRepository:
                           max(CASE WHEN action='EXPAND_TARGET' THEN json_extract(request_json, '$.bar') END)
                    FROM position_management_intents WHERE trade_id=? AND status='CONFIRMED'""", (trade_id,),
             ).fetchone()
-        if row is None:
-            return None
-        return {"entry": json.loads(row["entry_json"]), "state": json.loads(row["state_json"]),
+            if row is None:
+                return None
+            state = json.loads(row["state_json"])
+            if state.get("health") == "INVALIDATED" and not state.get("first_invalidation"):
+                first = conn.execute("""SELECT observed_at, evidence_json FROM position_management_events
+                    WHERE trade_id=? AND state='INVALIDATED' AND observed_at<=? ORDER BY id LIMIT 1""",
+                    (trade_id, row["observed_at"])).fetchone()
+                if first:
+                    report = json.loads(first["evidence_json"])
+                    trigger = report.get("thesis") or {}
+                    if trigger.get("evidence") and trigger.get("level") is not None:
+                        state["first_invalidation"] = dict(level=trigger["level"], reason=trigger["evidence"][0],
+                            observed_at=first["observed_at"], bar=report.get("bar"))
+        return {"entry": json.loads(row["entry_json"]), "state": state,
                 "assessment": json.loads(row["assessment_json"]), "observed_at": row["observed_at"],
                 "target_adjustments": adjustments, "target_extensions": extensions,
                 "stop_advancements": advancements, "last_extension_bar": extension_bar or ""}
 
-    def save_position_assessment(self, trade_id: str, observed_at: str, state: dict, assessment: dict) -> None:
+    def save_position_assessment(self, trade_id: str, observed_at: str, state: dict, assessment: dict) -> bool:
         document = _to_json(assessment)
         assessment = json.loads(document)
         thesis = assessment["thesis"]
         health = thesis["state"] if thesis else "UNAVAILABLE"
         decision = assessment["management"]["action"]
         with self.connection() as conn:
-            row = conn.execute("SELECT assessment_json FROM position_intelligence WHERE trade_id = ?", (trade_id,)).fetchone()
+            row = conn.execute("SELECT assessment_json, observed_at FROM position_intelligence WHERE trade_id = ?", (trade_id,)).fetchone()
+            if not row or datetime.fromisoformat(observed_at) < datetime.fromisoformat(row["observed_at"]):
+                return False
             previous = json.loads(row[0]) if row else {}
             updated = conn.execute(
                 """UPDATE position_intelligence SET state_json=?, assessment_json=?, observed_at=?
-                   WHERE trade_id=? AND observed_at <= ?""",
-                (_to_json(state), document, observed_at, trade_id, observed_at),
+                   WHERE trade_id=? AND observed_at = ?
+                   AND EXISTS (SELECT 1 FROM trades WHERE trades.trade_id=position_intelligence.trade_id
+                               AND status='OPEN')""",
+                (_to_json(state), document, observed_at, trade_id, row["observed_at"]),
             )
             if not updated.rowcount:
-                return
+                return False
             previous_shadow = previous.get("references", {}).get("setup_thesis_shadow") or {}
             current_shadow = assessment.get("references", {}).get("setup_thesis_shadow") or {}
             def runner_vote(row):
@@ -728,10 +754,18 @@ class TradingRepository:
                 runner_vote(assessment), assessment["bar"], thesis, decision, current_shadow.get("closed_bar"),
                 current_shadow.get("candidate", {}).get("action"),
             ):
-                conn.execute(
-                    """INSERT INTO position_management_events (trade_id, observed_at, state, action, evidence_json)
-                       VALUES (?, ?, ?, ?, ?)""", (trade_id, observed_at, health, decision, document),
-                )
+                event = document
+            else:
+                # Preserve every poll without copying unchanged settings and full market snapshots.
+                sample = {key: assessment.get(key) for key in (
+                    "bar", "quote", "quote_at", "spread", "spread_limit", "stop", "target", "volume",
+                    "thesis", "management", "stagnating")}
+                sample["references"] = {"thesis_check": assessment.get("references", {}).get("thesis_check")}
+                event = _to_json(sample)
+            conn.execute(
+                """INSERT INTO position_management_events (trade_id, observed_at, state, action, evidence_json)
+                   VALUES (?, ?, ?, ?, ?)""", (trade_id, observed_at, health, decision, event),
+            )
             if thesis and (previous.get("thesis") or {}).get("state") != health:
                 prior = conn.execute(
                     "SELECT state FROM financial_thesis_events WHERE trade_id=? ORDER BY id DESC LIMIT 1", (trade_id,),
@@ -741,6 +775,8 @@ class TradingRepository:
                         """INSERT INTO financial_thesis_events (trade_id, observed_at, state, thesis_json)
                            VALUES (?, ?, ?, ?)""", (trade_id, observed_at, health, _to_json(thesis)),
                     )
+
+            return True
 
     def get_position_management_history(self, trade_id: str, limit: int = 50) -> tuple[list[dict], list[dict]]:
         with self.connection() as conn:

@@ -563,9 +563,9 @@ class TradingOrchestrator:
     ) -> CycleSummary:
         errors: list[str] = []
         started = perf_counter()
+        scan_id = "scan-" + ref_now.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
 
         if not self.mt5_client.ensure_connected():
-        scan_id = "scan-" + ref_now.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
             self.notifier.notify("MT5 Disconnected", "Halting new entries; preserving open positions", "CRITICAL")
             summary = CycleSummary(ref_now.strftime("%Y-%m-%dT%H:%M:%SZ"), False, 0, 0, 0, 0, 0, ["MT5 unavailable"])
             self._last_cycle = summary
@@ -715,9 +715,9 @@ class TradingOrchestrator:
         candidates = {}
         screened = set()
         screening = {}
+        spread_gate_contexts = {}
         held_symbols = {p.symbol for p in bot_pos}
         for sym in target_symbols:
-        spread_gate_contexts = {}
             service_positions()
             mapped = mapped_items.get(sym)
             if mapped is None:
@@ -746,8 +746,6 @@ class TradingOrchestrator:
                     screening[sym] = "position monitoring"
                     continue
                 definition = mapped.definition
-                legs = {definition.base_currency, definition.quote_currency}
-                if definition.is_metal:
                 absolute_limit = definition.max_spread_pips_or_points
                 absolute_value = snap.spread_pips_or_points
                 absolute_check = {
@@ -757,6 +755,8 @@ class TradingOrchestrator:
                     "outcome": "fail" if absolute_value > absolute_limit else "pass",
                     "quote_timestamp": snap.tick.time.isoformat(),
                 }
+                legs = {definition.base_currency, definition.quote_currency}
+                if definition.is_metal:
                     legs.add("USD")
                 missing = [leg for leg in sorted(legs) if leg not in fund_outlooks or not fund_outlooks[leg].has_data]
                 reason = None
@@ -896,9 +896,9 @@ class TradingOrchestrator:
             evaluate = partial(
                 self._evaluate_entry, mapped, strength_map=strength_map, fund_outlooks=fund_outlooks,
                 active_news=active_news, has_news=has_news, relative_strength=relative.get(sym, {}),
+                scan_id=scan_id, prior_spread_checks=spread_gate_contexts.get(sym, {}),
                 strategy_history=history_by_market.get((
                     sym, self.financial_director.structure.regimes.evaluate(mtf).primary, session_at(decision_at),
-                scan_id=scan_id, prior_spread_checks=spread_gate_contexts.get(sym, {}),
                 ), {}),
             )
             evaluation_latency_ms[sym] = round((decision_at-snap.tick.time).total_seconds()*1000)
@@ -1053,6 +1053,8 @@ class TradingOrchestrator:
                     )
                 except Exception:
                     logger.exception("Could not capture original position thesis for %s", sym)
+                if self.stream:
+                    self.stream.held = self.stream.held | {mapped.broker_symbol}
                 self.notifier.notify(
                     f"Trade Executed: {sig.canonical_symbol} {sig.direction}",
                     f"Ticket {outcome.ticket} | Vol {outcome.filled_volume} @ {outcome.executed_price}",
@@ -1176,12 +1178,12 @@ class TradingOrchestrator:
             relative_strength=relative_strength,
             risk_settings=self.settings.risk,
             strategy_history=strategy_history,
+            scan_id=scan_id,
+            prior_spread_checks=prior_spread_checks,
         )
         return sig, fund_ctx, gold_report, cs_diff, blackout
 
     def _revalidate_entry(self, mapped, evaluate, mode_lessons, original, snapshot, now):
-            scan_id=scan_id,
-            prior_spread_checks=prior_spread_checks,
         frames = self._entry_frames(mapped, now, refresh_entry=True)
         initial = self._latest_mtf[mapped.definition.canonical]
         setup = original.evidence.get("strategy_setup")
@@ -1296,14 +1298,15 @@ class TradingOrchestrator:
         )
 
     def _handle_position_closed(self, trade: dict) -> None:
+        net = trade["profit"] + trade["commission"] + trade["swap"]
         self.notifier.notify(
             f"Position Closed: {trade['symbol']}",
-            f"Ticket {trade.get('ticket')} | Profit {trade.get('profit'):+.2f} | R={trade.get('r_multiple')} ({trade.get('close_reason')})",
+            f"Ticket {trade.get('ticket')} | Net P/L {net:+.2f} | R={trade.get('r_multiple')} ({trade.get('close_reason')})",
             "INFO",
         )
         sym = trade["symbol"]
         sig = self._latest_signals.get(sym)
-        if sig is not None:
+        if sig is not None and sig.signal_id == trade.get("signal_id"):
             self._capture_lifecycle_chart(sig, trade["trade_id"], "POSITION_CLOSURE")
 
     def _persist_control_state(self) -> None:

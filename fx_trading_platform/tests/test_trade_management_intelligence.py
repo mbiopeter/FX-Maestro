@@ -413,3 +413,13 @@ def test_profit_time_ignores_disconnects_and_repeated_polls(inputs):
     evaluate(inputs, state, minute=20.1)
     evaluate(inputs, state, minute=45)
     assert state.profitable_seconds == state.observed_seconds == 6
+
+
+def test_latched_strategy_trigger_survives_recovery_and_restart(inputs):
+    original = dict(level=1.0995, reason="Closed beyond the opposite 10-bar Donchian channel",
+                    observed_at=OPENED.isoformat(), bar=OPENED.isoformat())
+    state = IntelligenceState(health="INVALIDATED", first_invalidation=original)
+    report = evaluate(inputs, state)
+    assert report.thesis.evidence == (original["reason"],)
+    assert report.references["thesis_check"]["breach_bars"] == 0
+    assert report.management.action == "HOLD"

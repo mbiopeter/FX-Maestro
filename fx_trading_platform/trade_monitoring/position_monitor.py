@@ -155,7 +155,10 @@ class PositionMonitor:
                 partial_done += int(did_ptp)
             else:
                 # Position no longer open on MT5 -> inspect history deals to compute realized P/L
-                closed_count += int(self._finalize_closed_trade(trade))
+                try:
+                    closed_count += int(self._finalize_closed_trade(trade))
+                except Exception:
+                    logger.exception("Close reconciliation failed for ticket %s; retry on next poll", ticket)
 
         # Also ensure any bot-magic MT5 positions opened before DB sync get tracked
         db_tickets = {int(t["ticket"]) for t in db_open if t.get("ticket")}
@@ -298,9 +301,11 @@ class PositionMonitor:
             previous_bar=previous if isinstance(previous, TimeframeAnalysis) else None,
         )
         document = {**asdict(report), "management_settings": self.management.model_dump(mode="json"),
-                    "market": describe_market(context), "quote": quote,
+                    "market": describe_market(context), "quote": quote, "quote_at": snap.tick.time.isoformat(),
+                    "spread": snap.spread_pips_or_points, "spread_limit": mapped.definition.max_spread_pips_or_points,
                     "stop": pos.sl, "target": pos.tp, "volume": pos.volume}
-        self._repo.save_position_assessment(trade["trade_id"], observed_at.isoformat(), asdict(state), document)
+        if not self._repo.save_position_assessment(trade["trade_id"], observed_at.isoformat(), asdict(state), document):
+            return False, False
         action = self._executor.submit(
             trade, pos, report.management, key, observed_at,
             lambda: self._market_data.get_live_snapshot(mapped, now_utc=self._clock() if self._clock else now),
@@ -370,7 +375,9 @@ class PositionMonitor:
         if self._on_closed:
             try:
                 updated = dict(trade)
-                updated.update({"close_price": close_price, "profit": total_profit, "r_multiple": r_mult, "close_reason": close_reason})
+                updated.update(status="CLOSED", closed_at=closed_at, close_price=close_price, current_price=close_price,
+                               profit=round(total_profit, 2), commission=round(total_comm, 2), swap=round(total_swap, 2),
+                               r_multiple=r_mult, close_reason=close_reason)
                 self._on_closed(updated)
             except Exception as exc:
                 logger.warning("on_position_closed callback failed: %s", exc)

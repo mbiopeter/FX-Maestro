@@ -30,6 +30,7 @@ class IntelligenceState(ReversalState):
     momentum_condition: str = "Unavailable"
     health: str = ""
     thesis_bar: str = ""
+    first_invalidation: dict = field(default_factory=dict)
     adverse_bars: int = 0
     breach_bars: int = 0
     supportive_bars: int = 0
@@ -277,7 +278,13 @@ class TradeManagementIntelligenceEngine:
             explanation = strategy_exit or (f"Entry setup invalidated on closed {setup['timeframe']} candles"
                                             if setup_invalidated else
                                             f"Original level {level:g} breached on confirmed {timeframe} closes")
-            thesis = ThesisAssessment(ThesisState.INVALIDATED, boundary, (explanation,), 100)
+            if not state.first_invalidation:
+                if state.health == ThesisState.INVALIDATED:
+                    explanation = "Prior invalidation remains in effect (original trigger unavailable)"
+                state.first_invalidation = dict(level=boundary, reason=explanation, bar=bar_key,
+                                                observed_at=now.isoformat())
+            first = state.first_invalidation
+            thesis = ThesisAssessment(ThesisState.INVALIDATED, first["level"], (first["reason"],), 100)
         elif technical or sum(opposing.values()) >= 30 or breached:
             thesis = ThesisAssessment(ThesisState.DETERIORATING, level,
                                       (*opposing, *((f"Closed {timeframe} tested the original thesis boundary",) if breached else ())),
@@ -362,6 +369,14 @@ class TradeManagementIntelligenceEngine:
                               reversal_evidence=opposing, reversal_bars=confirmations,
                               highest_r=state.highest_r, lowest_r=state.lowest_r,
                               protected_r=side * (position.current_sl - position.entry) / distance)
+        references["thesis_check"] = {
+            "timeframe": timeframe, "entry": position.entry, "initial_sl": position.initial_sl,
+            "setup_level": setup.get("level") if setup else None, "effective_level": level,
+            "closed_price": bar.indicators.close if bar and bar_key else None,
+            "breach_bars": state.breach_bars, "required": settings.confirmation_bars,
+            "opposition": opposing, "support": support, "strategy_trigger": strategy_exit,
+            "spread_ok": spread_ok, "first_invalidation": state.first_invalidation or None,
+        }
         return IntelligenceDecision(thesis, action, bar_key, stagnating, references)
 
     @staticmethod
