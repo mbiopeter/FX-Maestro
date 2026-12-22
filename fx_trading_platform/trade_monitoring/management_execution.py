@@ -19,6 +19,14 @@ FINAL_REJECTIONS = frozenset({10006, 10007, 10013, 10014, 10015, 10016, 10017, 1
                              10022, 10027, 10029, 10030, 10035, 10036, 10038})
 
 
+def management_spread_ok(snapshot: MarketSnapshot, limit: float) -> bool:
+    # Tick.spread_price clamps crossed quotes to zero. Verify both sides directly.
+    bid, ask = snapshot.tick.bid, snapshot.tick.ask
+    spread = snapshot.spread_pips_or_points
+    return (0 < bid <= ask < float("inf") and 0 <= spread <= limit
+            and (spread == 0) == (bid == ask))
+
+
 def _equal(a: float, b: float) -> bool:
     return isclose(a, b, abs_tol=1e-8, rel_tol=0)
 
@@ -66,7 +74,7 @@ class ManagementExecutor:
             direction=position.direction, quote=quote, current_stop=position.sl, current_target=position.tp,
             position_volume=position.volume, spec=snapshot.spec, proposed_stop=decision.stop,
             proposed_target=decision.target, close_volume=close_volume, emergency=not self.can_manage(),
-            spread_ok=0 < snapshot.spread_pips_or_points <= max_spread,
+            spread_ok=management_spread_ok(snapshot, max_spread),
             entry_price=position.price_open,
         )
         intent_id = uuid4().hex
@@ -123,7 +131,7 @@ class ManagementExecutor:
             direction=position.direction, quote=fresh_quote, current_stop=position.sl, current_target=position.tp,
             position_volume=position.volume, spec=fresh.spec, proposed_stop=decision.stop,
             proposed_target=decision.target, close_volume=close_volume, emergency=not self.can_manage(),
-            spread_ok=0 < fresh.spread_pips_or_points <= max_spread,
+            spread_ok=management_spread_ok(fresh, max_spread),
             entry_price=position.price_open,
         )
         if block or (not modifies and abs(fresh_quote - request["price"]) > request["deviation"] * fresh.spec.point):

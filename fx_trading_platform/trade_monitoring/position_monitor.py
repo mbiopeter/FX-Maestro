@@ -18,7 +18,7 @@ from fx_trading_platform.trade_monitoring.intelligence import (
     IntelligenceState, ManagedTrade, PositionContext, TradeManagementIntelligenceEngine, describe_market,
 )
 from fx_trading_platform.trade_monitoring.management import reversal_evidence
-from fx_trading_platform.trade_monitoring.management_execution import ManagementExecutor
+from fx_trading_platform.trade_monitoring.management_execution import ManagementExecutor, management_spread_ok
 from fx_trading_platform.mt5.client import MT5Client, TIMEFRAME_SECONDS
 from fx_trading_platform.mt5.models import PositionInfoData
 from fx_trading_platform.mt5.symbol_mapper import SymbolMapper
@@ -297,7 +297,7 @@ class PositionMonitor:
                          bool(metadata.get("partial_taken")), entry.get("thesis_level"),
                          entry.get("signal_evidence", {}).get("position_thesis"), cost),
             context, snap.spec, now,
-            spread_ok=0 < snap.spread_pips_or_points <= mapped.definition.max_spread_pips_or_points,
+            spread_ok=management_spread_ok(snap, mapped.definition.max_spread_pips_or_points),
             bar=current if isinstance(current, TimeframeAnalysis) else None, bar_key=key, evidence=evidence,
             contiguous=contiguous, emergency=not self._can_manage(), shadow=True,
             previous_bar=previous if isinstance(previous, TimeframeAnalysis) else None,

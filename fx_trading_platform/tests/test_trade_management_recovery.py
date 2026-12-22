@@ -281,3 +281,23 @@ def test_poll_disconnected_does_not_infer_close_or_submit(broker_trade, monkeypa
     result = orch.position_monitor.reconcile(now_utc=backend._now, poll_blackout=lambda _: False)
     assert result.open_bot_positions is None and not result.closed_detected
     assert len(backend.sent_requests) == count and orch.repository.get_open_trades("DEMO")
+
+
+def test_zero_spread_allows_thesis_exit_through_both_broker_checks(broker_trade):
+    orch, backend, mapped = broker_trade
+    tick = backend._ticks[mapped.broker_symbol]
+    tick.ask = tick.bid
+    submit(orch, mapped, backend._now, action("THESIS_EXIT"))
+    assert not backend._positions
+    assert len(backend.sent_requests) == 2
+
+
+@pytest.mark.parametrize("bid,ask,spread", [
+    (0, 0, 0), (1.2, 1.1, 0), (1.1, float("inf"), 0),
+    (1.1, 1.1001, 0), (1.1, 1.1005, 5), (1.1, 1.1001, -1),
+])
+def test_invalid_management_spread_is_blocked(bid, ask, spread):
+    from fx_trading_platform.trade_monitoring.management_execution import management_spread_ok
+
+    snapshot = SimpleNamespace(tick=SimpleNamespace(bid=bid, ask=ask), spread_pips_or_points=spread)
+    assert not management_spread_ok(snapshot, 4)
