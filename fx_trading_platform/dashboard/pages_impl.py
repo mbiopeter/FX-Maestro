@@ -23,7 +23,7 @@ from fx_trading_platform.dashboard.charts import (
 )
 from fx_trading_platform.dashboard.design_tokens import PALETTES, TOKEN_CSS, style_plot, active_palette
 from fx_trading_platform.dashboard.presentation import details as _detail_fields, label, table, text, unpack, metrics, alert, card, metric_section
-from fx_trading_platform.dashboard.performance import render_performance
+from fx_trading_platform.dashboard.performance import render_performance, render_trade_calendar
 from fx_trading_platform.dashboard.skeletons import loading_page
 from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
 from fx_trading_platform.reporting import PerformanceAnalytics
@@ -159,6 +159,7 @@ def render_dashboard(orch: TradingOrchestrator) -> None:
         "Overview": _page_overview,
         "Markets": _page_market_monitor,
         "Signals": _page_signals,
+        "Trades": render_trade_calendar,
         "Intelligence": _page_news_fundamental,
         "Positions": _page_open_positions,
         "Performance": render_performance,
@@ -233,11 +234,13 @@ def render_dashboard(orch: TradingOrchestrator) -> None:
         news_ok = news is not None and news.has_coverage
         calendar_ok = orch.calendar_service.last_refresh_ok
         next_scan = orch.next_scan_at
-        countdown = "Idle"
-        if next_scan:
-            remaining = max(0, ceil((next_scan - now).total_seconds()))
+        scan_status = "Idle"
+        if orch.scan_in_progress:
+            scan_status = "SCANNING"
+        elif next_scan:
+            remaining = max(0, ceil((next_scan - datetime.now(timezone.utc)).total_seconds()))
             minutes, seconds = divmod(remaining, 60)
-            countdown = f"{minutes:02}:{seconds:02}"
+            scan_status = f"NEXT SCAN IN {minutes:02}:{seconds:02}"
         st.markdown(
             '<div class="workstation-footer" role="region" aria-label="Workstation status">'
             f'<span class="status-{"up" if connected else "down"}">MT5 {"ONLINE" if connected else "OFFLINE"}</span>'
@@ -245,7 +248,7 @@ def render_dashboard(orch: TradingOrchestrator) -> None:
             f'<span class="status-{"up" if news_ok else "muted"}">NEWS {"OK" if news_ok else "LIMITED"}</span>'
             f'<span class="status-{"up" if calendar_ok else "muted"}">CALENDAR {"OK" if calendar_ok else "LIMITED"}</span>'
             f'<span>Nairobi {now.astimezone(NAIROBI):%H:%M:%S} EAT</span>'
-            f'<strong>{"SCANNING | " if orch.scan_in_progress else ""}NEXT SCAN {countdown}</strong></div>',
+            f'<strong>{scan_status}</strong></div>',
             unsafe_allow_html=True,
         )
 
@@ -635,7 +638,7 @@ def _page_signals(st: Any, orch: TradingOrchestrator) -> None:
         f"signals_{filter_dec}",
     )
     selected_id = st.selectbox(
-        "Inspect Signal Details & Screenshot", [s["signal_id"] for s in sigs],
+        "Inspect Signal Details", [s["signal_id"] for s in sigs],
         format_func={s["signal_id"]: f'{s["symbol"]} · {s["decision"]} · {_nairobi_time(s["created_at"])} · {s["signal_id"]}'
                      for s in sigs}.__getitem__,
     )
@@ -664,13 +667,6 @@ def _page_signals(st: Any, orch: TradingOrchestrator) -> None:
                     st.markdown(_detail_fields(weights), unsafe_allow_html=True)
         with st.expander("Analysis Evidence"):
             st.markdown(card("Evidence details", evidence), unsafe_allow_html=True)
-    shots = orch.repository.get_screenshots(signal_id=selected_id)
-    for sh in shots:
-        if Path(sh["file_path"]).exists():
-            with chart_panel(st, f"signal_image_{sh['file_path']}"):
-                st.image(sh["file_path"], caption=f"{sh['stage']} | {_nairobi_time(sh['created_at'])}", width="stretch")
-
-
 def _page_news_fundamental(st: Any, orch: TradingOrchestrator) -> None:
     rows = orch.repository.get_economic_events(limit=30)
     news = orch.repository.get_recent_news(limit=30)
@@ -879,7 +875,7 @@ def _page_configuration(st: Any, orch: TradingOrchestrator) -> None:
         st.caption("These settings come from startup configuration.")
         st.markdown(
             " | ".join((
-                f"**Scan interval** {orch.scan_interval_seconds}s",
+                f"**Wait between scans** {orch.scan_interval_seconds}s",
                 f"**Dashboard refresh** {settings.dashboard.refresh_interval_seconds}s",
                 f"**MT5 server** {settings.mt5.server or 'Terminal account'}",
                 f"**Bot magic number** {settings.mt5.magic_number}",

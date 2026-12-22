@@ -509,6 +509,13 @@ TERMINAL_CSS += """
     [data-testid="stMainBlockContainer"] :is(h2, h3, h4) {
         padding: .65rem .8rem; border: 1px solid var(--line); background: var(--header); font-size: .95rem;
     }
+    .st-key-trade_calendar_header {
+        background: var(--header); border: 1px solid var(--line); padding: .25rem .5rem .25rem .8rem;
+    }
+    [data-testid="stMainBlockContainer"] .st-key-trade_calendar_header h2 {
+        background: transparent; border: 0; margin: 0; padding: 0;
+    }
+    .st-key-trade_calendar_header button { min-width: 0; padding-inline: 0; }
     .fx-card, .fx-alert { padding: .75rem; }
     .fx-card > .fx-card-title, .fx-alert > .fx-card-title {
         background: var(--header); border-bottom: 1px solid var(--line);

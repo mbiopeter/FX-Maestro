@@ -1,6 +1,8 @@
 """Interactive performance dashboard backed by the recorded DEMO and LIVE ledgers."""
 
-from datetime import datetime, time, timedelta, timezone
+from calendar import monthrange
+from datetime import date, datetime, time, timedelta, timezone
+from html import escape
 from math import isinf
 from statistics import mean
 
@@ -8,7 +10,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 from fx_trading_platform.dashboard.design_tokens import PALETTES, style_plot
-from fx_trading_platform.dashboard.presentation import local_time, record, table, text
+from fx_trading_platform.dashboard.presentation import ZONE, local_time, record, table, text
 from fx_trading_platform.reporting.analytics import (
     SESSIONS, PerformanceAnalytics, PerformanceFilters, management_breakdown, periodic_returns,
     signal_breakdown, signal_summary, trade_breakdown, trade_curve, trade_summary,
@@ -131,6 +133,13 @@ def render_performance(st, orch):
                 render(st, analytics, filters, currency)
 
 
+def render_trade_calendar(st, orch):
+    """Render the standalone Trades navigation page from the active ledger."""
+    analytics = PerformanceAnalytics(orch.repository)
+    mode = orch.settings.trading_mode.value
+    _monthly_trade_calendar(st, analytics.trades(PerformanceFilters(mode)), analytics.currency(mode))
+
+
 def _trades(st, analytics, filters, currency):
     trades = analytics.trades(filters)
     axis = currency or "Account currency"
@@ -220,6 +229,102 @@ def _trade_breakdowns(st, trades, currency):
         fig.update_xaxes(title_text=f"Net P&L ({currency})")
         _plot(st, fig, "breakdown", f"Net profit or loss by {name.lower()}", height=max(220, 30 * len(display) + 60))
         _table(st, data)
+
+
+def _monthly_trade_calendar(st, trades, currency):
+    """Show closed trades on their local close date with the report's net P&L rule."""
+    local_rows = []
+    for trade in trades:
+        closed = local_time(trade["at"])
+        if closed is not None:
+            local_rows.append((closed, trade))
+
+    month_key = "performance_calendar_month"
+    current = st.session_state.get(month_key)
+    if not isinstance(current, date):
+        current = datetime.now(ZONE).date().replace(day=1)
+    elif current.day != 1:
+        current = current.replace(day=1)
+    st.session_state[month_key] = current
+
+    previous = (current.replace(day=1) - timedelta(days=1)).replace(day=1)
+    following = (current.replace(day=monthrange(current.year, current.month)[1]) + timedelta(days=1)).replace(day=1)
+    with st.container(key="trade_calendar_header", horizontal=True, horizontal_alignment="distribute",
+                      vertical_alignment="center", gap="xsmall"):
+        st.markdown("<h2>Trade Calendar</h2>", unsafe_allow_html=True, width="content")
+        with st.container(horizontal=True, width="content", vertical_alignment="center", gap="xsmall"):
+            st.button("‹", key="performance_calendar_previous", help="Previous month", width=34,
+                      on_click=st.session_state.__setitem__, args=(month_key, previous))
+            st.markdown(f"**{current:%B %Y}**", width="content")
+            st.button("›", key="performance_calendar_next", help="Next month", width=34,
+                      on_click=st.session_state.__setitem__, args=(month_key, following))
+
+    month_rows = [(closed, row) for closed, row in local_rows
+                  if closed.year == current.year and closed.month == current.month]
+    summary = trade_summary([row for _, row in month_rows], trade_curve([row for _, row in month_rows]))
+    _metric_grid(st, [
+        ("Monthly net P/L", _amount(summary["Net P&L"], currency, signed=True),
+         "Profit plus signed commission and swap."),
+        ("Win rate", _percent(summary["Win rate %"]), "Profitable closed trades ÷ all closed trades."),
+        ("Trade count", str(summary["Trades"]), "Closed trades in this month."),
+        ("Profit factor", _factor(summary["Profit factor"]), "Total positive net P&L ÷ absolute negative net P&L."),
+    ])
+
+    by_day = {}
+    for closed, row in month_rows:
+        by_day.setdefault(closed.day, []).append((closed, row))
+    offset, day_count = date(current.year, current.month, 1).weekday(), monthrange(current.year, current.month)[1]
+    # Python weekdays start Monday; the calendar starts Sunday.
+    offset = (offset + 1) % 7
+    week_count = (offset + day_count + 6) // 7
+    weekdays = "".join(f"<div class='fxcal-weekday'>{name}</div>" for name in
+                       ("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"))
+    cells = []
+    for index in range(week_count * 7):
+        day = index - offset + 1
+        if not 1 <= day <= day_count:
+            cells.append("<div class='fxcal-day fxcal-empty' aria-hidden='true'></div>")
+            continue
+        cards = []
+        for closed, row in sorted(by_day.get(day, []), key=lambda item: item[0]):
+            net = float(row["net"] or 0)
+            tone = "win" if net > 0 else "loss" if net < 0 else "flat"
+            sign = "+" if net > 0 else "−" if net < 0 else ""
+            outcome = "Profit" if net > 0 else "Loss" if net < 0 else "Breakeven"
+            cards.append(
+                f"<div class='fxcal-trade fxcal-{tone}' aria-label='{outcome}: {escape(str(row['symbol']))}, "
+                f"{closed:%H:%M}, {sign}{abs(net):,.2f} {escape(currency or '')}'>"
+                f"<strong>{escape(str(row['symbol']))}</strong><time>{closed:%H:%M}</time>"
+                f"<b>{sign}{abs(net):,.2f}{(' ' + escape(currency)) if currency else ''}</b></div>"
+            )
+        cells.append(f"<div class='fxcal-day'><span class='fxcal-date'>{day}</span>{''.join(cards)}</div>")
+    css = """
+    <style>
+    .fxcal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));border:1px solid var(--line);background:var(--panel);}
+    .fxcal-weekday{padding:.55rem .25rem;text-align:center;font-weight:700;background:var(--header);border:1px solid var(--line);}
+    .fxcal-day{min-height:7rem;padding:.35rem;border:1px solid var(--line);min-width:0;}
+    .fxcal-empty{background:var(--bg);opacity:.55}.fxcal-date{display:block;font-weight:700;margin-bottom:.35rem;color:var(--ink);}
+    .fxcal-trade{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.1rem .3rem;padding:.28rem .35rem;margin:.2rem 0;
+      border:1px solid var(--line);border-left-width:3px;font-size:.76rem;line-height:1.25;overflow-wrap:anywhere;}
+    .fxcal-trade strong{min-width:0}.fxcal-trade time{grid-column:1;opacity:.85;font-variant-numeric:tabular-nums;}
+    .fxcal-trade b{grid-column:2;grid-row:1 / span 2;text-align:right;align-self:center;font-variant-numeric:tabular-nums;}
+    .fxcal-win{color:var(--mint);border-left-color:var(--mint);background:color-mix(in srgb,var(--mint) 10%,var(--card));}
+    .fxcal-loss{color:var(--rose);border-left-color:var(--rose);background:color-mix(in srgb,var(--rose) 10%,var(--card));}
+    .fxcal-flat{color:var(--ink);border-left-color:var(--muted);background:var(--card);}
+    .fxcal-legend{display:flex;flex-wrap:wrap;gap:.6rem 1.2rem;padding:.65rem .1rem;color:var(--ink);font-size:.85rem;}
+    .fxcal-legend span{display:inline-flex;align-items:center;gap:.4rem}.fxcal-swatch{width:.8rem;height:.8rem;border:2px solid currentColor;}
+    .fxcal-swatch.win{color:var(--mint)}.fxcal-swatch.loss{color:var(--rose)}.fxcal-swatch.flat{color:var(--muted)}
+    @media(max-width:700px){.fxcal-weekday{font-size:.68rem;padding:.4rem .05rem}.fxcal-day{min-height:5.2rem;padding:.18rem .12rem;}
+      .fxcal-trade{display:block;padding:.2rem;font-size:.68rem}.fxcal-trade strong,.fxcal-trade time,.fxcal-trade b{display:block;text-align:left;}
+      .fxcal-trade b{white-space:nowrap}.fxcal-date{font-size:.8rem;margin-bottom:.2rem}}
+    </style>"""
+    st.markdown(css + f"<div class='fxcal-grid'>{weekdays}{''.join(cells)}</div>"
+                "<div class='fxcal-legend'><b>Legend:</b>"
+                "<span><i class='fxcal-swatch win'></i>Profit (+)</span>"
+                "<span><i class='fxcal-swatch loss'></i>Loss (−)</span>"
+                "<span><i class='fxcal-swatch flat'></i>Breakeven (0)</span></div>", unsafe_allow_html=True)
+    if not month_rows:
+        st.caption("No closed trades in this month.")
 
 
 def _breakdown_labels(rows, key, name):
