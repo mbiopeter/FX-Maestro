@@ -4,6 +4,10 @@ Snapshot of the primary ledger and its account-specific DEMO ledger. Backups and
 
     python3 fx_trading_platform/reporting/thesis_audit.py fx_trading_platform/data/trading_platform.db fx_trading_platform/data/trading_platform.db.accounts/*.db
 
+## Follow-up on GBPAUD
+
+At 12:59:09 UTC the DEMO ledger still showed the MA exit trigger, HOLD and a spread of 0.0 against a 4.0 limit. The monitor and both broker request checks required a strictly positive spread. This incorrectly blocked valid equal bid and ask quotes. Management now accepts zero when both prices are equal, positive and finite. The earlier observations below describe the behavior before this fix.
+
 ## Observations
 
 | Trade and entry regime (H1, normal volatility) | Entry and original evidence | Saved events / distinct bars | Longest event gap including entry | Outcome |

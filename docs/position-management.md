@@ -23,7 +23,7 @@ The entry snapshot preserves the signal, original stop, target, strategy expecta
 
 Each accepted assessment records the quote, observation time, proposed action and reason. When available, the evidence includes the closed price, original and effective boundaries, breach count, supporting and opposing factors, spread and limit. A repeated vote on the same bar can update the observed price without adding another confirmation. Repeated votes use smaller records. Older history may show only changes, so gaps between events cannot establish how frequently a position was checked.
 
-For an **INVALIDATED** position showing **HOLD**, compare the first trigger with the current decision reason. For example, a channel exit can be recorded while the spread is outside management limits. Check the broker history before assuming any order executed. [Recorded DEMO examples](thesis-audit-2026-12-22.md)
+For an **INVALIDATED** position showing **HOLD**, compare the first trigger with the current decision reason. For example, a channel exit can be recorded while the spread is outside management limits. Equal positive, finite bid and ask prices count as a valid zero spread. The monitor and both pre-send checks reject crossed quotes, a zero spread inconsistent with the quote, and spreads above the instrument limit. Check the broker history before assuming any order executed. [Recorded DEMO examples](thesis-audit-2026-12-22.md)
 
 ## Action hierarchy
 
