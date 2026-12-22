@@ -60,7 +60,7 @@ flowchart LR
 
 ## Concurrency
 
-With [streaming](market-stream.md), closed M5 boundaries drive analysis and broker events wake reconciliation. APScheduler interval jobs coalesce missed runs and permit one instance per job. The shared terminal uses 240 seconds for polling fallback. Explicit 60- or 300-second cycles start two seconds past the next corresponding minute boundary. A failed scheduled connection or busy scan can trigger one retry 15 seconds later if it precedes the next regular scan.
+The scheduler waits five minutes from startup for the first scan. Each scan schedules the next one five minutes after it finishes. The engine-only CLI allows a custom wait with `--interval`. A busy cycle lease or unavailable MT5 connection can defer a scan and trigger one retry after 15 seconds. With [streaming](market-stream.md), broker events also wake reconciliation.
 
 A separate job checks equity, pending entries and positions every ten seconds by default. It skips a busy cycle. A long scan services due position checks and urgent stream work between instruments. Both paths use the existing [position management](position-management.md) controls.
 

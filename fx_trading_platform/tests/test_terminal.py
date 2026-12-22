@@ -9,11 +9,12 @@ from threading import Event, Thread
 
 import pandas as pd
 import pytest
+from apscheduler.events import EVENT_JOB_EXECUTED
 from streamlit.testing.v1 import AppTest
 from streamlit.web import bootstrap
 
 from fx_trading_platform import main as cli
-from fx_trading_platform.application import terminal
+from fx_trading_platform.application import orchestrator, terminal
 from fx_trading_platform.application.orchestrator import BotStatus, CycleSummary, TradingOrchestrator
 from fx_trading_platform.config import AppSettings, TradingMode
 from fx_trading_platform.mt5.client import RealMT5Backend, TIMEFRAME_MAP
@@ -47,14 +48,14 @@ def test_combined_terminal_lifecycle_and_duplicate_engine(tmp_path, monkeypatch,
         assert orch.settings.trading_mode == mode
         assert orch.mt5_client.is_connected
         job = orch._scheduler.get_job("trading_cycle")
-        assert job.trigger.interval == timedelta(seconds=240)
+        assert timedelta(minutes=4, seconds=55) < job.next_run_time - datetime.now(timezone.utc) <= timedelta(minutes=5)
         assert orch.next_scan_at == job.next_run_time
-        assert job.max_instances == 1 and job.coalesce
+        assert job.max_instances == 1
         assert not duplicate.start()
         assert "already owns" in duplicate.start_error
         orch.stop()
         assert orch.start()
-        assert orch._scheduler.get_job("trading_cycle").trigger.interval == timedelta(seconds=240)
+        assert timedelta(minutes=4, seconds=55) < orch.next_scan_at - datetime.now(timezone.utc) <= timedelta(minutes=5)
         opened.append(path)
 
     monkeypatch.setattr(bootstrap, "run", check_server_start)
@@ -208,27 +209,86 @@ def test_manual_and_scheduled_scans_do_not_overlap(tmp_path, monkeypatch):
     assert orch.run_cycle().instruments_scanned == 1
 
 
+@pytest.mark.parametrize("stop_during_scan", [False, True])
+def test_scan_countdown_starts_at_completion(tmp_path, monkeypatch, stop_during_scan):
+    orch = make_orchestrator(AppSettings(base_dir=tmp_path))
+    clock = datetime.now(timezone.utc)
+    entered, leave, finished = Event(), Event(), Event()
+
+    class ScanClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock.astimezone(tz)
+
+    def scan(now, instruments_limit, *, scheduled, execution_time=None):
+        assert scheduled
+        entered.set()
+        assert leave.wait(timeout=5)
+        return CycleSummary(now.isoformat(), True, 1, 0, 0, 0, 0)
+
+    monkeypatch.setattr(orchestrator, "datetime", ScanClock)
+    monkeypatch.setattr(orch, "_run_cycle", scan)
+    assert orch.start()
+    scheduler = orch._scheduler
+    scheduler.add_listener(lambda event: finished.set() if event.job_id == "trading_cycle" else None, EVENT_JOB_EXECUTED)
+    stopping = Event()
+    shutdown = scheduler.shutdown
+
+    def mark_shutdown(wait):
+        stopping.set()
+        shutdown(wait=wait)
+
+    monkeypatch.setattr(scheduler, "shutdown", mark_shutdown)
+    stop_worker = Thread(target=orch.stop, kwargs={"wait": True}, daemon=True)
+    try:
+        assert orch.next_scan_at == clock + timedelta(minutes=5)
+        scheduler.get_job("trading_cycle").modify(next_run_time=datetime.now(timezone.utc))
+        assert entered.wait(timeout=5)
+        clock += timedelta(minutes=8)
+        assert orch.scan_in_progress
+        assert orch.next_scan_at is None
+        assert scheduler.get_job("trading_cycle") is None
+        if stop_during_scan:
+            stop_worker.start()
+            assert stopping.wait(timeout=5)
+        leave.set()
+        assert finished.wait(timeout=5)
+        assert not orch.scan_in_progress
+        if stop_during_scan:
+            stop_worker.join(timeout=5)
+            assert not stop_worker.is_alive()
+            assert orch.next_scan_at is None
+            assert scheduler.get_job("trading_cycle") is None
+        else:
+            assert orch.next_scan_at == clock + timedelta(minutes=5)
+    finally:
+        leave.set()
+        if not stop_worker.ident:
+            orch.stop(wait=True)
+
+
 def test_scheduler_retries_only_a_pre_scan_failure(tmp_path, monkeypatch):
     orch = make_orchestrator(AppSettings(base_dir=tmp_path))
     assert orch.start(interval_seconds=240)
     scheduler = orch._scheduler
-    regular_at = orch.next_scan_at
+
+    def fire_scan():
+        job = scheduler.get_job("trading_cycle")
+        job.remove()
+        job.func(*job.args)
 
     def disconnected(*, scheduled):
         return CycleSummary("", False, 0, 0, 0, 0, 0, ["MT5 unavailable"])
 
     try:
         monkeypatch.setattr(orch, "run_cycle", disconnected)
-        orch._scheduled_cycle()
-        job = scheduler.get_job("trading_retry")
-        assert job and orch.next_scan_at < regular_at
-        assert scheduler.get_job("trading_cycle").next_run_time == regular_at
-        job.remove()
-        job.func(*job.args)
-        assert scheduler.get_job("trading_retry") is None
+        fire_scan()
+        assert timedelta() < orch.next_scan_at - datetime.now(timezone.utc) <= timedelta(seconds=15)
+        fire_scan()
+        assert orch.next_scan_at - datetime.now(timezone.utc) > timedelta(seconds=15)
         monkeypatch.setattr(orch, "run_cycle", lambda **kwargs: CycleSummary("", True, 2, 1, 1, 1, 0, ["partial error"]))
-        orch._scheduled_cycle()
-        assert orch.next_scan_at == regular_at
+        fire_scan()
+        assert orch.next_scan_at - datetime.now(timezone.utc) > timedelta(seconds=15)
     finally:
         orch.stop(wait=True)
 
@@ -482,6 +542,7 @@ def test_paginated_signals_and_historical_trade_chart(tmp_path, monkeypatch, arc
     next(button for button in app.button if button.label == "Start Bot").click().run()
     try:
         assert orch.status == BotStatus.RUNNING
+        assert any("NEXT SCAN IN " in item.value for item in app.markdown)
         next(button for button in app.button if button.label == "Pause").click().run()
         assert orch.status == BotStatus.PAUSED
         next(button for button in app.button if button.label == "Resume").click().run()
@@ -642,9 +703,10 @@ def test_boot_cli_follows_signed_in_account_until_shutdown(tmp_path, monkeypatch
     monkeypatch.setattr(cli.time, "sleep", shutdown)
     monkeypatch.setattr(sys, "argv", ["fx-maestro", "--once"])
     assert cli.main() == 2
-    monkeypatch.setattr(sys, "argv", ["fx-maestro", "--run", "--interval", "240"])
+    monkeypatch.setattr(sys, "argv", ["fx-maestro", "--run"])
     assert cli.main() == 0
     orch, = engines
+    assert orch.scan_interval_seconds == 300
     assert orch.settings.trading_mode == mode
     assert orch.position_monitor.mode == mode.value
     assert stop_file.is_file() != account_switch

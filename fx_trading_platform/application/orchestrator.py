@@ -56,6 +56,7 @@ from fx_trading_platform.trade_monitoring import PositionMonitor
 from fx_trading_platform.trade_monitoring.intelligence import PositionContext
 
 logger = logging.getLogger("fx_trading_platform.orchestrator")
+SCAN_INTERVAL_SECONDS = 300
 
 
 class BotStatus(str, Enum):
@@ -183,13 +184,15 @@ class TradingOrchestrator:
         self.stream: MarketStream | None = None
         self._scheduler_lease = None
         self._scheduler_lock = Lock()
+        self._scan_schedule_lock = Lock()
         self._cycle_lock = Lock()
+        self._scan_in_progress = False
         self._auxiliary = None
         self._deferred_poll = Event()
         self._feeds = Refresh()
         self._sampler = Sampler()
         self._auxiliary_slots = BoundedSemaphore(48)
-        self.scan_interval_seconds = 60
+        self.scan_interval_seconds = SCAN_INTERVAL_SECONDS
         self.start_error: str | None = None
         self._last_cycle: CycleSummary | None = None
         self._last_news_refresh: datetime | None = None
@@ -271,6 +274,9 @@ class TradingOrchestrator:
         """Start background trading scheduler."""
         with self._scheduler_lock:
             self.start_error = None
+            if interval_seconds is not None and interval_seconds <= 0:
+                self.start_error = "The scan interval must be positive."
+                return False
             restored_status = BotStatus.RUNNING
             if self._scheduler is None:
                 path = self.repository.db_path
@@ -303,25 +309,19 @@ class TradingOrchestrator:
                     self.scan_interval_seconds = cadence(self.scan_interval_seconds, self.settings.trading_mode.value)
                     logger.info("Effective scan interval %ds", self.scan_interval_seconds)
                     scheduler = BackgroundScheduler(timezone="UTC")
-                    now = datetime.now(timezone.utc)
-                    boundary = now.replace(second=2, microsecond=0) + timedelta(minutes=1)
-                    if self.scan_interval_seconds in (60, 300):
-                        if self.scan_interval_seconds == 300:
-                            boundary += timedelta(minutes=(-boundary.minute) % 5)
-                    else:
-                        boundary = now + timedelta(seconds=self.scan_interval_seconds)
                     scheduler.add_job(
                         self._scheduled_reconciliation, "interval",
                         seconds=self.settings.trade_management.position_poll_seconds,
                         id="position_reconciliation", max_instances=1, coalesce=True, misfire_grace_time=3,
                     )
-                    scheduler.add_job(
-                        self._fallback_cycle, "interval", seconds=self.scan_interval_seconds,
-                        next_run_time=boundary, id="trading_cycle", max_instances=1, coalesce=True, misfire_grace_time=None,
-                    )
                     self.status = restored_status
                     self._auxiliary = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fx-reports")
                     self.notifier.dispatch = self._submit_report
+                    try:
+                        self._scheduled_reconciliation()
+                    except Exception:
+                        logger.exception("Initial position reconciliation failed")
+                    self._schedule_scan(scheduler, self.scan_interval_seconds)
                     scheduler.start()
                     self._scheduler = scheduler
                     self._scheduler_lease = lease
@@ -329,7 +329,7 @@ class TradingOrchestrator:
                         self.stream = MarketStream(
                             self.settings, account,
                             (m.broker_symbol for m in self.symbol_mapper.mapped_symbols.values()),
-                            self._scheduled_reconciliation, self._stream_cycle,
+                            self._scheduled_reconciliation,
                         )
                         self.stream.start()
                 finally:
@@ -341,17 +341,6 @@ class TradingOrchestrator:
                 "Bot Started", f"Trading desk: {self.status.value} in {self.settings.trading_mode.value} mode", "INFO",
             )
             return True
-
-    def _fallback_cycle(self):
-        stream = self.stream
-        if stream is None or (not stream.healthy and self.settings.stream_fallback):
-            self._scheduled_cycle()
-
-    def _stream_cycle(self):
-        if self.status == BotStatus.STOPPED:
-            return True
-        summary = self.run_cycle(scheduled=True)
-        return summary.errors not in (["MT5 unavailable"], ["A scan is already in progress."])
 
     def _scheduled_reconciliation(self):
         """Poll managed tickets under the same mutation lease as the market scan."""
@@ -379,7 +368,7 @@ class TradingOrchestrator:
     def _reconcile_broker(self, now):
         """Called under the cycle lease, including between symbols of a long scan."""
         self._deferred_poll.clear()
-        if self.stream and not self.mt5_client.ensure_connected():
+        if not self.mt5_client.ensure_connected():
             return 0
         account = self.mt5_client.get_account_info()
         if not account or TradingMode.for_account(account.is_real) != self.settings.trading_mode:
@@ -401,36 +390,44 @@ class TradingOrchestrator:
     def _poll_positions(self, now):
         """Caller owns both the in-process lock and cross-process cycle lease."""
         return self.position_monitor.reconcile(
-            now_utc=now, manage=self.status == BotStatus.RUNNING,
+            now_utc=now, manage=self.status in (BotStatus.RUNNING, BotStatus.PAUSED),
             poll_blackout=lambda instrument: self.calendar_service.health(now) != "AVAILABLE"
             or self.calendar_service.is_in_blackout(
                 [instrument.base_currency, instrument.quote_currency], now_utc=now,
             )[0],
         )
 
-    def _scheduled_cycle(self, retry: bool = False) -> None:
-        if retry and self.stream and self.stream.healthy:
-            return
-        if self.status == BotStatus.STOPPED:
-            return
-        summary = self.run_cycle(scheduled=True)
-        if summary.errors in (["MT5 unavailable"], ["A scan is already in progress."]):
-            scheduler = self._scheduler
-            next_attempt = datetime.now(timezone.utc) + timedelta(seconds=15)
-            regular_job = scheduler.get_job("trading_cycle") if scheduler and scheduler.running else None
-            if not retry and regular_job and next_attempt < regular_job.next_run_time:
-                scheduler.add_job(
-                    self._scheduled_cycle, "date", run_date=next_attempt, args=(True,),
-                    id="trading_retry", replace_existing=True, misfire_grace_time=10,
-                )
-                logger.info("Scan deferred: %s. Retrying once in 15 seconds.", summary.errors[0])
-            else:
-                logger.info("Scan deferred: %s", summary.errors[0])
-            return
-        logger.info(
-            "Scan complete: %d instruments, %d actionable signals, %d orders",
-            summary.instruments_scanned, summary.actionable_signals, summary.trades_executed,
+    def _schedule_scan(self, scheduler: BackgroundScheduler, delay: int, *, retry: bool = False) -> None:
+        scheduler.add_job(
+            self._scheduled_cycle, "date", run_date=datetime.now(timezone.utc) + timedelta(seconds=delay),
+            args=(scheduler, retry), id="trading_cycle", max_instances=1, misfire_grace_time=None,
         )
+
+    def _scheduled_cycle(self, scheduler: BackgroundScheduler, retry: bool) -> None:
+        if scheduler is not self._scheduler or self.status == BotStatus.STOPPED:
+            return
+        retry_next = False
+        try:
+            stream = self.stream
+            if stream and not (stream.healthy or self.settings.stream_fallback):
+                return
+            summary = self.run_cycle(scheduled=True)
+            if summary.errors in (["MT5 unavailable"], ["A scan is already in progress."]):
+                retry_next = not retry and self.scan_interval_seconds > 15
+                logger.info("Scan deferred: %s", summary.errors[0])
+                return
+            if stream:
+                stream.scans += 1
+            logger.info(
+                "Scan complete: %d instruments, %d actionable signals, %d orders",
+                summary.instruments_scanned, summary.actionable_signals, summary.trades_executed,
+            )
+        finally:
+            # Shutdown can wait for this callback, so detach the scheduler before shutting it down.
+            with self._scan_schedule_lock:
+                if scheduler is self._scheduler:
+                    delay = 15 if retry_next else self.scan_interval_seconds
+                    self._schedule_scan(scheduler, delay, retry=retry_next)
 
     def pause(self) -> None:
         self.status = BotStatus.PAUSED
@@ -448,12 +445,13 @@ class TradingOrchestrator:
         with self._scheduler_lock:
             if not preserve_controls or self.status not in (BotStatus.PAUSED, BotStatus.EMERGENCY_STOPPED):
                 self.status = BotStatus.STOPPED
-            if self._scheduler is not None:
+            with self._scan_schedule_lock:
+                scheduler, self._scheduler = self._scheduler, None
+            if scheduler is not None:
                 if self.stream:
                     self.stream.stop()
                     self.stream = None
-                self._scheduler.shutdown(wait=wait)
-                self._scheduler = None
+                scheduler.shutdown(wait=wait)
                 self.notifier.dispatch = None
                 worker, self._auxiliary = self._auxiliary, None
                 if worker:
@@ -545,8 +543,12 @@ class TradingOrchestrator:
                 path = self.repository.db_path
                 lease = try_lease(path.with_suffix(path.suffix + ".cycle.lock"))
                 if lease is not None:
-                    with lease:
-                        return self._run_cycle(ref_now, instruments_limit, scheduled=scheduled, execution_time=now_utc)
+                    self._scan_in_progress = True
+                    try:
+                        with lease:
+                            return self._run_cycle(ref_now, instruments_limit, scheduled=scheduled, execution_time=now_utc)
+                    finally:
+                        self._scan_in_progress = False
             finally:
                 self._cycle_lock.release()
                 if scheduled and self._deferred_poll.is_set():
@@ -656,11 +658,11 @@ class TradingOrchestrator:
                 at = datetime.now(timezone.utc)
                 next_poll = at + poll_interval
                 polled_closures += self._reconcile_broker(at)
-            elif scheduled and bot_pos and self.status == BotStatus.RUNNING:
+            elif scheduled:
                 at = datetime.now(timezone.utc)
                 if at >= next_poll or self._deferred_poll.is_set():
                     next_poll = at + poll_interval
-                    polled_closures += self._poll_positions(at).closed_detected
+                    polled_closures += self._reconcile_broker(at)
 
         # Sync market data & MTF analysis across mapped instruments
         mapped_items = self.symbol_mapper.mapped_symbols
@@ -786,8 +788,6 @@ class TradingOrchestrator:
                 if not quality:
                     data_skips[reason] += 1
                     continue
-                self._latest_dfs.setdefault(sym, {})["M15"] = bars
-                coverage = min(len(fund_outlooks[leg].drivers) for leg in legs)
                 spread_gate_contexts[sym] = {
                     "absolute_spread": absolute_check,
                     "m15_activity": {
@@ -798,6 +798,8 @@ class TradingOrchestrator:
                         "quote_timestamp": snap.tick.time.isoformat(),
                     },
                 }
+                self._latest_dfs.setdefault(sym, {})["M15"] = bars
+                coverage = min(len(fund_outlooks[leg].drivers) for leg in legs)
                 session_edges = [weight for (symbol, _, session), effects in history_by_market.items()
                                  if symbol == sym and session == session_at(ref_now)
                                  for (strategy, _, _), weight in effects.items() if strategy in enabled_strategies]
@@ -1323,22 +1325,17 @@ class TradingOrchestrator:
     @property
     def next_scan_at(self) -> datetime | None:
         scheduler = self._scheduler
-        if scheduler is None or not scheduler.running:
+        if scheduler is None or not scheduler.running or self.scan_in_progress:
             return None
         stream = self.stream
-        if stream and stream.healthy:
-            return datetime.fromtimestamp((stream.last_bar + 1) * 300 + 2, timezone.utc) if stream.last_bar >= 0 else None
-        if stream and not self.settings.stream_fallback:
+        if stream and not (stream.healthy or self.settings.stream_fallback):
             return None
-        return min(
-            (job.next_run_time for job in scheduler.get_jobs()
-             if job.id in ("trading_cycle", "trading_retry") and job.next_run_time is not None),
-            default=None,
-        )
+        job = scheduler.get_job("trading_cycle")
+        return job.next_run_time if job else None
 
     @property
     def scan_in_progress(self) -> bool:
-        return self._cycle_lock.locked()
+        return self._scan_in_progress
 
     def get_health_status(self) -> dict[str, Any]:
         db_health = self.repository.health_check()

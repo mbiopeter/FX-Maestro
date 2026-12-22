@@ -10,7 +10,7 @@ import sys
 import time
 from pathlib import Path
 
-from fx_trading_platform.application.orchestrator import TradingOrchestrator
+from fx_trading_platform.application.orchestrator import SCAN_INTERVAL_SECONDS, TradingOrchestrator
 from fx_trading_platform.config import TradingMode, load_settings
 
 
@@ -20,10 +20,10 @@ def parse_args() -> argparse.Namespace:
                         help="Require the selected account type. The terminal defaults to the signed-in MT5 account.")
     parser.add_argument("--once", action="store_true", help="Run a single scan/analysis/execution cycle and exit")
     parser.add_argument("--run", action="store_true", help="Run continuously using APScheduler")
-    parser.add_argument("--interval", type=int, default=60, help="Scheduler cycle interval in seconds")
+    parser.add_argument("--interval", type=int, default=SCAN_INTERVAL_SECONDS, help="Wait between scans in seconds")
     parser.add_argument("--dashboard", action="store_true", help="Launch the Streamlit trading workstation")
     parser.add_argument("--healthcheck", action="store_true", help="Print system & MT5 health JSON and exit")
-    parser.add_argument("--terminal", action="store_true", help="Launch the dashboard with a shared four-minute trading engine")
+    parser.add_argument("--terminal", action="store_true", help="Launch the dashboard with the shared trading engine")
     return parser.parse_args()
 
 

@@ -4,11 +4,10 @@ import asyncio
 from pathlib import Path
 
 from fx_trading_platform.application.lease import try_lease
-from fx_trading_platform.application.orchestrator import TradingOrchestrator
+from fx_trading_platform.application.orchestrator import SCAN_INTERVAL_SECONDS, TradingOrchestrator
 from fx_trading_platform.config import AppSettings
 from fx_trading_platform.dashboard.theme import streamlit_theme
 
-SCAN_INTERVAL_SECONDS = 240
 BOOT_DASHBOARD_PORT = 8501
 active_orchestrator: TradingOrchestrator | None = None
 
@@ -80,7 +79,7 @@ def launch_terminal(
             print(
                 f"FX-Maestro ready for dashboard startup | {orch.settings.trading_mode.value} | "
                 f"{len(orch.symbol_mapper.mapped_symbols)} mapped instruments | "
-                f"scans every {SCAN_INTERVAL_SECONDS} seconds",
+                f"{SCAN_INTERVAL_SECONDS} seconds between scans",
                 flush=True,
             )
             app_path = Path(__file__).resolve().parent.parent / "dashboard" / "app.py"

@@ -159,6 +159,7 @@ class TradeManagementIntelligenceEngine:
         *, spread_ok: bool, bar: TimeframeAnalysis | None = None, bar_key: str = "",
         evidence: ReversalEvidence | None = None, contiguous: bool = True, emergency: bool = False,
         previous_bar: TimeframeAnalysis | None = None, runner_research: str | None = None,
+        missing_timeframes: tuple[str, ...] = (),
     ) -> IntelligenceDecision:
         evidence = evidence or ReversalEvidence()
         side = 1 if position.direction == "BUY" else -1
@@ -170,7 +171,6 @@ class TradeManagementIntelligenceEngine:
             reason = "Emergency control owns the position" if emergency else "Original or current protective stop unavailable"
             return IntelligenceDecision(None, replace(hold, reason=reason), bar_key, False, {})
 
-        state.highest_r = max(state.highest_r, current_r)
         previous_sample = datetime.fromisoformat(state.last_sample) if state.last_sample else None
         if previous_sample is None or now > previous_sample:
             elapsed = (now-previous_sample).total_seconds() if previous_sample else 0.
@@ -179,7 +179,11 @@ class TradeManagementIntelligenceEngine:
                 if state.last_sample_positive and current_r > 0:
                     state.profitable_seconds += elapsed
             state.last_sample, state.last_sample_positive = now.isoformat(), current_r > 0
+        state.highest_r = max(state.highest_r, current_r)
         state.lowest_r = min(state.lowest_r, current_r)
+        if missing_timeframes:
+            reason = f'Fresh closed candles unavailable for {", ".join(missing_timeframes)}'
+            return IntelligenceDecision(None, replace(hold, reason=reason), bar_key, False, {})
         dynamic = settings.adaptive_management_enabled and settings.dynamic_management_enabled
 
         policy = settings.model_dump_json(exclude={

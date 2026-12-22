@@ -8,7 +8,7 @@ First check the **actual broker position**. If execution is uncertain, suspend e
 | Prefix or executable missing | Check `WINEPREFIX`, `FX_WINE`, `FX_WINE_PYTHON` and the Windows path in `MT5_TERMINAL_PATH`. Confirm the installer completed under the service user. |
 | Cannot acquire engine or prefix lock | Check for another dashboard, command or boot service. Stop the owner normally. Never remove leases while an engine may be running. |
 | Account mismatch or no symbols | Check saved sign-in, mode, server, permissions and symbol aliases. Use a matching ledger. Do not clear ownership records to bypass the guard. |
-| Dashboard shows no new scans | Check bot status separately from service status. Inspect the next scan time, the last error and the scheduler interval. The combined terminal uses four minutes. |
+| Dashboard shows no new scans | Check bot status separately from service status. Inspect the footer and the last error. The five-minute countdown restarts when each scan finishes. |
 | Calendar unavailable or stale | Check network, DNS, time zone, feed shape, current ISO week, refresh timestamps and `NEWS`. A disabled or empty feed blocks new entries. A valid week does not prove comprehensive coverage. |
 | Signal but no trade | Trace D1, M5 reclaim, spread, structural R, the experience filter, allocation and final execution message. Review the [decision examples](signal-engine.md#worked-examples). Never lower hard limits to make a test pass. |
 | Positions unavailable or fills uncertain | Compare the order, deal and position ticket with [reconciliation rules](order-execution.md). Missing data does not establish closure. |

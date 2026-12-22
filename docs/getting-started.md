@@ -67,9 +67,9 @@ Pass one action to [main.py](../fx_trading_platform/main.py) with `python -m fx_
 
 | Action | Effect |
 | --- | --- |
-| `--terminal --mode DEMO` | Combined interface and automatic 240-second scheduler, explicitly DEMO |
+| `--terminal --mode DEMO` | Combined interface with a five-minute wait between scans, explicitly DEMO |
 | `--dashboard` | Separate Streamlit interface, no shared terminal bootstrap. Controls can start trading. Restrict network access. |
-| `--run --interval 240 --mode DEMO` | Continuous engine only. The CLI interval defaults to 60 seconds. |
+| `--run --interval 300 --mode DEMO` | Continuous engine only. The CLI defaults to a 300-second wait after each scan. |
 | `--once --mode DEMO` | **Order-capable** single cycle, including management |
 | `--healthcheck --mode DEMO` | Initialize and print health without a trading cycle |
 

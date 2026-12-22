@@ -9,7 +9,7 @@ from websockets.sync.client import connect
 from websockets.exceptions import ConnectionClosed
 
 from fx_trading_platform.application import events
-from fx_trading_platform.application.events import EventBus, MarketStream
+from fx_trading_platform.application.events import MarketStream
 from fx_trading_platform.application.orchestrator import TradingOrchestrator, CycleSummary
 from fx_trading_platform.config import AppSettings, TradingMode
 from fx_trading_platform.tests.mock_mt5 import MockMT5Backend, MockMT5Config
@@ -30,46 +30,38 @@ def wait_until(predicate):
         time.sleep(.01)
 
 
-def test_bus_priority_and_burst_bound():
-    async def exercise():
-        bus = EventBus()
-        for _ in range(10000):
-            bus.publish("analysis")
-            bus.publish("risk")
-        assert bus.coalesced == 19998
-        assert await bus.take() == "risk"
-        assert await bus.take() == "analysis"
-        assert not bus.ready.is_set()
-    asyncio.run(exercise())
+def test_stream_coalesces_risk_requests(tmp_path):
+    bridge = MarketStream(settings(tmp_path), NS(login=1, server="test"), ["EURUSD"], None)
+    for _ in range(10000):
+        bridge.request_risk()
+    assert bridge.coalesced == 9999
+    assert bridge.risk_pending.is_set()
 
 
 def test_stream_clock_and_held_ticks(tmp_path, monkeypatch):
     clock = NS(time=lambda: 3003, monotonic=lambda: 10)
     monkeypatch.setattr(events, "time", clock)
-    bridge = MarketStream(settings(tmp_path), NS(login=1, server="test"), ["EURUSD"], None, None)
+    bridge = MarketStream(settings(tmp_path), NS(login=1, server="test"), ["EURUSD"], None)
     bridge.writer = object()
     bridge.accept("1|3003|H")
     bridge.accept("2|3003|Q|EURUSD|100|1|2|0")
-    assert bridge.healthy and bridge.bus.pending == {"analysis"}
-    bridge.bus.pending.clear()
+    assert bridge.healthy and not bridge.risk_pending.is_set()
     bridge.held = {"EURUSD"}
     bridge.accept("3|3003|Q|EURUSD|101|1|2|0")
-    assert bridge.bus.pending == {"risk"}
-    bridge.bus.pending.clear()
+    assert bridge.risk_pending.is_set()
+    bridge.risk_pending.clear()
     bridge.accept("4|3003|Q|EURUSD|102|1|2|0")
     bridge.accept("5|3003|Q|EURUSD|101|1|2|0")
     bridge.accept("6|3003|Q|EURUSD|104|1|2|30")
     bridge.accept("7|2950|H")
-    assert not bridge.bus.pending and bridge.duplicates == 1 and bridge.stale == 2
+    assert not bridge.risk_pending.is_set() and bridge.duplicates == 1 and bridge.stale == 2
     clock.monotonic = lambda: 25
     assert not bridge.healthy
-    clock.time = lambda: 3301
-    bridge.accept("8|3301|H")
-    bridge.accept("9|3301|Q|EURUSD|105|1|2|0")
-    assert "analysis" not in bridge.bus.pending
+    bridge.held = set()
     clock.time = lambda: 3302
-    bridge.accept("10|3302|Q|EURUSD|106|1|2|0")
-    assert "analysis" in bridge.bus.pending
+    bridge.accept("8|3302|H")
+    bridge.accept("9|3302|Q|EURUSD|105|1|2|0")
+    assert bridge.healthy and not bridge.risk_pending.is_set()
 
 
 @pytest.mark.parametrize("mode", list(TradingMode))
@@ -89,8 +81,16 @@ def test_socket_lifecycle_recovery_and_parity(tmp_path, monkeypatch, mode):
 
     monkeypatch.setattr(orch, "run_cycle", scan)
     monkeypatch.setattr(events, "time", NS(time=lambda: 3003, monotonic=time.monotonic))
-    assert orch.start(interval_seconds=240)
+    assert orch.start()
+
+    def fire_scan():
+        job = orch._scheduler.get_job("trading_cycle")
+        job.remove()
+        job.func(*job.args)
+
     try:
+        wait_until(lambda: bool(checks))
+        startup_checks = len(checks)
         stream = orch.stream
         login, server = stream.identity
         symbol = next(iter(stream.symbols))
@@ -100,14 +100,16 @@ def test_socket_lifecycle_recovery_and_parity(tmp_path, monkeypatch, mode):
             with socket.create_connection(addr, timeout=3) as client:
                 client.sendall(bad.encode())
                 assert client.recv(1) == b""
-        assert not checks and not stream.healthy
-        orch._fallback_cycle()
+        assert len(checks) == startup_checks and not stream.healthy
+        fire_scan()
         assert scans == [True]
         scans.clear()
+        scheduled_at = orch.next_scan_at
         with socket.create_connection(addr) as client:
             client.sendall((hello + f"1|3003|H\n2|3003|Q|{symbol}|123|1|2|0\n").encode())
-            wait_until(lambda: stream.healthy and stream.scans == 1)
-            orch._fallback_cycle()
+            wait_until(lambda: stream.healthy)
+            assert not scans and orch.next_scan_at == scheduled_at
+            fire_scan()
             assert scans == [True]
             before = len(checks)
             client.sendall(b"4|3003|T|EURUSD|2|12|13\n4|3003|T|EURUSD|2|12|13\n")
@@ -129,10 +131,10 @@ def test_socket_lifecycle_recovery_and_parity(tmp_path, monkeypatch, mode):
             assert stream.duplicates == 2 and stream.transactions == 2
             assert not stream.healthy
             cfg.stream_fallback = False
-            orch._fallback_cycle()
+            fire_scan()
             assert scans == [True]
             cfg.stream_fallback = True
-            orch._fallback_cycle()
+            fire_scan()
             assert scans == [True, True]
             assert not backend.sent_requests
     finally:
@@ -151,7 +153,7 @@ def test_transaction_recovers_held_symbol_without_strategy_or_order(tmp_path):
     assert orch.repository.bind_ledger("DEMO", account)
     from fx_trading_platform.application.orchestrator import BotStatus
     orch.status = BotStatus.PAUSED
-    orch.stream = MarketStream(cfg, account, [mapped.broker_symbol], orch._scheduled_reconciliation, None)
+    orch.stream = MarketStream(cfg, account, [mapped.broker_symbol], orch._scheduled_reconciliation)
     backend.order_send(dict(action=1, symbol=mapped.broker_symbol, type=0, volume=.04,
                             sl=1.08, tp=1.10, magic=cfg.mt5.magic_number))
     assert not orch.repository.get_open_trades(mode="DEMO")

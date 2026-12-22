@@ -10,7 +10,7 @@
 
 ## Decision and execution paths
 
-The terminal schedules scans every 240 seconds. Market data, multi-timeframe technical analysis, news, economic calendars, fundamental context, currency strength, and Gold analysis continue to feed the eight-strategy, 100-point signal engine. All eight strategies are enabled by default. **Settings → Strategies** still controls the entire strategy catalog.
+The terminal starts a five-minute countdown after each scan finishes. Market data, multi-timeframe technical analysis, news, economic calendars, fundamental context, currency strength, and Gold analysis continue to feed the eight-strategy, 100-point signal engine. All eight strategies are enabled by default. **Settings → Strategies** still controls the entire strategy catalog.
 
 The Financial Engineer Intelligence Director takes the same inputs and the authoritative signal. Its Technical, Market Structure, Macro, Quantitative, Portfolio Risk, and Execution analysts collect supporting and conflicting evidence. It records its advisory recommendation separately, including cases where it prefers to wait despite an approved signal. The signal still follows the existing portfolio risk, duplicate-order, account-mode checks, broker preflight, MT5 execution, and emergency-stop paths. The Director has no order interface or external AI dependency.
 

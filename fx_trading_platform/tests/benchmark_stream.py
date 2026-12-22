@@ -24,7 +24,6 @@ def benchmark(path, hybrid):
                                news_http_getter=lambda *_: "<rss><channel/></rss>",
                                calendar_http_getter=lambda *_: "[]")
     # Isolate delivery and actual broker reconciliation from strategy runtime.
-    orch._stream_cycle = lambda: True
     original = orch._scheduled_reconciliation
     pending, latency = deque(), []
 
@@ -38,7 +37,7 @@ def benchmark(path, hybrid):
         return result
 
     orch._scheduled_reconciliation = reconcile
-    if not orch.start(interval_seconds=240):
+    if not orch.start():
         raise RuntimeError(orch.start_error)
     client = None
     try:

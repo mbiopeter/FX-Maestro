@@ -58,7 +58,7 @@ def _render_open_position():
             get_position_management_history=lambda trade: ([], []),
         ),
         settings=SimpleNamespace(trading_mode=SimpleNamespace(value="DEMO"),
-                                 trade_management=SimpleNamespace(adaptive_management_enabled=True)),
+                                 trade_management=SimpleNamespace(adaptive_management_enabled=True, position_poll_seconds=10)),
     )
     render_thesis_health(st, orch)
 
@@ -67,4 +67,5 @@ def test_open_position_dashboard_shows_thesis_confidence_and_proposed_action():
     app = AppTest.from_function(_render_open_position, default_timeout=30).run()
     assert not app.exception
     assert [metric.value for metric in app.metric] == ["Strengthening", "80/100", "Trail Stop"]
+    assert any("assessment is stale" in item.value for item in app.warning)
     assert any(item.value == "Breakout confirmed" for item in app.markdown)

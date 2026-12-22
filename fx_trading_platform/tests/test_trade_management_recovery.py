@@ -1,4 +1,5 @@
-from datetime import timedelta
+import asyncio
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -191,10 +192,86 @@ def test_poll_reuses_closed_frames_and_rechecks_calendar(broker_trade, monkeypat
     repeated = monitor._poll_context((1, "a", "EURUSD"), mapped, now + timedelta(seconds=10), lambda _: True)
     assert repeated.mtf is initial.mtf and repeated.blackout and not initial.blackout
     assert len(reads) == 6
-    assert monitor._poll_context((1, "a", "EURUSD"), mapped, now + timedelta(minutes=5), lambda _: False) is None
+    partial = monitor._poll_context((1, "a", "EURUSD"), mapped, now + timedelta(minutes=5), lambda _: False)
+    assert "M5" not in partial.mtf.timeframes and "H1" in partial.mtf.timeframes
     assert reads[-1] == "M5"
     monitor._poll_context((2, "b", "EURUSD"), mapped, now, lambda _: False)
     assert len(reads) == 13
+
+
+def test_paused_poll_records_fresh_quotes_when_candle_history_is_incomplete(broker_trade, monkeypatch):
+    import pandas as pd
+    from fx_trading_platform.application.orchestrator import BotStatus
+
+    orch, backend, mapped = broker_trade
+    orch.status = BotStatus.PAUSED
+    backend._ticks[mapped.broker_symbol].time = int(datetime.now(timezone.utc).timestamp())
+    reads = []
+
+    def history(mapped, tf, **kwargs):
+        reads.append(tf)
+        return pd.DataFrame()
+
+    monkeypatch.setattr(orch.market_data, "sync_ohlcv", history)
+    previous_orders = len(backend.sent_requests)
+    orch._scheduled_reconciliation()
+    first = orch.repository.get_position_intelligence("managed")
+    assert first["assessment"]["quote"] == 1.1018
+    assert first["assessment"]["thesis"] is None
+    assert "Fresh closed candles unavailable" in first["assessment"]["management"]["reason"]
+    backend._ticks[mapped.broker_symbol].bid = 1.1019
+    orch._scheduled_reconciliation()
+    second = orch.repository.get_position_intelligence("managed")
+    assert second["assessment"]["quote"] == 1.1019
+    assert second["observed_at"] > first["observed_at"]
+    assert not second["state"]["thesis_bar"] and len(reads) == 6
+    assert len(backend.sent_requests) == previous_orders
+
+
+def test_held_symbol_tick_updates_thesis_between_scans(broker_trade, monkeypatch):
+    import pandas as pd
+    from fx_trading_platform.application.events import MarketStream
+    from fx_trading_platform.application.orchestrator import BotStatus
+    from fx_trading_platform.mt5.client import TIMEFRAME_SECONDS
+
+    orch, backend, mapped = broker_trade
+    orch.status = BotStatus.RUNNING
+    symbol = mapped.broker_symbol
+    tick = backend._ticks[symbol]
+    tick.time = int(datetime.now(timezone.utc).timestamp())
+
+    def history(mapped, tf, *, now_utc, **kwargs):
+        duration = timedelta(seconds=TIMEFRAME_SECONDS[tf])
+        times = pd.date_range(end=now_utc - duration, freq=duration, periods=40)
+        return pd.DataFrame(dict(timestamp=times, open=1.1, close=1.1, high=1.101, low=1.099))
+
+    monkeypatch.setattr(orch.market_data, "sync_ohlcv", history)
+    account = orch.mt5_client.get_account_info()
+    stream = orch.stream = MarketStream(orch.settings, account, [symbol], orch._scheduled_reconciliation)
+    orch._scheduled_reconciliation()
+    before = orch.repository.get_position_intelligence("managed")
+    assert stream.held == {symbol}
+    assert before["assessment"]["thesis"] and before["assessment"]["bar"]
+
+    async def publish_tick():
+        tick.bid, tick.ask = 1.1019, 1.10202
+        stream.accept(f"1|{tick.time}|Q|{symbol}|{tick.time * 1000}|{tick.bid}|{tick.ask}|0")
+        worker = asyncio.create_task(stream._dispatch())
+        try:
+            async with asyncio.timeout(4):
+                while not stream.checks:
+                    await asyncio.sleep(.01)
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+
+    asyncio.run(publish_tick())
+    after = orch.repository.get_position_intelligence("managed")
+    assert after["assessment"]["quote"] == tick.bid
+    assert after["observed_at"] > before["observed_at"]
+    assert after["assessment"]["bar"] == before["assessment"]["bar"]
+    assert after["state"]["supportive_bars"] == before["state"]["supportive_bars"]
+    assert orch._last_cycle is None
 
 
 def test_poll_disconnected_does_not_infer_close_or_submit(broker_trade, monkeypatch):

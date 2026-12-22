@@ -46,7 +46,7 @@ esac
 case "${1:-}" in
     '')
         case "${FX_MAESTRO_BOOT_DASHBOARD:-0}" in
-            0) set -- --run --interval 240 ;;
+            0) set -- --run ;;
             1) set -- --terminal ;;
             *) printf '%s\n' 'FX_MAESTRO_BOOT_DASHBOARD must be 0 or 1.' >&2; exit 2 ;;
         esac

@@ -15,40 +15,16 @@ import time
 log = logging.getLogger(__name__)
 
 
-class EventBus:
-    """Single-loop, two-slot mailbox. All work reads the latest broker state."""
-
-    def __init__(self):
-        self.ready = asyncio.Event()
-        self.pending = set()
-        self.coalesced = 0
-
-    def publish(self, topic):
-        if topic not in ("risk", "analysis"):
-            raise ValueError(topic)
-        if topic in self.pending:
-            self.coalesced += 1
-        self.pending.add(topic)
-        self.ready.set()
-
-    async def take(self):
-        await self.ready.wait()
-        topic = "risk" if "risk" in self.pending else "analysis"
-        self.pending.remove(topic)
-        if not self.pending:
-            self.ready.clear()
-        return topic
-
-
 class MarketStream:
     """One authenticated Expert per account. Keep MT5 calls off the socket loop."""
 
-    def __init__(self, settings, account, symbols, reconcile, scan):
+    def __init__(self, settings, account, symbols, reconcile):
         self.config = settings
         self.identity = (str(account.login), account.server)
         self.symbols = frozenset(symbols)
-        self.reconcile, self.scan = reconcile, scan
-        self.bus = EventBus()
+        self.reconcile = reconcile
+        self.risk_pending = asyncio.Event()
+        self.coalesced = 0
         self.urgent = threading.Event()
         self.stopping = threading.Event()
         self.started = threading.Event()
@@ -62,12 +38,10 @@ class MarketStream:
         self.held = frozenset()
         self.last_tick = self.heartbeat = -math.inf
         self.last_management = -math.inf
-        self.last_bar = -1
         self.last_event = "Waiting for MT5"
         self.gaps = self.duplicates = self.stale = self.transactions = 0
         self.sequence = self.recoveries = self.scans = self.checks = 0
         self.clients = self.connections = 0
-        self.retry = None
         self.positions = None
 
     @property
@@ -79,7 +53,7 @@ class MarketStream:
         return dict(connected=self.writer is not None, healthy=self.healthy, sequence=self.sequence,
                     gaps=self.gaps, duplicates=self.duplicates, stale=self.stale,
                     transactions=self.transactions, recoveries=self.recoveries,
-                    coalesced=self.bus.coalesced, scans=self.scans, checks=self.checks,
+                    coalesced=self.coalesced, scans=self.scans, checks=self.checks,
                     positions=self.positions, event=self.last_event, fallback=self.config.stream_fallback)
 
     def start(self):
@@ -207,7 +181,9 @@ class MarketStream:
 
     def request_risk(self):
         self.urgent.set()
-        self.bus.publish("risk")
+        if self.risk_pending.is_set():
+            self.coalesced += 1
+        self.risk_pending.set()
 
     def recover(self):
         self.recoveries += 1
@@ -256,39 +232,21 @@ class MarketStream:
             if symbol in self.held and now - self.last_management >= self.config.stream_management_ms / 1000:
                 self.last_management = now
                 self.request_risk()
-            # A post-close tick wakes one portfolio scan. Only MT5 closed bars supply evidence.
-            bar = int(wall) // 300
-            if self.healthy and bar > self.last_bar and min(timestamp, wall) >= bar * 300 + 2:
-                self.last_bar = bar
-                self.bus.publish("analysis")
         else:
             raise ValueError("Unknown message")
 
     async def _dispatch(self):
         while not self.stopping.is_set():
-            topic = await self.bus.take()
+            await self.risk_pending.wait()
+            self.risk_pending.clear()
             try:
-                if topic == "risk":
-                    self.urgent.clear()
-                    result = await asyncio.to_thread(self.reconcile)
-                    if result is False:
-                        await asyncio.sleep(.2)
-                        self.request_risk()
-                    else:
-                        self.checks += 1
-                elif self.healthy:
-                    if self.retry:
-                        self.retry.cancel()
-                        self.retry = None
-                    if await asyncio.to_thread(self.scan) is False:
-                        # A busy lease must not delay incoming trade transactions.
-                        self.retry = asyncio.get_running_loop().call_later(2, self.bus.publish, "analysis")
-                    else:
-                        self.scans += 1
+                self.urgent.clear()
+                result = await asyncio.to_thread(self.reconcile)
+                if result is False:
+                    await asyncio.sleep(.2)
+                    self.request_risk()
                 else:
-                    self.last_bar = -1
+                    self.checks += 1
             except Exception:
-                log.exception("Stream work failed: %s", topic)
+                log.exception("Stream reconciliation failed")
                 await asyncio.sleep(.5)
-                if topic == "analysis":
-                    self.last_bar = -1

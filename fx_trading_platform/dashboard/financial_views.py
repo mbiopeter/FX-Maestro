@@ -215,7 +215,7 @@ def render_thesis_health(st: Any, orch: TradingOrchestrator) -> None:
         st.caption("Adaptive management enabled" if orch.settings.trade_management.adaptive_management_enabled
                    else "Existing management rules active · Adaptive actions disabled")
         table(st, [{"Ticket": p["ticket"], "Symbol": p["symbol"], "Direction": p["direction"],
-                       "Thesis state": p["thesis_state"] or "Awaiting assessment"}
+                       "Last recorded thesis": p["thesis_state"] or "Awaiting assessment"}
                       for p in positions], hide_index=True, width="stretch")
         indexed = {p["trade_id"]: p for p in positions}
         trade_id = st.selectbox("Inspect open position", tuple(indexed), key="position_intelligence_trade",
@@ -251,10 +251,19 @@ def render_thesis_health(st: Any, orch: TradingOrchestrator) -> None:
             ("Proposed action", decision.get("action", "Awaiting assessment").replace("_", " ").title()),
         ])
         if decision and observed:
+            observed_at = datetime.fromisoformat(position["observed_at"])
+            age = max(0, int((datetime.now(timezone.utc) - observed_at).total_seconds()))
+            if age > 2 * orch.settings.trade_management.position_poll_seconds:
+                st.warning("Position assessment is stale.")
+            quote_at = assessment.get("quote_at")
+            observation = f'Last observation · {position["observed_at"]}'
+            st.caption(f'{observation} · Broker quote · {quote_at}' if quote_at else observation)
             st.write(text(decision.get("reason")))
             st.markdown(details({"Current R": text(decision.get("current_r"), "current_r"),
                                  "Stop loss": assessment.get("stop"), "Target": assessment.get("target")}),
                         unsafe_allow_html=True)
+        else:
+            st.caption("Awaiting the first live assessment.")
         reference = record(assessment.get("references"))
         runner = reference.get("runner_shadow")
         if runner:

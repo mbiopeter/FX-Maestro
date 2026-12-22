@@ -24,6 +24,7 @@ from fx_trading_platform.mt5.models import PositionInfoData
 from fx_trading_platform.mt5.symbol_mapper import SymbolMapper
 
 logger = logging.getLogger("fx_trading_platform.trade_monitoring")
+POLL_TIMEFRAMES = ("M5", "M15", "M30", "H1", "H4", "D1")
 
 @dataclass(frozen=True)
 class ReconciliationSummary:
@@ -62,6 +63,7 @@ class PositionMonitor:
         self._analyzer = MultiTimeframeAnalyzer()
         self._intelligence = TradeManagementIntelligenceEngine()
         self._contexts = {}
+        self._frame_retries = {}
         self._previous_m5 = {}
         self._clock = clock
         self._can_manage = can_manage or (lambda: True)
@@ -96,6 +98,20 @@ class PositionMonitor:
             return ReconciliationSummary(None, 0, 0, 0)
         live_by_ticket: dict[int, PositionInfoData] = {p.ticket: p for p in live_positions if p.magic == self.magic_number}
         db_open = self._repo.get_open_trades(mode=self.mode)
+        db_tickets = {int(t["ticket"]) for t in db_open if t.get("ticket")}
+        untracked = live_by_ticket.keys() - db_tickets
+        for ticket in untracked:
+            pos = live_by_ticket[ticket]
+            self._repo.insert_trade({
+                "trade_id": f"trd-sync-{ticket}", "signal_id": None, "ticket": ticket,
+                "magic_number": pos.magic, "symbol": self._mapper.to_canonical(pos.symbol),
+                "broker_symbol": pos.symbol, "direction": pos.direction, "volume": pos.volume,
+                "entry_price": pos.price_open, "sl_price": pos.sl, "tp_price": pos.tp,
+                "status": "OPEN", "mode": self.mode, "strategy_name": "reconciled",
+                "opened_at": pos.time.strftime("%Y-%m-%dT%H:%M:%SZ"), "metadata": {"initial_sl": 0},
+            })
+        if untracked:
+            db_open = self._repo.get_open_trades(mode=self.mode)
 
         be_moved = 0
         partial_done = 0
@@ -129,6 +145,7 @@ class PositionMonitor:
                 try:
                     identity = (account.login, account.server, pos.symbol)
                     market = (intelligence_context or {}).get(trade["symbol"])
+                    missing_timeframes = ()
                     if poll_blackout:
                         mapped = self._mapper.get(pos.symbol)
                         if not mapped:
@@ -139,14 +156,14 @@ class PositionMonitor:
                         if tick is not None and not self._market_data.fresh(tick, ref_now):
                             continue
                         market = self._poll_context(identity, mapped, ref_now, poll_blackout)
-                        if market is None:
-                            continue
+                        available = market.mtf.timeframes if market.mtf else {}
+                        missing_timeframes = tuple(tf for tf in POLL_TIMEFRAMES if tf not in available)
                         directional_context = market.approved_direction, market.fundamental_outlook
                     elif market and market.mtf:
                         self._contexts[identity] = (ref_now, market)
                     did_be, did_ptp = self._manage_open_position(
                         trade, pos, ref_now, *directional_context,
-                        intelligence_context=market,
+                        intelligence_context=market, missing_timeframes=missing_timeframes,
                     )
                 except Exception:
                     logger.exception("Position intelligence failed for ticket %s", ticket)
@@ -160,31 +177,6 @@ class PositionMonitor:
                 except Exception:
                     logger.exception("Close reconciliation failed for ticket %s; retry on next poll", ticket)
 
-        # Also ensure any bot-magic MT5 positions opened before DB sync get tracked
-        db_tickets = {int(t["ticket"]) for t in db_open if t.get("ticket")}
-        for ticket, pos in live_by_ticket.items():
-            if ticket not in db_tickets:
-                canonical = self._mapper.to_canonical(pos.symbol)
-                self._repo.insert_trade(
-                    {
-                        "trade_id": f"trd-sync-{ticket}",
-                        "signal_id": None,
-                        "ticket": ticket,
-                        "magic_number": pos.magic,
-                        "symbol": canonical,
-                        "broker_symbol": pos.symbol,
-                        "direction": pos.direction,
-                        "volume": pos.volume,
-                        "entry_price": pos.price_open,
-                        "sl_price": pos.sl,
-                        "tp_price": pos.tp,
-                        "status": "OPEN",
-                        "mode": self.mode,
-                        "strategy_name": "reconciled",
-                        "metadata": {"initial_sl": 0},
-                    }
-                )
-
         return ReconciliationSummary(
             open_bot_positions=len(live_positions),
             closed_detected=closed_count,
@@ -197,20 +189,30 @@ class PositionMonitor:
         cached_at, cached = self._contexts.get(identity, (None, PositionContext()))
         frames = dict(cached.mtf.closed_candles) if cached.mtf else {}
         changed = False
-        for tf in ("M5", "M15", "M30", "H1", "H4", "D1"):
+        for tf in POLL_TIMEFRAMES:
             duration = pd.Timedelta(seconds=TIMEFRAME_SECONDS[tf])
             frame = frames.get(tf)
             if frame is not None and len(frame) >= 21 and duration <= now - frame.timestamp.iloc[-1] < 2 * duration:
                 continue
-            frame = self._market_data.sync_ohlcv(mapped, tf, bars=180 if tf.startswith("M") else 260,
-                                                 closed_only=True, now_utc=now)
+            retry_key = (identity, tf)
+            last_attempt = self._frame_retries.get(retry_key)
+            if last_attempt is not None and 0 <= (now - last_attempt).total_seconds() < self.management.position_poll_seconds:
+                frame = None
+            else:
+                frame = self._market_data.sync_ohlcv(mapped, tf, bars=180 if tf.startswith("M") else 260,
+                                                     closed_only=True, now_utc=now)
+                self._frame_retries[retry_key] = now
             if frame is None or len(frame) < 21 or not duration <= now - frame.timestamp.iloc[-1] < 2 * duration:
-                return None
+                if tf in frames:
+                    del frames[tf]
+                    changed = True
+                continue
+            self._frame_retries.pop(retry_key, None)
             frames[tf] = frame
             changed = True
         if changed:
             frames.pop("M1", None)
-            cached = PositionContext(self._analyzer.analyze_all(mapped.definition.canonical, frames))
+            cached = PositionContext(self._analyzer.analyze_all(mapped.definition.canonical, frames) if frames else None)
             self._contexts[identity] = (now, cached)
         elif cached_at and (now - cached_at).total_seconds() >= 300:
             cached = PositionContext(cached.mtf)
@@ -219,7 +221,7 @@ class PositionMonitor:
     def _manage_open_position(
         self, trade: dict, pos: PositionInfoData, now: datetime,
         approved_direction: str | None, fundamental_outlook: str | None,
-        *, intelligence_context: PositionContext | None = None,
+        *, intelligence_context: PositionContext | None = None, missing_timeframes: tuple[str, ...] = (),
     ) -> tuple[bool, bool]:
         if (pos.magic != self.magic_number or pos.symbol != trade["broker_symbol"]
                 or pos.direction != trade["direction"] or pos.ticket != int(trade["ticket"])):
@@ -259,11 +261,11 @@ class PositionMonitor:
         setup = entry.get("signal_evidence", {}).get("position_thesis") or {}
         timeframe = setup["timeframe"] if setup.get("native") else "M5"
         interval = pd.Timedelta(seconds=TIMEFRAME_SECONDS[timeframe])
-        bars = context.mtf.closed_candles.get(timeframe) if context.mtf else None
-        if bars is None:
+        bars = context.mtf.closed_candles.get(timeframe) if context.mtf and not missing_timeframes else None
+        if bars is None and not missing_timeframes:
             count = max(180, max(setup.get("momentum_horizons", (2,))) + 2)
             bars = self._market_data.sync_ohlcv(mapped, timeframe, bars=count, closed_only=True, now_utc=now)
-            if setup.get("native") and len(bars) >= 21:
+            if setup.get("native") and bars is not None and len(bars) >= 21:
                 frames = dict(context.mtf.closed_candles) if context.mtf else {}
                 frames[timeframe] = bars
                 context = replace(context, mtf=self._analyzer.analyze_all(mapped.definition.canonical, frames))
@@ -299,6 +301,7 @@ class PositionMonitor:
             bar=current if isinstance(current, TimeframeAnalysis) else None, bar_key=key, evidence=evidence,
             contiguous=contiguous, emergency=not self._can_manage(), shadow=True,
             previous_bar=previous if isinstance(previous, TimeframeAnalysis) else None,
+            missing_timeframes=missing_timeframes,
         )
         document = {**asdict(report), "management_settings": self.management.model_dump(mode="json"),
                     "market": describe_market(context), "quote": quote, "quote_at": snap.tick.time.isoformat(),
