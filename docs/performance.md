@@ -12,6 +12,12 @@ Open **Performance** in the terminal and select the **DEMO** or **LIVE** ledger.
 
 The session labels use fixed UTC hours. Asia runs 00:00–07:00, London 07:00–12:00, London–New York overlap 12:00–16:00, New York 16:00–21:00 and rollover 21:00–00:00. Each interval includes its opening hour.
 
+## Calendar and report dates
+
+**Trades** groups each closed position by its Nairobi close date. **Performance → Executed trades → Periodic returns → Monthly** groups closes by UTC month and retains the selected report filters. For example, a close at 22:30 UTC on 31 December appears on 1 January at 01:30 EAT in Trades and in December in Performance. To reconcile the two, check the ledger, clear the other report filters and inspect closes near both month boundaries.
+
+Both views use profit plus signed commission (including recorded fees) and swap. Win rate counts profitable positions divided by all closed positions, including breakeven. Profit factor divides positive net results by the magnitude of negative net results. Wins without losses display ∞. With neither gains nor losses it displays a dash.
+
 ## Executed trades
 
 The dashboard counts closed positions from the selected ledger. Reconciled partial exits contribute to the final position totals. Historical imports use the values available in the imported records. Amounts are in the ledger's broker currency when the account binding records it.

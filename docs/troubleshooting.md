@@ -13,6 +13,8 @@ First check the **actual broker position**. If execution is uncertain, suspend e
 | Signal but no trade | Trace D1, M5 reclaim, spread, structural R, the experience filter, allocation and final execution message. Review the [decision examples](signal-engine.md#worked-examples). Never lower hard limits to make a test pass. |
 | Positions unavailable or fills uncertain | Compare the order, deal and position ticket with [reconciliation rules](order-execution.md). Missing data does not establish closure. |
 | Drawdown or loss lock persists | Check the UTC reference, high-water mark and latest closed net outcomes. Restarting does not clear a maximum drawdown lock. See [risk](risk-management.md). |
+| Empty Trades calendar | Use the month arrows, check the active ledger and verify a full broker closure in Journal. The calendar uses Nairobi close dates. [Compare UTC reports](performance.md#calendar-and-report-dates). |
+| Stale position assessment | Expand **Open position thesis and management** in Positions. Compare the last observation and quote times, check connectivity and look for missing candle history or a pending broker request. [Monitoring guide](position-management.md). |
 | Empty Performance panel | Check the ledger, filters, broker close reconciliation and account snapshot history. Signals without a complete M5 observation window appear as unscored. See [Performance](performance.md). |
 | Empty calibration | Check that the current policy has enough reviewed outcomes with entry evidence in the selected ledger. |
 | SQLite busy or integrity failure | Stop writers, verify disk space and permissions, preserve a consistent copy and follow [restoration](database.md#backup-and-restore). Avoid ad hoc row edits. |

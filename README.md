@@ -8,7 +8,7 @@
 
 FX-Maestro is a Python workstation for analyzing foreign exchange and Gold, managing MetaTrader 5 positions and researching trading decisions. It records why a setup advanced, waited or failed a check so that operators can compare the original thesis with broker outcomes.
 
-[Documentation](docs/README.md) · [Install](docs/getting-started.md) · [Dashboard](docs/dashboard.md) · [Performance](docs/performance.md) · [Contribute](docs/development.md)
+[Documentation](docs/README.md) · [Install](docs/getting-started.md) · [Dashboard](docs/dashboard.md) · [Trade calendar](docs/dashboard.md#trades) · [Performance](docs/performance.md) · [Contribute](docs/development.md)
 
 [Hybrid MT5 streaming](docs/market-stream.md) covers the optional EA, WebSocket updates, service startup, polling fallback and benchmark.
 
@@ -28,6 +28,12 @@ FX-Maestro is a Python workstation for analyzing foreign exchange and Gold, mana
 | Overview | Performance analytics |
 | --- | --- |
 | ![Dashboard overview with an open position and its instrument selected in the price chart](docs/screenshots/overview.webp) | ![Performance analytics showing trade metrics and cumulative P&L](docs/screenshots/performance.webp) |
+
+| Trades | Positions |
+| --- | --- |
+| ![Monthly trade calendar showing signed results by local close date](docs/screenshots/trades.webp) | ![Open position, broker protection and chart](docs/screenshots/positions.webp) |
+
+Open **Trades** for monthly results in Nairobi time. Use **Positions** to check the latest thesis assessment and broker actions, then **Journal** to inspect individual trades.
 
 Performance compares closed trades, signal accuracy, execution quality and stop-loss and take-profit management in a DEMO or LIVE ledger. Settings can export an encrypted database backup and validate it before restoring. The screenshots use synthetic DEMO data. [Dashboard guide](docs/dashboard.md) · [Backup and restore](docs/database.md#backup-and-restore)
 

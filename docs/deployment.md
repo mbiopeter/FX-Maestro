@@ -90,7 +90,7 @@ Stop the service, [back up state](database.md#backup-and-restore), record the re
 
 ## Windows desktop installer
 
-![FX-Maestro desktop startup animation showing a simulated candlestick chart](screenshots/startup.webp)
+![FX-Maestro desktop startup window showing the four workflow stages](screenshots/startup.webp)
 
 ### Build and install
 
@@ -121,7 +121,7 @@ To keep the desktop database and add only closed trade history from the browser,
 .\.venv\Scripts\python.exe .\packaging\windows\import_trade_history.py .\fx_trading_platform\data\trading_platform.db
 ```
 
-The import backs up the installed database before adding closed trades and linked audit records. It skips trade IDs and broker tickets already present. Use `--destination` if your service uses a custom database path. Historical screenshot links retain their original file paths. Open **Journal** and select the original trading mode to view the imported records.
+The import backs up the installed database before adding closed trades and linked audit records. It skips trade IDs and broker tickets already present. Use `--destination` if your service uses a custom database path. Historical screenshot links retain their original file paths. Open **Journal** and check the mode column to identify imported records.
 
 Use the importer only between verified same-owner ledgers. The service terminal binds loopback port 18753 under `/fx-maestro`. Closing the desktop window leaves the service running. Check status and perform planned maintenance from elevated PowerShell.
 

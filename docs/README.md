@@ -6,11 +6,11 @@
 
 | Goal | Reading order |
 | --- | --- |
-| Install and operate | [Getting started](getting-started.md) → [Account safety](security.md) → [Configuration reference](configuration.md) → [Dashboard](dashboard.md) |
+| Install and operate | [Getting started](getting-started.md) → [Account safety](security.md) → [Configuration reference](configuration.md) → [Dashboard](dashboard.md) → [Trade calendar](dashboard.md#trades) |
 | Deploy and maintain | [Deployment and upgrades](deployment.md) → [Database and backups](database.md) → [Troubleshooting](troubleshooting.md) |
 | Trace a decision | [Architecture](architecture.md) → [Technical analysis](technical-analysis.md) → [Fundamentals and Gold](fundamental-analysis.md) → [Strategy catalog](trading-strategies.md) → [Signal engine and examples](signal-engine.md) |
 | Investigate an order | [Risk management](risk-management.md) → [Order execution and recovery](order-execution.md) → [Position management](position-management.md) |
-| Evaluate evidence | [Financial engineering](financial-engineering.md) → [Quantitative learning](quantitative-learning.md) → [Performance analytics](performance.md) |
+| Evaluate evidence | [Financial engineering](financial-engineering.md) → [Quantitative learning](quantitative-learning.md) → [Performance analytics](performance.md) → [December 2026 thesis audit](thesis-audit-2026-12-22.md) |
 | Extend the code | [Development and contributions](development.md) → [Testing](testing.md) |
 
 ## Historical archive

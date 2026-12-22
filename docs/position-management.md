@@ -11,14 +11,24 @@ Adaptive management, dynamic management, break-even, reversal exits, partial tak
 | **HEALTHY** | Original protection holds and available analysis lacks material opposing confirmation. A normal pullback or isolated momentum loss can leave the position healthy. |
 | **STRENGTHENING** | The position is profitable and has at least three supportive observations across timeframe alignment, structure, momentum and strong fundamental context, with no material opposing technical evidence or recorded momentum deterioration. |
 | **DETERIORATING** | Opposing technical evidence, several weaker opposing observations, or a closed test of the original boundary calls for monitoring. |
-| **INVALIDATED** | Completed M5 candles confirmed a breach of the original stop or a closer recorded boundary, or the enabled setup-specific rule confirmed invalidation. The state persists for that position. A discretionary exit also requires confirmed opposing evidence and the reversal switch. |
+| **RECOVERING** | Support has returned after deterioration. Further closed-bar evidence is needed before the thesis returns to healthy or strengthening. |
+| **INVALIDATED** | Confirmed closes breached the protective boundary or a strategy rule fired. The first trigger stays attached to the position even when later evidence changes. An exit can still be blocked by the execution safeguards. |
+| **UNAVAILABLE** | A required input is missing. Check the observation time, quote and reason before relying on an earlier assessment. |
 
 Evidence confidence is a deterministic strength score. The journal records the evidence and observation timestamp. When the original protective stop cannot be recovered, the assessment reports it as unavailable for automated decisions.
+
+## Reading the assessment history
+
+The entry snapshot preserves the signal, original stop, target, strategy expectation and any available entry analysis. Current strategies use the recorded setup timeframe. Legacy positions use M5 for the main check. A strategy may also specify a separate confirmation timeframe.
+
+Each accepted assessment records the quote, observation time, proposed action and reason. When available, the evidence includes the closed price, original and effective boundaries, breach count, supporting and opposing factors, spread and limit. A repeated vote on the same bar can update the observed price without adding another confirmation. Repeated votes use smaller records. Older history may show only changes, so gaps between events cannot establish how frequently a position was checked.
+
+For an **INVALIDATED** position showing **HOLD**, compare the first trigger with the current decision reason. For example, a channel exit can be recorded while the spread is outside management limits. Check the broker history before assuming any order executed. [Recorded DEMO examples](thesis-audit-2026-12-22.md)
 
 ## Action hierarchy
 
 1. **Emergency controls and broker protection.** A disabled mutation gate, unavailable broker state, invalid executable spread, or a quote already at the broker’s stop or target prevents a discretionary mutation. The existing emergency close control is a separate operator action. Existing account drawdown and exposure settings retain their entry-side behavior.
-2. **Confirmed exits.** With adaptive actions enabled, a confirmed thesis breach takes priority once M5 evidence satisfies the configured confirmation and reversal thresholds. The shared reversal policy remains available. A stagnation exit additionally requires at least 60 minutes without a new quarter-R improvement on closed candles and repeated opposing evidence.
+2. **Confirmed exits.** With adaptive actions enabled, a confirmed thesis breach takes priority once setup-frame evidence satisfies the configured confirmation and reversal thresholds. The shared reversal policy remains available. A stagnation exit additionally requires at least 12 setup intervals (60 minutes on M5 or three hours on M15) without a new quarter-R improvement on closed candles and repeated opposing evidence.
 3. **Break-even.** A favourable structure break or a post-entry swing can justify moving the stop to entry.
 4. **Target expansion and trailing.** A confirmed continuation can extend TP to a further swing, liquidity or zone objective, with a tighter SL in the same request when a qualifying stop is available. Otherwise, standalone trailing can advance the stop behind a buffered higher low for a BUY or lower high for a SELL. The stop must reach entry or better and improve protection by the required ATR and tick spacing.
 5. **Partial profit and target adjustment.** A one-time partial exit requires proximity to a structural objective or confirmed opposition. A target contraction also requires confirmed opposition. Broker spacing and volume rules apply.
@@ -30,17 +40,17 @@ Evidence confidence is a deterministic strength score. The journal records the e
 
 | Setting | Fresh configuration |
 | --- | --- |
-| Reversal confidence, evidence types and consecutive completed M5 candles | 65 points, 3 types and 2 candles |
-| Distance from TP at which expansion is considered | 1.5 M5 ATR |
-| Minimum TP expansion and minimum SL improvement | 0.5 M5 ATR each, with a one-tick floor |
-| Structure buffer | 0.5 M5 ATR, with a two-tick floor |
+| Reversal confidence, evidence types and consecutive completed setup candles | 65 points, 3 types and 2 candles |
+| Distance from TP at which expansion is considered | 1.5 setup ATR |
+| Minimum TP expansion and minimum SL improvement | 0.5 setup ATR each, with a one-tick floor |
+| Structure buffer | 0.5 setup ATR, with a two-tick floor |
 | Partial take-profit | Enabled in **Portfolio Risk**, with 50% of the position requested once, subject to legal broker volumes |
 
 ATR measures typical price movement. One R represents the original risk distance for price tracking or the original risk amount for realized performance. Earlier saved R-based controls no longer set bracket prices. Existing saved switches still control which actions are enabled.
 
-- **Extend an approaching target.** The default evaluation window starts 1.5 M5 ATR before the existing TP. The required consecutive completed M5 candles must support continuation through directional structure, Heikin-Ashi bodies and wicks, MACD and directional strength, and acceptable volatility. The next objective comes from H1/H4/D1 swing, liquidity or zone levels. The minimum extension defaults to half an ATR, with a floor of one tick.
-- **Protect profits.** A confirmed post-entry higher low for a BUY or lower high for a SELL can advance the SL. The default buffer is half an M5 ATR, with a floor of two ticks. The minimum improvement defaults to half an ATR. A qualifying extension can advance SL and TP in one MT5 request. If a fresh structural stop is unavailable, an extension requires an already profitable broker stop.
-- **Exit before the bracket when confirmed.** A favourable move of at least one M5 ATR can arm profitable reversal monitoring. Completed candles must meet the confidence and evidence requirements before a close. When Heikin-Ashi confirmation is enabled, each qualifying M5 candle needs an opposing Heikin-Ashi body at least 0.15 M5 ATR wide. A shrinking body and a long wick in the trade direction flag exhaustion and pause target expansion. The exhaustion candle does not count as a reversal confirmation. A losing exit additionally requires invalidation of verified entry or scenario structure. If the only verified boundary is the original stop, there may be no defensible early thesis exit.
+- **Extend an approaching target.** The default evaluation window starts 1.5 setup ATR before the existing TP. The required consecutive completed setup candles must support continuation through directional structure, Heikin-Ashi bodies and wicks, MACD and directional strength, and acceptable volatility. The next objective comes from H1/H4/D1 swing, liquidity or zone levels. The minimum extension defaults to half an ATR, with a floor of one tick.
+- **Protect profits.** A confirmed post-entry higher low for a BUY or lower high for a SELL can advance the SL. The default buffer is half an setup ATR, with a floor of two ticks. The minimum improvement defaults to half an ATR. A qualifying extension can advance SL and TP in one MT5 request. If a fresh structural stop is unavailable, an extension requires an already profitable broker stop.
+- **Exit before the bracket when confirmed.** A favourable move of at least one setup ATR can arm profitable reversal monitoring. Completed candles must meet the confidence and evidence requirements before a close. When Heikin-Ashi confirmation is enabled, each qualifying setup candle needs an opposing Heikin-Ashi body at least 0.15 setup ATR wide. A shrinking body and a long wick in the trade direction flag exhaustion and pause target expansion. The exhaustion candle does not count as a reversal confirmation. A losing exit additionally requires invalidation of verified entry or scenario structure. If the only verified boundary is the original stop, there may be no defensible early thesis exit.
 - **Verify with MT5.** A pending or uncertain request blocks further mutations for that position. Both prices in a combined amendment must match the broker read-back before it counts as confirmed.
 
 The Positions panel shows the original and current bracket, current and observed highest and lowest R, protection, adjustment counts, evidence and the broker outcome. R uses original risk. Live excursions reflect executable quotes observed on scans and position polls.
@@ -49,11 +59,11 @@ The Positions panel shows the original and current bracket, current and observed
 
 Position monitoring starts when the engine starts and continues while new entries are paused. The [MT5 stream](market-stream.md) triggers checks on held-symbol ticks and trade transactions. Broker polling stays active every 10 seconds by default. Set 3–60 seconds under **Trade Management → Monitoring and shadow runner** and restart the engine to reschedule. A long scan services due checks between instruments and timeframe fetches.
 
-The monitor uses executable bid for BUY and ask for SELL. It refreshes expired closed candles for held instruments, rechecks the calendar and drops cached signal votes when rebuilding market context. When required candle history is unavailable, the background check records the live quote and reports an unavailable thesis with a HOLD decision. The Positions panel flags observations older than twice the poll interval. Repeated quotes on one M5 candle cannot accumulate confirmations.
+The monitor uses executable bid for BUY and ask for SELL. It refreshes expired closed candles for held instruments, rechecks the calendar and drops cached signal votes when rebuilding market context. When required candle history is unavailable, the background check records the live quote and reports an unavailable thesis with a HOLD decision. The Positions panel flags observations older than twice the poll interval. Repeated quotes on one setup candle cannot accumulate confirmations.
 
 **Runner proposals are research only.** Positions shows what the adaptive runner would do against the actual broker bracket. Only the ordinary management decision reaches the executor. A shadow proposal never updates a confirmed extension count. The existing append-only intent history records the before and verified after prices. Added fields use the existing JSON assessment and state with defaults for older records. Recovered legacy trades may lack their original target or entry evidence.
 
-The runner requires a profitable trade, healthy thesis, aligned higher timeframe, directional structure and consecutive closed M5 advances with efficient Heikin-Ashi bodies, MACD, RSI, ADX and directional confirmation. An opposing sweep or structural break can suspend expansion. Divergence here means an advancing close with both MACD histogram and RSI deteriorating. Exhaustion or a pullback alone does not confirm reversal. Confirmed exits and break-even retain priority.
+The runner requires a profitable trade, healthy thesis, aligned higher timeframe, directional structure and consecutive closed setup-bar advances with efficient Heikin-Ashi bodies, MACD, RSI, ADX and directional confirmation. An opposing sweep or structural break can suspend expansion. Divergence here means an advancing close with both MACD histogram and RSI deteriorating. Exhaustion or a pullback alone does not confirm reversal. Confirmed exits and break-even retain priority.
 
 - The approach window adds momentum and estimated travel during the poll and execution delay to the ATR setting. The default delay assumption is two seconds. There is no guarantee that an amendment can beat a broker fill.
 - A buffered H1, H4 or D1 swing, liquidity level or zone comes first. If none qualifies, a projected increment uses ATR, capped volatility expansion and up to three recent directional close changes. The candidate can extend again on another confirmed bar without an R ceiling.
@@ -93,12 +103,18 @@ flowchart TD
   I --> J[Verify broker evidence]
 ```
 
-For break-even, check a profitable trade for a structure break with a close at least one M5 ATR beyond entry or a buffered post-entry swing protecting entry. Spread, stop distance and freeze rules still apply. Entry price can leave a net loss after fees. For partial exits round down to the volume step and verify both the close size and the remainder meet minimum volume.
+For break-even, check a profitable trade for a structure break with a close at least one setup ATR beyond entry or a buffered post-entry swing protecting entry. Spread, stop distance and freeze rules still apply. Entry price can leave a net loss after fees. For partial exits round down to the volume step and verify both the close size and the remainder meet minimum volume.
 
 Support/resistance and supply/demand comparisons use two consecutive setup-timeframe closes beyond the recorded boundary. These zone rules remain shadow observations. Trend and breakout invalidation can also inform the dynamic loss-exit checks. Trace [thesis evidence](../fx_trading_platform/financial_engineering/setup_thesis.py), [management decisions](../fx_trading_platform/trade_monitoring/management.py) and [requests](../fx_trading_platform/trade_monitoring/management_execution.py) separately. See [performance definitions](performance.md) and [operator controls](risk-management.md#operator-controls).
-
-[Documentation index](README.md)
 
 ## Strategy timeframes
 
 New trades store their origin, original invalidation level, and setup timeframe on the immutable entry thesis. Closed-candle evidence, protective trailing and strategy exits use that timeframe. Donchian positions check the opposite channel, time-series positions check daily momentum, relative-strength positions watch currency divergence, and scalps can expire on failed M5 progress. Existing calendar, position controls, stop-tightening rules and risk limits govern all mutations.
+
+## After a broker close
+
+The monitor waits for entry and exit deals with balanced volume before recording a full close. The last exit supplies the close price, time and broker comment. All matched deals contribute to net P/L. A new broker-confirmed close records a **COMPLETED** event with deal count, costs, net result, realized R when available and the last eligible assessment if one exists. Older trades may lack this event.
+
+Review the individual record in **Journal**, its local close day in **Trades**, and aggregate results in **Performance**. [Accounting definitions](performance.md)
+
+[Documentation index](README.md)
